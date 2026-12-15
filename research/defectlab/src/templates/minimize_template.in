@@ -1,0 +1,3 @@
+# Stage {{STAGE_ID}}
+min_style {{ALGORITHM}}
+minimize {{ETOL}} {{FTOL}} {{ITERATIONS}} {{EVALUATIONS}}
