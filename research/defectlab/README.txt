@@ -1,0 +1,2 @@
+DefectLab platform v0.1
+Deploy index.html and builder/index.html inside research/defectlab/ on your existing website. Back up the current index.html first. The root index replaces the old direct builder entry point. The existing personal website link remains unchanged. The builder is v0.5.10 with only a home navigation link added. Future tools are intentionally non-clickable until implemented. No server or external libraries required. Open index.html locally to preview; the Research website link assumes the deployed directory structure.
