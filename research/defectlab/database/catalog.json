@@ -1,0 +1,30 @@
+[
+  {
+    "id": "2004--Mishin-Y--Ni-Al/4",
+    "file": "NiAl_Mishin_2004.eam.alloy",
+    "elements": [
+      "Ni",
+      "Al"
+    ],
+    "title": "Mishin (2004) \u00b7 \u03b3 / \u03b3\u2032",
+    "note": "Updated 2020 implementation; fitted to Ni\u2083Al and \u03b3/\u03b3\u2032 behavior.",
+    "family": "EAM",
+    "style": "eam/alloy",
+    "url": "https://www.ctcms.nist.gov/potentials/Download/2004--Mishin-Y--Ni-Al/4/NiAl_Mishin_2004.eam.alloy",
+    "source": "https://www.ctcms.nist.gov/potentials/entry/2004--Mishin-Y--Ni-Al/"
+  },
+  {
+    "id": "2004--Mishin-Y--Ni-Al/2",
+    "file": "NiAl.eam.alloy",
+    "elements": [
+      "Ni",
+      "Al"
+    ],
+    "title": "Mishin (2004) \u00b7 original conversion",
+    "note": "Superseded implementation; isolated atom energies are nonzero.",
+    "family": "EAM",
+    "style": "eam/alloy",
+    "url": "https://www.ctcms.nist.gov/potentials/Download/2004--Mishin-Y--Ni-Al/2/NiAl.eam.alloy",
+    "source": "https://www.ctcms.nist.gov/potentials/entry/2004--Mishin-Y--Ni-Al/"
+  }
+]

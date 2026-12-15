@@ -1,0 +1,1 @@
+Starter catalog only. Run python3 mirror.py on an internet-connected machine and upload database/files alongside the website, subject to source redistribution terms. The browser tries the mirror first and NIST second. Catalog JSON is embedded in the HTML; edits to catalog.json alone do not change the UI.
