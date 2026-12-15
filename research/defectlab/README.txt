@@ -1,4 +1,3 @@
-DefectLab Platform v0.6 / Simulation Designer v0.4.0
-Serve this directory as a static site. No catalog or backend required.
-Select elements to open NIST's alphabetically sorted chemical system URL. Only Al-Ni was confirmed in browser testing; use Full repository if a system page is missing.
-Choose the LAMMPS style from NIST, paste or upload complete files, enter filenames and confirm mapping. MEAM requires library order from NIST. Save files and potential.in separately. Validate units, masses, file completeness and commands with LAMMPS before production. Changing style resets parameter inputs.
+DefectLab v0.7 / Simulation Designer v0.5.0
+Serve the directory using python3 -m http.server 8000.
+NIST links are generated from selected chemistry. Upload original parameter files; no catalog or backend. MEAM filename ordering is inferred, editable and requires confirmation. Save original files and potential.in together. Preliminary validation only; verify against NIST and LAMMPS.
