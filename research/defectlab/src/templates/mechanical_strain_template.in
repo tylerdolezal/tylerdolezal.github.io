@@ -1,0 +1,21 @@
+# Stage {{STAGE_ID}}: {{STAGE_NAME}}
+{{OUTPUT_BEFORE}}
+timestep {{DT}}
+{{VELOCITY_INIT}}
+# Expand free box faces without remapping atoms; nominal traction uses reference area.
+change_box all x delta -{{PADDING}} {{PADDING}} y delta -10 10 units box
+# Mobile thermostat excludes imposed grip motion; grips integrated separately.
+compute dl_loadtemp dl_mobile temp
+fix stage_{{STAGE_ID}} dl_mobile nvt temp {{T0}} {{T1}} {{DAMP}}
+fix_modify stage_{{STAGE_ID}} temp dl_loadtemp
+fix dl_upperload dl_upper move linear {{UPPER}} units box
+fix dl_lowerload dl_lower move linear {{LOWER}} units box
+{{DUMP_START}}
+run {{STEPS}}
+{{DUMP_END}}
+unfix stage_{{STAGE_ID}}
+unfix dl_upperload
+unfix dl_lowerload
+velocity dl_grips set 0 0 0
+uncompute dl_loadtemp
+{{OUTPUT_AFTER}}
