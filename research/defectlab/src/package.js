@@ -8,9 +8,13 @@ async function build(p,c,submit,execute){if(!p?.data||!p.design||!p.compiled?.fi
 All output is written to \`results/\`.
 
 - \`initialize.log\`: initialization and potential setup.
-- \`<stage>_NNN.log\`: one thermodynamic log per protocol stage, numbered by execution order (e.g. minimize_001.log, equilibrate_002.log, nvt_003.log). Each log records the configured interval (iterations for minimization, timesteps for MD), plus LAMMPS start/end records. Step is cumulative and includes minimization iterations; do not interpret total step as elapsed MD time.
-- \`<stage>_NNN.data\`: LAMMPS structure at the end of each completed stage, including velocities where available. Useful if the job stops before completing the protocol.
-- \`<stage>_NNN.lammpstrj\`: optional sorted atomic trajectory (ID, type, Cartesian position and image flags); disabled when interval is zero. The final frame may not coincide with the stage endpoint. Large cells can generate substantial trajectory files.
+- \`<stage>_NNN.log\`: thermodynamic log for stages with the Thermodynamics tool, numbered by execution order (e.g. minimize_001.log, equilibrate_002.log, nvt_003.log). Each log records the configured interval (iterations for minimization, timesteps for MD), plus LAMMPS start/end records. Step is cumulative and includes minimization iterations; do not interpret total step as elapsed MD time.
+- \`<stage>_NNN.data\`: LAMMPS structure at selected start/end points for stages with the Structure tool, including velocities where available. Useful if the job stops before completing the protocol.
+- \`<stage>_NNN.lammpstrj\`: optional sorted atomic trajectory (ID, type, Cartesian position and image flags); generated when the Trajectory tool is attached. The final frame may not coincide with the stage endpoint. Large cells can generate substantial trajectory files.
+- \`execution.log\`: complete screen output and errors.
+- \`diagnostic.log\`: basic records for stages without a Thermodynamics tool.
+- \`<stage>_NNN_atoms.lammpstrj\`: optional atom-resolved properties, same units as final atomic output.
+- \`<stage>_NNN*.restart\`: optional binary checkpoints.
 - \`postprocess.log\`: final evaluation log.
 - \`final.data\`: final LAMMPS data file, with force-field coefficients omitted; reuse with the same potential files and commands.
 - \`final_summary.csv\`: one row of final thermodynamic values, including global potential, kinetic and total energy (eV and eV/atom), temperature (K), volume (Å³), cell dimensions (Å), pressure tensor (bar) and tensile-positive stress tensor (GPa = -pressure/10000).

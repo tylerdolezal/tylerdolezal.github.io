@@ -1,0 +1,1 @@
+restart {{FREQUENCY}} results/{{STEM}}.*.restart

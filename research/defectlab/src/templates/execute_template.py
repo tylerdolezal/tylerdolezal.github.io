@@ -14,7 +14,8 @@ def main():
     env['OMP_NUM_THREADS'] = str(job['threads_per_process'])
     command = job['launch_command'] + ' -log results/initialize.log'
     print(command, flush=True)
-    return subprocess.call(command, shell=True, cwd=root, env=env)
+    with (root / "results" / "execution.log").open("w", encoding="utf-8") as transcript:
+        return subprocess.call(command, shell=True, cwd=root, env=env, stdout=transcript, stderr=subprocess.STDOUT)
 
 
 if __name__ == '__main__':
