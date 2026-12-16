@@ -1,0 +1,5 @@
+compute dl_pe all pe/atom
+compute dl_ke all ke/atom
+compute dl_stress all stress/atom NULL
+dump dl_atom all custom {{FREQUENCY}} results/{{STEM}}_atoms.lammpstrj id type x y z ix iy iz vx vy vz fx fy fz c_dl_pe c_dl_ke c_dl_stress[1] c_dl_stress[2] c_dl_stress[3] c_dl_stress[4] c_dl_stress[5] c_dl_stress[6]
+dump_modify dl_atom sort id first yes format float %.15g

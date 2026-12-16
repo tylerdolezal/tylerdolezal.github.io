@@ -1,0 +1,21 @@
+# Final output; no time integration or further relaxation.
+log results/postprocess.log
+thermo 1
+# Energies are eV per atom; stress/atom is signed stress*volume (bar*A^3),
+# in the order xx yy zz xy xz yz. Includes kinetic and virial terms.
+compute dl_pe all pe/atom
+compute dl_ke all ke/atom
+compute dl_stress all stress/atom NULL
+# A one-frame dump during run 0 ensures the per-atom computes are current.
+dump dl_final all custom 1 results/final_atoms.lammpstrj id type x y z ix iy iz vx vy vz fx fy fz c_dl_pe c_dl_ke c_dl_stress[1] c_dl_stress[2] c_dl_stress[3] c_dl_stress[4] c_dl_stress[5] c_dl_stress[6]
+dump_modify dl_final sort id first yes format float %.15g
+run 0
+undump dl_final
+# Pressure tensor in bar; tensile-positive stress tensor in GPa.
+print "step,atoms,temperature_K,PE_eV,KE_eV,total_energy_eV,PE_per_atom_eV,KE_per_atom_eV,total_energy_per_atom_eV,volume_A3,Lx_A,Ly_A,Lz_A,pressure_bar,Pxx_bar,Pyy_bar,Pzz_bar,Pxy_bar,Pxz_bar,Pyz_bar,sigma_xx_GPa,sigma_yy_GPa,sigma_zz_GPa,sigma_xy_GPa,sigma_xz_GPa,sigma_yz_GPa" file results/final_summary.csv screen no
+print "$(step:%.0f),$(atoms:%.0f),$(temp:%.15g),$(pe:%.15g),$(ke:%.15g),$(etotal:%.15g),$(pe/atoms:%.15g),$(ke/atoms:%.15g),$(etotal/atoms:%.15g),$(vol:%.15g),$(lx:%.15g),$(ly:%.15g),$(lz:%.15g),$(press:%.15g),$(pxx:%.15g),$(pyy:%.15g),$(pzz:%.15g),$(pxy:%.15g),$(pxz:%.15g),$(pyz:%.15g),$(-pxx/10000.0:%.15g),$(-pyy/10000.0:%.15g),$(-pzz/10000.0:%.15g),$(-pxy/10000.0:%.15g),$(-pxz/10000.0:%.15g),$(-pyz/10000.0:%.15g)" append results/final_summary.csv screen no
+write_data results/final.data nocoeff
+uncompute dl_pe
+uncompute dl_ke
+uncompute dl_stress
+print "DefectLab: final outputs saved in results/"

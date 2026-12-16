@@ -1,0 +1,10 @@
+# Stage {{STAGE_ID}}: {{STAGE_NAME}}
+{{OUTPUT_BEFORE}}
+timestep {{DT}}
+{{VELOCITY_INIT}}
+fix stage_{{STAGE_ID}} all nve
+{{DUMP_START}}
+run {{STEPS}}
+{{DUMP_END}}
+unfix stage_{{STAGE_ID}}
+{{OUTPUT_AFTER}}

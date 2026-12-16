@@ -1,0 +1,11 @@
+units metal
+dimension 3
+boundary {{BOUNDARY}}
+atom_style atomic
+read_data configuration/structure.data
+
+# Global thermodynamic output: units metal (eV, angstrom, ps, bar).
+variable dl_pepa equal pe/atoms
+variable dl_etpa equal etotal/atoms
+thermo_style custom step atoms temp pe ke etotal v_dl_pepa v_dl_etpa press pxx pyy pzz pxy pxz pyz vol lx ly lz
+thermo_modify norm no flush yes format float %.12g

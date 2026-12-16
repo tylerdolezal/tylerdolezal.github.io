@@ -1,0 +1,2 @@
+log results/{{STEM}}.log
+thermo {{FREQUENCY}}

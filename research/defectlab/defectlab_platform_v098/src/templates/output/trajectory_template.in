@@ -1,0 +1,2 @@
+dump dl_traj all custom {{FREQUENCY}} results/{{STEM}}.lammpstrj id type x y z ix iy iz
+dump_modify dl_traj sort id first yes format float %.12g
