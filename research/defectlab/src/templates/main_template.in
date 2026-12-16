@@ -2,3 +2,4 @@
 include sims_file/initialize.in
 include sims_file/potential.mod
 {{STAGE_INCLUDES}}
+include sims_file/postprocess.in

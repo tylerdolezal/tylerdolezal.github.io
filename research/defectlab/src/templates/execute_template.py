@@ -12,7 +12,7 @@ def main():
     (root / 'results').mkdir(exist_ok=True)
     env = os.environ.copy()
     env['OMP_NUM_THREADS'] = str(job['threads_per_process'])
-    command = job['launch_command'] + ' -log results/log.lammps'
+    command = job['launch_command'] + ' -log results/initialize.log'
     print(command, flush=True)
     return subprocess.call(command, shell=True, cwd=root, env=env)
 

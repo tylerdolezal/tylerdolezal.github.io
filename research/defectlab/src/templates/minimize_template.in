@@ -1,3 +1,8 @@
-# Stage {{STAGE_ID}}
+# Stage {{STAGE_ID}}: {{STAGE_NAME}}
+log results/{{STAGE_NAME}}.log
+thermo {{LOG_EVERY}}
 min_style {{ALGORITHM}}
+{{DUMP_START}}
 minimize {{ETOL}} {{FTOL}} {{ITERATIONS}} {{EVALUATIONS}}
+{{DUMP_END}}
+write_data results/{{STAGE_NAME}}.data nocoeff
