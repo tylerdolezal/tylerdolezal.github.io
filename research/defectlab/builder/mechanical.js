@@ -27,7 +27,8 @@ function prepare(m,records,options){
  const [Lx,Ly,Lz]=m.dims,layerCount=Math.round(Ly/d);
  requireThat(Math.abs(Ly/d-layerCount)<1e-6,'Cell y length does not contain complete slip-plane layers.');
  requireThat(2*planes<layerCount,'Grips would overlap or consume the entire mobile region. Increase y or reduce grip thickness.');
- const lowerCut=(planes-.5)*d,upperCut=(layerCount-planes-.5)*d;
+ const levels=m.parent==='HCP'?DLHCP.levels(m):null;
+ const lowerCut=levels?(levels[planes-1]+levels[planes])/2:(planes-.5)*d,upperCut=levels?(levels[layerCount-planes-1]+levels[layerCount-planes])/2:(layerCount-planes-.5)*d;
  const groupFor=ref=>ref[1]<lowerCut?1:ref[1]>=upperCut?2:0;
  const refXmax=(m.n[0]-1)*m.repeat[0]+Math.max(...m.basis.map(p=>p[0]*m.a));
  const lower=[],upper=[];let lowerSum=0,upperSum=0,lowerInner=-Infinity,upperInner=Infinity,left=-Infinity,right=Infinity,id=0;
