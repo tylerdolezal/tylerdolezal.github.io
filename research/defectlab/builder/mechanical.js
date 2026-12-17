@@ -4,9 +4,9 @@
 'use strict';
 const requireThat=(condition,message)=>{if(!condition)throw Error(message)};
 const COLORS={0:'#9db8ce',1:'#7d9ed5',2:'#dfa061'};
-function thickness(a,cutoff,automatic,manualPlanes){
+function thickness(a,cutoff,automatic,manualPlanes,spacing=a/Math.sqrt(3)){
  requireThat(Number.isFinite(a)&&a>0&&Number.isFinite(cutoff)&&cutoff>0,'Enter a positive lattice parameter and provisional cutoff.');
- const d=a/Math.sqrt(3),recommended=Math.ceil(Math.max(cutoff,4*d)/d-1e-9);
+ const d=spacing;requireThat(Number.isFinite(d)&&d>0,"Invalid slip plane spacing.");const recommended=Math.ceil(Math.max(cutoff,4*d)/d-1e-9);
  const planes=automatic?recommended:manualPlanes;
  requireThat(Number.isSafeInteger(planes)&&planes>=1,'Grip thickness must be a positive whole number of planes.');
  return {d,recommended,planes,thickness:planes*d};
@@ -23,9 +23,9 @@ function prepare(m,records,options){
  const {automatic,manualPlanes,cutoff,minClearance}=options;
  requireThat(m.defect&&['edge','screw'].includes(m.defect.type),'Automatic shear grips require an inserted edge or screw dislocation.');
  requireThat(m.pbc.join(',')==='false,false,true','Automatic shear grips require nonperiodic x/y and periodic z.');
- const {d,recommended,planes,thickness:t}=thickness(m.a,cutoff,automatic,manualPlanes);
+ const {d,recommended,planes,thickness:t}=thickness(m.a,cutoff,automatic,manualPlanes,m.defect.plane_spacing_A);
  const [Lx,Ly,Lz]=m.dims,layerCount=Math.round(Ly/d);
- requireThat(Math.abs(Ly/d-layerCount)<1e-6,'Cell y length does not contain complete (111) layers.');
+ requireThat(Math.abs(Ly/d-layerCount)<1e-6,'Cell y length does not contain complete slip-plane layers.');
  requireThat(2*planes<layerCount,'Grips would overlap or consume the entire mobile region. Increase y or reduce grip thickness.');
  const lowerCut=(planes-.5)*d,upperCut=(layerCount-planes-.5)*d;
  const groupFor=ref=>ref[1]<lowerCut?1:ref[1]>=upperCut?2:0;
