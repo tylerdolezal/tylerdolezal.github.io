@@ -8,21 +8,15 @@ change_box all x delta -{{PADDING}} {{PADDING}} y delta -10 10 units box
 compute dl_loadtemp dl_mobile temp
 fix stage_{{STAGE_ID}} dl_mobile nvt temp {{T0}} {{T1}} {{DAMP}}
 fix_modify stage_{{STAGE_ID}} temp dl_loadtemp
-# Hold the normal coordinates of both grips to suppress rigid-body rotation.
-# Zero y velocity before integration; retain both tangential degrees of freedom.
-velocity dl_grips set NULL 0.0 NULL
 fix dl_gripintegrate dl_grips nve
 fix dl_upperload dl_upper addforce {{UPPER}}
 fix dl_lowerload dl_lower addforce {{LOWER}}
-# Install after applied loads so the final y force is zero.
-fix dl_gripnormal dl_grips setforce NULL 0.0 NULL
 {{DUMP_START}}
 run {{STEPS}}
 {{DUMP_END}}
 unfix stage_{{STAGE_ID}}
 unfix dl_upperload
 unfix dl_lowerload
-unfix dl_gripnormal
 unfix dl_gripintegrate
 uncompute dl_loadtemp
 {{OUTPUT_AFTER}}
