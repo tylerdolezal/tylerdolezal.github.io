@@ -6,7 +6,7 @@ const dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),cross=(a,b)=>[a[1]*b[2]-a[2]*b[1]
 const primitive=v=>{let g=v.reduce(gcd,0);return v.map(x=>x/g)};
 const normals={'110':[1,-1,0],'112':[1,1,-2],'123':[1,2,-3]};
 function normal(family){if(!normals[family])throw Error('Unsupported BCC slip plane family.');return [...normals[family]];}
-function frame(family){let y=normal(family),z=[1,1,1];return [primitive(cross(y,z)),y,z]}
+function frame(family,character){let y=normal(family),b=[1,1,1];return character==='edge'?[b,y,primitive(cross(b,y))]:[primitive(cross(y,b)),y,b]}
 function translations(u,parent){return u.map(v=>v.map(x=>x*(parent==='BCC'?(v.every(x=>mod(x,2)===1)?1:2):(v.reduce((s,x)=>s+x,0)%2===0?1:2))))}
 function enumerate(t,grid,include){
  let lengths=t.map(norm),basis=[],corners=Array.from({length:8},(_,i)=>[0,1,2].map(j=>t.reduce((s,v,k)=>s+((i>>k)&1)*v[j],0)));
