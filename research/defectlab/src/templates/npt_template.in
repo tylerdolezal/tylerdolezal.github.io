@@ -2,7 +2,7 @@
 {{OUTPUT_BEFORE}}
 timestep {{DT}}
 {{VELOCITY_INIT}}
-fix stage_{{STAGE_ID}} all npt temp {{T0}} {{T1}} {{DAMP}} iso {{PRESSURE}} {{PRESSURE}} {{PDAMP}}
+fix stage_{{STAGE_ID}} all npt temp {{T0}} {{T1}} {{DAMP}} {{PRESSURE_CONTROL}}
 {{DUMP_START}}
 run {{STEPS}}
 {{DUMP_END}}

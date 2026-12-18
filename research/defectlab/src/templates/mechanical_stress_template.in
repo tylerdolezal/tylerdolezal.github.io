@@ -8,8 +8,13 @@ compute dl_loadtemp dl_mobile temp
 fix stage_{{STAGE_ID}} dl_mobile nvt temp {{T0}} {{T1}} {{DAMP}}
 fix_modify stage_{{STAGE_ID}} temp dl_loadtemp
 fix dl_gripintegrate dl_grips nve
+# Evaluate the current grip-face area once, at the start of loading (angstrom^2).
+# Nonperiodic x uses the atomic span rather than box padding.
+variable dl_loadarea equal {{AREA}}
+print "Loading face area (angstrom^2): $(v_dl_loadarea:%.16g)"
 fix dl_upperload dl_upper addforce {{UPPER}}
 fix dl_lowerload dl_lower addforce {{LOWER}}
+variable dl_loadarea delete
 # Stress-driven grips retain unconstrained normal (y) motion and forces.
 {{DUMP_START}}
 run {{STEPS}}
