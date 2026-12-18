@@ -5,8 +5,8 @@
 const requireThat=(condition,message)=>{if(!condition)throw Error(message)};
 const COLORS={0:'#9db8ce',1:'#7d9ed5',2:'#dfa061'};
 function thickness(a,cutoff,automatic,manualPlanes,spacing=a/Math.sqrt(3)){
- requireThat(Number.isFinite(a)&&a>0&&Number.isFinite(cutoff)&&cutoff>0,'Enter a positive lattice parameter and provisional cutoff.');
- const d=spacing;requireThat(Number.isFinite(d)&&d>0,"Invalid slip plane spacing.");const recommended=Math.ceil(Math.max(cutoff,4*d)/d-1e-9);
+ requireThat(Number.isFinite(a)&&a>0&&(cutoff===null||Number.isFinite(cutoff)&&cutoff>0),'Enter a positive lattice parameter and, if supplied, positive cutoff.');
+ const d=spacing;requireThat(Number.isFinite(d)&&d>0,"Invalid slip plane spacing.");const recommended=Math.ceil(Math.max(cutoff??0,4*d)/d-1e-9);
  const planes=automatic?recommended:manualPlanes;
  requireThat(Number.isSafeInteger(planes)&&planes>=1,'Grip thickness must be a positive whole number of planes.');
  return {d,recommended,planes,thickness:planes*d};
@@ -47,13 +47,14 @@ function prepare(m,records,options){
  if(!m.pbc[0])requireThat(Number.isFinite(left)&&Number.isFinite(right)&&right>left,'Unable to identify the two x free surfaces.');
  const [cx,cy]=m.defect.core,leftClear=cx-left,rightClear=right-cx;
  if(!m.pbc[0])requireThat(Math.min(leftClear,rightClear)>=minClearance-1e-6,`Core is too near an x free surface (nearest ${(Math.min(leftClear,rightClear)/10).toFixed(2)} nm). Increase x length, center the core or reduce the clearance.`);
- const coreClear=Math.min(cy-lowerInner,upperInner-cy),requiredY=Math.max(2*m.a,cutoff);
+ const coreClear=Math.min(cy-lowerInner,upperInner-cy),requiredY=Math.max(2*m.a,cutoff??0);
  requireThat(coreClear>=requiredY-1e-6,`Core is too near a loading grip (${(coreClear/10).toFixed(2)} nm). Increase y height, move core toward mid-height or reduce grip thickness.`);
  const b=m.defect.burgers_simulation_A,sign=Math.sign(m.defect.type==='edge'?b[0]:b[2]);
  requireThat(sign===1||sign===-1,'Signed Burgers vector is invalid.');
  const warnings=[];
  if(planes<recommended)warnings.push('Manual grip is thinner than the provisional recommendation; check thickness convergence.');
- if(upperInner-lowerInner<4*cutoff)warnings.push('Mobile height is less than four provisional cutoffs; boundary effects may dominate.');
+ if(cutoff===null)warnings.push("Potential cutoff unknown; verify grip thickness after potential selection.");
+ if(cutoff!==null&&upperInner-lowerInner<4*cutoff)warnings.push('Mobile height is less than four provisional cutoffs; boundary effects may dominate.');
  return {schema_version:1,enabled:true,mode:'boundary_driven_shear',normal_axis:'y',glide_axis:'x',line_axis:'z',frozen_end_caps:false,
    slip_plane_normal_simulation:[0,1,0],line_direction_simulation:[0,0,1],preferred_glide_direction_simulation:[1,0,0],
    burgers_vector_simulation_A:[...b],shear_component:m.defect.type==='edge'?'xy':'yz',shear_sign_for_positive_x:sign,traction_axis:m.defect.type==='edge'?'x':'z',
