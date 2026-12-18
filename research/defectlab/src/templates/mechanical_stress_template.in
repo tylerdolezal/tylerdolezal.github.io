@@ -2,7 +2,7 @@
 {{OUTPUT_BEFORE}}
 timestep {{DT}}
 {{VELOCITY_INIT}}
-# Preserve the imported simulation box, including user-defined buffers.
+# Minimum shrink-wrap x/y boundaries preserve the initial buffer and may expand.
 # Mobile thermostat excludes imposed grip motion; grips integrated separately.
 compute dl_loadtemp dl_mobile temp
 fix stage_{{STAGE_ID}} dl_mobile nvt temp {{T0}} {{T1}} {{DAMP}}
@@ -10,12 +10,16 @@ fix_modify stage_{{STAGE_ID}} temp dl_loadtemp
 fix dl_gripintegrate dl_grips nve
 fix dl_upperload dl_upper addforce {{UPPER}}
 fix dl_lowerload dl_lower addforce {{LOWER}}
+# Guide both grips at fixed y to resist rigid-body rotation.
+velocity dl_grips set NULL 0.0 NULL
+fix dl_guide dl_grips setforce NULL 0.0 NULL
 {{DUMP_START}}
 run {{STEPS}}
 {{DUMP_END}}
 unfix stage_{{STAGE_ID}}
 unfix dl_upperload
 unfix dl_lowerload
+unfix dl_guide
 unfix dl_gripintegrate
 uncompute dl_loadtemp
 {{OUTPUT_AFTER}}

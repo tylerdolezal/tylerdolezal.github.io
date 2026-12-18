@@ -2,7 +2,7 @@
 {{OUTPUT_BEFORE}}
 timestep {{DT}}
 {{VELOCITY_INIT}}
-# Preserve the imported simulation box, including user-defined buffers.
+# Minimum shrink-wrap x/y boundaries preserve the initial buffer and may expand.
 # Mobile thermostat excludes imposed grip motion; grips integrated separately.
 compute dl_loadtemp dl_mobile temp
 fix stage_{{STAGE_ID}} dl_mobile nvt temp {{T0}} {{T1}} {{DAMP}}
