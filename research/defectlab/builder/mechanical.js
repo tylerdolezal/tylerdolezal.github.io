@@ -22,7 +22,7 @@ function proposeCore(x,L,clearance,a){
 function prepare(m,records,options){
  const {automatic,manualPlanes,cutoff,minClearance}=options;
  requireThat(m.defect&&['edge','screw'].includes(m.defect.type),'Automatic shear grips require an inserted edge or screw dislocation.');
- requireThat(m.pbc.join(',')==='false,false,true','Automatic shear grips require nonperiodic x/y and periodic z.');
+ requireThat(!m.pbc[1]&&m.pbc[2],'Automatic shear grips require nonperiodic y and periodic z.');
  const {d,recommended,planes,thickness:t}=thickness(m.a,cutoff,automatic,manualPlanes,m.defect.plane_spacing_A);
  const [Lx,Ly,Lz]=m.dims,layerCount=Math.round(Ly/d);
  requireThat(Math.abs(Ly/d-layerCount)<1e-6,'Cell y length does not contain complete slip-plane layers.');
@@ -44,9 +44,9 @@ function prepare(m,records,options){
  }
  requireThat(id===m.count,'Mechanical group atom count does not match the exported configuration.');
  requireThat(lower.length&&upper.length&&lower.length+upper.length<id,'Empty grip or mobile group. Enlarge the y dimension.');
- requireThat(Number.isFinite(left)&&Number.isFinite(right)&&right>left,'Unable to identify the two x free surfaces.');
+ if(!m.pbc[0])requireThat(Number.isFinite(left)&&Number.isFinite(right)&&right>left,'Unable to identify the two x free surfaces.');
  const [cx,cy]=m.defect.core,leftClear=cx-left,rightClear=right-cx;
- requireThat(Math.min(leftClear,rightClear)>=minClearance-1e-6,`Core is too near an x free surface (nearest ${(Math.min(leftClear,rightClear)/10).toFixed(2)} nm). Increase x length, center the core or reduce the clearance.`);
+ if(!m.pbc[0])requireThat(Math.min(leftClear,rightClear)>=minClearance-1e-6,`Core is too near an x free surface (nearest ${(Math.min(leftClear,rightClear)/10).toFixed(2)} nm). Increase x length, center the core or reduce the clearance.`);
  const coreClear=Math.min(cy-lowerInner,upperInner-cy),requiredY=Math.max(2*m.a,cutoff);
  requireThat(coreClear>=requiredY-1e-6,`Core is too near a loading grip (${(coreClear/10).toFixed(2)} nm). Increase y height, move core toward mid-height or reduce grip thickness.`);
  const b=m.defect.burgers_simulation_A,sign=Math.sign(m.defect.type==='edge'?b[0]:b[2]);
@@ -66,8 +66,8 @@ function prepare(m,records,options){
    lower_centroid_y_A:lowerSum/lower.length,upper_centroid_y_A:upperSum/upper.length,
    centroid_separation_A:upperSum/upper.length-lowerSum/lower.length,
    mobile_height_A:upperInner-lowerInner,core_to_grip_clearance_A:coreClear,min_core_to_grip_clearance_A:requiredY,
-   nominal_face_area_A2:Lx*Lz,minimum_x_surface_clearance_A:minClearance,core_to_x_surface_A:{left:leftClear,right:rightClear},
-   x_surface_envelope_A:{left,right},warnings};
+   nominal_face_area_A2:Lx*Lz,minimum_x_surface_clearance_A:m.pbc[0]?null:minClearance,core_to_x_surface_A:m.pbc[0]?null:{left:leftClear,right:rightClear},
+   x_surface_envelope_A:m.pbc[0]?null:{left,right},warnings};
 }
 function classify(ref,mechanics){return !mechanics?0:ref[1]<mechanics.reference_lower_cut_A?1:ref[1]>=mechanics.reference_upper_cut_A?2:0}
 const api={thickness,proposeCore,prepare,classify,COLORS};root.DLMechanical=api;if(typeof module!=='undefined')module.exports=api;
