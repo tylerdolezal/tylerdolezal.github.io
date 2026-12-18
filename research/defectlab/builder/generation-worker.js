@@ -1,4 +1,4 @@
-importScripts('mechanical.js','cubic.js','hcp.js','morphology.js?v=01541');
+importScripts('mechanical.js','cubic.js','hcp.js','morphology.js?v=01542');
 let fields={}, composition={}, phases=[], chemRaw='', model=null, configurationDirty=false, saved;
 const $=id=>fields[id]??(fields[id]={value:'',checked:false});
 function phaseSpecs(){return phases} function chemSpecs(){return chemRaw} function save(parts,name){saved={blob:new Blob(parts,{type:'text/plain'}),name}};
