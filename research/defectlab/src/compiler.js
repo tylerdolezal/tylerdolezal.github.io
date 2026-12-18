@@ -45,7 +45,7 @@ case 'rst':if(f==='End')after.push(await render('output/checkpoint_end',v));else
 default:throw Error(label+'unknown data tool');}}
 if(!logging)before.unshift('log results/diagnostic.log append','thermo 0');
 Object.assign(values,{STAGE_NAME:stem,OUTPUT_BEFORE:before.join('\n'),DUMP_START:during.join('\n'),DUMP_END:cleanup.join('\n'),OUTPUT_AFTER:after.join('\n')});
-if(s.kind==='loading'){const travel=s.mode==='strain'?Math.abs(s.rate)*1e-12*mechanical.centroid_separation_A*values.DT*values.STEPS/2:0;const pad=Math.max(10,travel+10);values.PADDING=pad;values.AXIS=mechanical.shear_component==='xy'?'x':'z';}const filename=id+'_'+kind+'.in';files[filename]=await render(kind,values);if(fixed.length&&kind!=='minimize')files[filename]=files[filename].replace(/(fix stage_\d+) all /,'$1 dl_mobile');includes.push('include sims_file/'+filename);}
+const filename=id+'_'+kind+'.in';files[filename]=await render(kind,values);if(fixed.length&&kind!=='minimize')files[filename]=files[filename].replace(/(fix stage_\d+) all /,'$1 dl_mobile');includes.push('include sims_file/'+filename);}
 files['postprocess.in']=await render('postprocess',{});files['main.in']=await render('main',{STAGE_INCLUDES:includes.join('\n')});return files;}
 root.DLCompiler={compile,substitute};if(typeof module!=='undefined')module.exports=root.DLCompiler;
 })(globalThis);
