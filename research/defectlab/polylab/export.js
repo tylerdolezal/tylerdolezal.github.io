@@ -1,18 +1,16 @@
 /* Pure-element PolyLab files. Grain membership is geometric, not a LAMMPS atom type. */
 (function(root){
 'use strict';
-const elements=Object.freeze({
-  Ni:Object.freeze({mass:58.6934,a:3.524,parent:'FCC'}),
-  Cu:Object.freeze({mass:63.546,a:3.615,parent:'FCC'}),
-  Al:Object.freeze({mass:26.9815385,a:4.0495,parent:'FCC'}),
-  Fe:Object.freeze({mass:55.845,a:2.8553,parent:'BCC'}),
-  Mg:Object.freeze({mass:24.305,a:3.19599999702099,cOverA:5.18711088516665/3.19599999702099,parent:'HCP'})
-});
+const registry=typeof module==='object'&&module.exports?require('./elements'):root.PolyLabElements;
+const elements=Object.freeze(Object.fromEntries(registry.symbolsByNumber.flatMap(symbol=>{
+  const parents=registry.availableLattices(symbol);
+  const p=parents.find(parent=>registry.option(parent,symbol)?.kind==='ambient')??parents[0];
+  return p?[[symbol,registry.option(p,symbol)]]:[];
+})));
 const axis=['x','y','z'];
 const frames=typeof module==='object'&&module.exports?require('./frame'):root.PolyLabFrame;
 const presetPatterns={FCC:/^sigma(?:3-111|5-210|5-310)$/,BCC:/^bcc-sigma(?:3-112|5-210|5-310)$/,HCP:/^hcp-sigma(?:7-1230|13-0001|13-2570)$/};
-const optionsByParent=Object.freeze(Object.fromEntries(['FCC','BCC','HCP'].map(parent=>[parent,Object.freeze(Object.fromEntries(Object.entries(elements).filter(([,e])=>e.parent===parent)))])));
-function forParent(parent){return Object.hasOwn(optionsByParent,parent)?optionsByParent[parent]:Object.freeze({});}
+const forParent=registry.forParent;
 const fileToken=/^[a-zA-Z0-9-]+$/;
 const asText=n=>Object.is(n,-0)?'0':String(n);
 function getPreset(model,parent){
@@ -24,9 +22,9 @@ function serialize(model,element){
   const {atoms,bounds,metadata,boundaryPositions}=frames.toYNormal(model)??{};
   const parent=metadata?.parent;
   if(!Object.hasOwn(presetPatterns,parent))throw Error('Generate an FCC, BCC or HCP bicrystal before exporting.');
-  const options=forParent(parent);
-  element??=Object.keys(options)[0];
-  if(!Object.hasOwn(options,element))throw Error(parent==='HCP'?'Choose Mg for the HCP pure-metal export.':parent==='BCC'?'Choose Fe for the BCC pure-metal export.':'Choose Ni, Cu or Al for the FCC pure-metal export.');
+  element??=registry.defaults[parent];
+  const material=registry.option(parent,element,model?.customElement===element);
+  if(!material)throw Error('Choose a listed '+parent+' element or explicitly enable a custom prototype.');
   if(!Array.isArray(atoms)||!atoms.length||metadata?.geometry!=='bicrystal'||
      !Array.isArray(bounds?.lo)||!Array.isArray(bounds?.hi)||bounds.lo.length!==3||bounds.hi.length!==3||
      !bounds.lo.every(Number.isFinite)||!bounds.hi.every((n,i)=>Number.isFinite(n)&&n>bounds.lo[i])){
@@ -65,7 +63,7 @@ function serialize(model,element){
   const lmp=[`PolyLab ${benchmark?'starting geometry':'unrelaxed'} ${parent} ${custom?'custom nonperiodic':'CSL'} bicrystal (${id??'preset'}, ${element})`,'',
     atoms.length+' atoms','1 atom types','',
     ...axis.map((c,i)=>asText(bounds.lo[i])+' '+asText(bounds.hi[i])+' '+c+'lo '+c+'hi'),
-    '', 'Masses','',`1 ${elements[element].mass} # ${element}`,'','Atoms # atomic',''];
+    '', 'Masses','',`1 ${material.mass} # ${element}`,'','Atoms # atomic',''];
   const ext=[String(atoms.length),
     `Lattice="${asText(lengths[0])} 0 0 0 ${asText(lengths[1])} 0 0 0 ${asText(lengths[2])}" Origin="${bounds.lo.map(asText).join(' ')}" Properties=species:S:1:pos:R:3:id:I:1:grain:I:1 pbc="${pbc.map(periodic=>periodic?'T':'F').join(' ')}"`];
   let i=0;
@@ -83,6 +81,8 @@ function serialize(model,element){
     composition:{[element]:atoms.length},atom_types:{1:element},defect_inserted:false,frozen_atom_ids:[],
     polylab_export:{
       schema_version:2,
+      element_prototype:{element,lattice:parent,classification:material.kind,note:material.note,
+        mass_amu:material.mass,requires_user_relaxation:true},
       status:benchmark?'requires-relaxation':'unrelaxed',
       grain_atom_ids:{1:[1,groups[0].length],2:[groups[0].length+1,atoms.length]},
       grain_atom_id_convention:'Inclusive ranges of file atom IDs; grain is not an atom type.',

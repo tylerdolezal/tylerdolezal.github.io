@@ -1,7 +1,7 @@
 /* PolyLab projection and user controls. Coordinates come from the generator, not a schematic. */
 (() => {
 'use strict';
-const $=id=>document.getElementById(id), engine=window.PolyLab, custom=window.PolyLabCustom, exporter=window.PolyLabExport, frames=window.PolyLabFrame, starter=window.PolyLabStarter;
+const $=id=>document.getElementById(id), engine=window.PolyLab, custom=window.PolyLabCustom, exporter=window.PolyLabExport, frames=window.PolyLabFrame, starter=window.PolyLabStarter, materials=window.PolyLabElements;
 const status=$('status'), form=$('cell-form'), canvas=$('preview');
 const cardList=$('catalog'), el=$('element'), note=$('description'), panel=$('details'), seed=$('seed');
 const outputButtons=[...document.querySelectorAll('[data-export],#continue')];
@@ -13,7 +13,7 @@ const customSizeKeys=['lx','ly','lz','overlapFraction'];
 const customKeys=[...orientationKeys,...customSizeKeys];
 const presetSizeKeys=['nx','ny','nz'];
 const parents={FCC:'Face-centered cubic (FCC)',BCC:'Body-centered cubic (BCC)',HCP:'Hexagonal close-packed (HCP)'};
-const defaultSymbols={FCC:'Ni',BCC:'Fe',HCP:'Mg'};
+const defaultSymbols=materials.defaults, allowCustom=$('allow-custom-element');
 const axial=$('c-over-a');
 const mgBenchmarks={
   'hcp-sigma7-1230':{value:'253.91',reported:'254, Liu EAM',url:'https://doi.org/10.1016/j.commatsci.2024.113025'},
@@ -60,8 +60,9 @@ function settings(){
 }
 const parentDefaults=()=>frames.presetDefaults(activeParent);
 const referenceDefaults=(id,element=el.value)=>!inCustom()&&starter?.defaults(id,element,seed.value);
-const defaultA=()=>exporter?.elements?.[el.value]?.a??(activeParent==='BCC'?2.8553:parentDefaults().a);
-const defaultAxial=()=>exporter?.elements?.[el.value]?.cOverA??parentDefaults().cOverA??1.624;
+const selectedMaterial=()=>materials.option(activeParent,el.value,allowCustom.checked);
+const defaultA=()=>selectedMaterial()?.a??'';
+const defaultAxial=()=>selectedMaterial()?.cOverA??Math.sqrt(8/3);
 function setDimensions(){
   const reference=referenceDefaults(preset?.id??parentDefaults().presetId);
   const d=inCustom()?frames.customDefaults(activeParent):(reference??parentDefaults());
@@ -97,7 +98,7 @@ function setMode(next){
   }
   setParent(parent);
 }
-const symbolsByNumber='H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og'.split(' ');
+const symbolsByNumber=materials.symbolsByNumber;
 const longPeriod=Array.from({length:18},(_,i)=>i+1);
 const positions=[];
 [[1,18],[1,2,13,14,15,16,17,18],[1,2,13,14,15,16,17,18],longPeriod,longPeriod].forEach((cols,r)=>cols.forEach(c=>positions.push([r+1,c])));
@@ -113,19 +114,40 @@ const elementButtons=symbolsByNumber.map((symbol,i)=>{
   $('periodic-elements').append(button);
   return [symbol,button];
 });
+function setElementOptions(parent,value){
+  const symbols=allowCustom.checked?symbolsByNumber:Object.keys(materials.forParent(parent));
+  el.replaceChildren(...symbols.map(symbol=>new Option(symbol,symbol)));
+  el.value=symbols.includes(value)?value:defaultSymbols[parent];
+}
 function refreshElementTable(){
-  const enabled=new Set([...el.options].map(o=>o.value));
   for(const [symbol,button] of elementButtons){
-    button.disabled=!enabled.has(symbol);
+    const info=materials.option(activeParent,symbol,allowCustom.checked);
+    button.disabled=!info;
+    button.dataset.phase=info?.kind??'unavailable';
+    button.title=info?.note??'Not a listed '+activeParent+' phase. Enable custom prototypes to use this element.';
     button.setAttribute('aria-pressed',String(symbol===el.value));
     button.classList.toggle('active',symbol===el.value);
   }
-  $('element-hint').textContent=activeParent+' pure-element builders: '+[...enabled].join(', ')+'.';
+  seed.options[0].textContent=el.value==='Fe'?'Fe reference starter (shifted)':'Shifted interface';
+  seed.options[1].textContent=el.value==='Fe'?'Fe mirror starter (unshifted)':'Mirror interface (unshifted)';
+  const info=selectedMaterial();
+  const families=materials.availableLattices(el.value);
+  $('element-hint').textContent=el.value+' · '+activeParent+' — '+info.note+
+    (families.length>1?' Listed prototypes: '+families.join(', ')+'.':'');
+  const links=$('alternate-lattices');
+  links.replaceChildren();
+  for(const parent of families.filter(p=>p!==activeParent)){
+    const symbol=el.value, button=E('button','Use '+symbol+' in '+parent);
+    button.type='button';button.className='secondary';
+    button.onclick=()=>setParent(parent,symbol);
+    links.append(button);
+  }
 }
-function setParent(parent){
+function setParent(parent,requestedElement=null){
   if(parent===activeParent)return;
   const entries=engine.catalog.filter(item=>family(item)===parent);
   if(!entries.length){say('No '+parent+' boundaries are available.');return;}
+  const previous=activeParent?el.value:null;
   saveDraft();
   activeParent=parent;
   const hcp=parent==='HCP';
@@ -134,14 +156,11 @@ function setParent(parent){
   axial.required=hcp;
   $('a-label').textContent=hcp?'Basal lattice parameter, a (Å)':'Lattice parameter (Å)';
   for(const b of parentButtons)b.setAttribute('aria-pressed',String(b.dataset.parent===parent));
-  const compatible=exporter?.forParent?.(parent)??Object.fromEntries(Object.entries(exporter?.elements??{}).filter(([symbol,e])=> (e.parent??(symbol==='Fe'?'BCC':symbol==='Mg'?'HCP':'FCC'))===parent));
-  const symbols=Object.keys(compatible);
-  if(!symbols.length)symbols.push(defaultSymbols[parent]);
-  el.replaceChildren(...symbols.map(symbol=>new Option(symbol,symbol)));
   const draft=drafts.get(draftKey(parent));
-  seed.value=draft?.seed??'benchmark';
-  const initialElement=defaultSymbols[parent];
-  el.value=(symbols.includes(draft?.symbol)?draft.symbol:symbols.includes(initialElement)?initialElement:symbols[0]);
+  const carry=materials.option(parent,previous)?previous:null;
+  setElementOptions(parent,requestedElement??draft?.symbol??carry);
+  const restore=!!draft?.valid&&el.value===draft.symbol;
+  seed.value=restore?draft.seed:'benchmark';
   refreshElementTable();
   requestAnimationFrame(()=>{
     const active=elementButtons.find(([symbol])=>symbol===el.value)?.[1];
@@ -151,7 +170,7 @@ function setParent(parent){
       wrap.scrollLeft+=middle-wrap.clientWidth/2;
     }
   });
-  if(draft?.valid){
+  if(restore){
     for(const key of [...(inCustom()?customKeys:presetSizeKeys),'a',...(hcp?['cOverA']:[])])setNumber(key,draft.values[key]);
   }else setDimensions();
   cardList.replaceChildren();
@@ -168,7 +187,7 @@ function setParent(parent){
     button.onclick=()=>catalogSelect(item);cardList.append(button);
   }
   const first=entries.find(item=>item.id===draft?.values?.presetId)||entries.find(item=>item.id===parentDefaults().presetId)||entries[0];
-  catalogSelect(first,!draft?.valid);
+  catalogSelect(first,!restore);
 }
 function catalogSelect(item,forceDefaults=false){
   const previous=referenceDefaults(preset?.id);
@@ -190,6 +209,7 @@ function describe(){
   panel.replaceChildren();
   detail('Parent crystal',parents[activeParent]);
   detail('Element',builtElement);
+  detail('Phase reference',selectedMaterial()?.note);
   if(inCustom()){
     const options=settings();
     const info=model;
@@ -253,6 +273,7 @@ function build(){
   try{
     const config=settings();
     model=inCustom()?frames.custom(config):starter?starter.build(config,el.value,seed.value):frames.preset(config);
+    if(selectedMaterial()?.kind==='custom')model={...model,customElement:el.value};
     builtA=config.a;
     builtElement=el.value;
     previewAtoms=sourceAtoms(model);
@@ -461,13 +482,25 @@ for(const button of parentButtons)button.onclick=()=>setParent(button.dataset.pa
 for(const button of modeButtons)button.onclick=()=>setMode(button.dataset.mode);
 for(const name of orientationKeys)form.elements.namedItem(name).disabled=true;
 $('custom-controls').addEventListener('input',markDraft);
-form.addEventListener('input',markDraft);
+form.addEventListener('input',e=>{if(e.target!==allowCustom)markDraft();});
 form.onsubmit=e=>{e.preventDefault();build();};
 el.onchange=()=>{
   const reference=referenceDefaults(preset?.id);
   setNumber('a',reference?.a??defaultA());
   if(activeParent==='HCP')setNumber('cOverA',reference?.cOverA??defaultAxial());
-  refreshElementTable();build();
+  refreshElementTable();
+  if(selectedMaterial()?.kind==='custom'){
+    markDraft();
+    say('Enter a lattice parameter for this custom prototype, then update the preview.');
+    form.elements.a.focus();
+    return;
+  }
+  build();
+};
+allowCustom.onchange=()=>{
+  const previous=el.value;
+  setElementOptions(activeParent,previous);
+  if(el.value!==previous)el.onchange();else refreshElementTable();
 };
 seed.onchange=()=>build();
 $('reset-cell').onclick=()=>{seed.value='benchmark';setDimensions();build();};
