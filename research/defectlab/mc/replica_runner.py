@@ -125,7 +125,7 @@ def run_replica(root, plan, row):
         return proc.returncode
 
 
-def main(root=None):
+def main(root=None, replica=None):
     root = Path(root or Path(__file__).resolve().parents[1]).resolve()
     for name in ('OMPI_COMM_WORLD_SIZE', 'PMI_SIZE', 'PMIX_SIZE', 'MV2_COMM_WORLD_SIZE', 'SLURM_NTASKS'):
         if os.environ.get(name, '').isdigit() and int(os.environ[name]) > 1:
@@ -133,7 +133,7 @@ def main(root=None):
     results = root / 'results'
     results.mkdir(exist_ok=True)
     status_path = results / 'replica-status.json'
-    if status_path.exists() or (results / 'replicas').exists() or status_path.with_suffix('.json.tmp').exists():
+    if replica is None and (status_path.exists() or (results / 'replicas').exists() or status_path.with_suffix('.json.tmp').exists()):
         raise RuntimeError('Replica results already exist. Start a fresh extraction for a new run.')
     manifest = root / 'configuration' / 'research-study.json'
     study = read(manifest)
@@ -144,7 +144,34 @@ def main(root=None):
         if read(results_manifest) != study:
             raise RuntimeError('The results manifest does not match the job configuration.')
     else:
+        if replica is not None:
+            raise RuntimeError('Array execution requires the packaged results manifest.')
         shutil.copyfile(manifest, results_manifest)
+    if replica is not None:
+        if not 1 <= replica <= len(state['replicas']):
+            raise ValueError('Replica index out of range.')
+        if status_path.exists():
+            raise RuntimeError('Sequential results already exist; use a fresh package.')
+        (results / 'replicas').mkdir(exist_ok=True)
+        row = state['replicas'][replica-1]
+        lock = results / ('replica-'+row['id']+'.lock')
+        lock.mkdir()
+        try:
+            if (results / row['directory']).exists():
+                raise FileExistsError('Replica output already exists; archive it before retrying.')
+            row['returnCode'] = run_replica(root, plan, row)
+            row['status'] = 'complete' if row['returnCode'] == 0 else 'failed'
+        except FileExistsError:
+            raise
+        except (OSError, ValueError, RuntimeError) as error:
+            row.update(status='failed', error=str(error))
+        finally:
+            try:
+                if row['status'] != 'pending':
+                    write(results / ('replica-'+row['id']+'-status.json'), {**row, 'exportId': state['exportId']})
+            finally:
+                lock.rmdir()
+        return 0 if row['status']=='complete' else 1
     (results / 'replicas').mkdir()
     write(status_path, state)
     for row in state['replicas']:
@@ -162,7 +189,11 @@ def main(root=None):
 
 def cli():
     try:
-        return main()
+        import argparse
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--replica", type=int)
+        args = parser.parse_args()
+        return main(replica=args.replica)
     except (OSError, RuntimeError, ValueError) as error:
         print('SimsForge replica runner error: ' + str(error), file=sys.stderr)
         return 1
