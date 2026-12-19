@@ -27,7 +27,6 @@ function build({stage:s,seed,structure,dataText,parsed,boundary,guided}){
   !atoms.get(probe.id).position.every((x,i)=>same(x,seed.image_positions_wrapped_A[0][i]))||
   /^\s*\S+\s+\S+\s+\S+\s+xy\s+xz\s+yz\s*$/m.test(dataText))throw Error('The path no longer matches the DiffusionLab structure. Transfer it again.');
  const xyz=io().interpolate(seed.waypoints_unwrapped_A,s.images);
- if(seed.grain_boundary_scope)io().verifyCentralScope(seed.grain_boundary_scope,xyz,{lo,hi},pbc);
  const wrapped=xyz.map((p,j)=>p.map((x,i)=>{
   const len=hi[i]-lo[i];
   if(pbc[i]){
@@ -67,7 +66,6 @@ function build({stage:s,seed,structure,dataText,parsed,boundary,guided}){
  files['neb_plan.json']=JSON.stringify({schema:'simsforge.neb.v1',image_count:n,force_tolerance_eV_A:s.ftol_eV_A,
   endpoint_tolerance_eV_A:endpointTol,spring_eV_A2:s.spring_eV_A2,probe,bounds:{lo,hi},pbc,
   atom_count:atoms.size,path_id:seed.path_id,region:seed.region,family:seed.family,source:seed.source,
-  ...(seed.grain_boundary_scope?{grain_boundary_scope:seed.grain_boundary_scope}:{}),
   seed_endpoints_A:[wrapped[0],wrapped.at(-1)],seed_hop_distance_A:Math.hypot(...delta)},null,2)+'\n';
  return files;
 }
@@ -83,8 +81,7 @@ function batchPaths(primary, seeds){
   if(typeof id!=='string'||! /^[A-Za-z0-9_-]{1,64}$/.test(id)||ids.has(id)||
     seed.origin!==primary.origin||seed.source!==primary.source||
     seed.probe?.id!==primary.probe?.id||seed.probe?.type!==primary.probe?.type||seed.probe?.element!==primary.probe?.element||
-    JSON.stringify(seed.atom_types)!==JSON.stringify(primary.atom_types)||
-    JSON.stringify(seed.grain_boundary_scope)!==JSON.stringify(primary.grain_boundary_scope))
+    JSON.stringify(seed.atom_types)!==JSON.stringify(primary.atom_types))
     throw Error('NEB paths need distinct IDs and the same host and probe. Transfer the selection again.');
   ids.add(id);
  }

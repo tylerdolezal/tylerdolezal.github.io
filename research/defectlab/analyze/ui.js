@@ -8,31 +8,17 @@ async function importFiles(files) {
   const request = ++turn;
   $('output').hidden = true;
   SFCustomView.clear();
-  SFResearchView.clear();
   $('status').className = '';
   $('status').textContent = 'Reading results…';
   try {
-    const [{study,error:studyError},{sets=[],error:genericError}] = await Promise.all([
-      SFResearchResults.importStudy(files).then(study=>({study}),error=>({error})),
-      SFCustomResults.discoverWithBatches(files).then(sets=>({sets}),error=>({error}))
-    ]);
-    if (request !== turn) return;
-    if (study) SFResearchView.render(study);
-    if(genericError){
-      if(!study)throw genericError;
-      $('status').textContent='Recognized research study metadata. Individual traces could not be listed: '+genericError.message;
-      $('status').className='warn';return;
-    }
-    if (studyError && !sets.length && !files.some(f => f.name === QuickStart.MANIFEST_NAME)) throw studyError;
-    const studyNote = study ? 'Recognized research study metadata. ' : studyError ? 'Research study metadata could not be read: '+studyError.message+' ' : '';
+    const sets = await SFCustomResults.discoverWithBatches(files);
     if (sets.length) {
       if (request !== turn) return;
-      $('status').textContent = studyNote + 'Found ' + sets.length + (sets.length === 1 ? ' supported result set.' : ' supported result sets.');
+      $('status').textContent = 'Found ' + sets.length + (sets.length === 1 ? ' supported result set.' : ' supported result sets.');
       await SFCustomView.display(sets);
       return;
     }
-    if (study) { $('status').textContent = studyNote.trim(); return; }
-    if (!files.some(f => f.name === QuickStart.MANIFEST_NAME)) throw Error('No supported results found. Choose a research study or guided results folder, an MC moves.csv and summary.json, an SGC-MC calibration.json, a NEB batch results folder, or a NEB profile and summary.');
+    if (!files.some(f => f.name === QuickStart.MANIFEST_NAME)) throw Error('No supported results found. Choose a guided results folder, an MC moves.csv and summary.json, a NEB batch results folder, or a NEB profile and summary.');
     const result = await SFResults.importFolder(files);
     if (request !== turn) return;
     render(result);
@@ -44,7 +30,7 @@ async function importFiles(files) {
         if (next) localStorage.setItem(key, JSON.stringify(next));
       } catch { /* Analysis also works without browser progress storage. */ }
     }
-    $('status').textContent = studyNote + 'Imported ' + result.logPath + '.';
+    $('status').textContent = 'Imported ' + result.logPath + '.';
   } catch (error) {
     if (request !== turn) return;
     $('status').textContent = error.message || 'Unable to import those files.';
@@ -164,7 +150,6 @@ drop.addEventListener('drop', async e => {
     if (request !== turn) return;
     $('output').hidden=true;
     SFCustomView.clear();
-    SFResearchView.clear();
     $('status').className='error';
     $('status').textContent=error.message || 'Folder drop is unavailable; use Choose results folder.';
   }

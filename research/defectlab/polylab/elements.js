@@ -1,80 +1,13 @@
-/* PolyLab pure-element prototype references. Lattice dimensions are starting
-   values, not equilibrated values for any particular force field. See POLYLAB.md. */
-(function(root){
-'use strict';
-const masses=Object.freeze({
-  H:1.008,He:4.002602,Li:6.94,Be:9.0121831,B:10.81,C:12.011,N:14.007,O:15.999,F:18.998403163,Ne:20.1797,Na:22.98976928,Mg:24.305,
-  Al:26.9815385,Si:28.085,P:30.973761998,S:32.06,Cl:35.45,Ar:39.948,K:39.0983,Ca:40.078,Sc:44.955908,Ti:47.867,V:50.9415,Cr:51.9961,
-  Mn:54.938044,Fe:55.845,Co:58.933194,Ni:58.6934,Cu:63.546,Zn:65.38,Ga:69.723,Ge:72.63,As:74.921595,Se:78.971,Br:79.904,Kr:83.798,
-  Rb:85.4678,Sr:87.62,Y:88.90584,Zr:91.224,Nb:92.90637,Mo:95.95,Tc:97.90721,Ru:101.07,Rh:102.9055,Pd:106.42,Ag:107.8682,Cd:112.414,
-  In:114.818,Sn:118.71,Sb:121.76,Te:127.6,I:126.90447,Xe:131.293,Cs:132.90545196,Ba:137.327,La:138.90547,Ce:140.116,Pr:140.90766,Nd:144.242,
-  Pm:144.91276,Sm:150.36,Eu:151.964,Gd:157.25,Tb:158.92535,Dy:162.5,Ho:164.93033,Er:167.259,Tm:168.93422,Yb:173.054,Lu:174.9668,Hf:178.49,
-  Ta:180.94788,W:183.84,Re:186.207,Os:190.23,Ir:192.217,Pt:195.084,Au:196.966569,Hg:200.592,Tl:204.38,Pb:207.2,Bi:208.9804,Po:208.98243,
-  At:209.98715,Rn:222.01758,Fr:223.01974,Ra:226.02541,Ac:227.02775,Th:232.0377,Pa:231.03588,U:238.02891,Np:237.04817,Pu:244.06421,Am:243.06138,Cm:247.07035,
-  Bk:247.07031,Cf:251.07959,Es:252.083,Fm:257.09511,Md:258.09843,No:259.101,Lr:262.11,Rf:267.122,Db:268.126,Sg:271.134,Bh:270.133,Hs:269.1338,
-  Mt:278.156,Ds:281.165,Rg:281.166,Cn:285.177,Nh:286.182,Fl:289.19,Mc:289.194,Lv:293.204,Ts:293.208,Og:294.214,
-});
-const defaults=Object.freeze({FCC:'Ni',BCC:'Fe',HCP:'Mg'});
-const symbolsByNumber=Object.freeze(Object.keys(masses));
-const ordinary={
-  FCC: {"Al":[4.0495],"Ca":[5.58],"Ni":[3.524],"Cu":[3.615],"Sr":[6.08],"Rh":[3.8],"Pd":[3.89],"Ag":[4.09],"Yb":[5.49],"Ir":[3.84],"Pt":[3.92],"Au":[4.08],"Pb":[4.95],"Ac":[5.31],"Th":[5.08],"Es":[5.743]},
-  BCC: {"Li":[3.49],"Na":[4.23],"K":[5.23],"V":[3.02],"Cr":[2.88],"Fe":[2.8553],"Rb":[5.59],"Nb":[3.3],"Mo":[3.15],"Cs":[6.05],"Ba":[5.02],"Eu":[4.61],"Ta":[3.31],"W":[3.16],"Ra":[5.148]},
-  HCP: {"Be":[2.29,1.567],"Mg":[3.19599999702099,1.6230009042558153],"Sc":[3.31,1.594],"Ti":[2.95,1.588],"Co":[2.51,1.622],"Zn":[2.66,1.856],"Y":[3.65,1.571],"Zr":[3.23,1.593],"Tc":[2.74,1.604],"Ru":[2.7,1.584],"Cd":[2.98,1.886],"Gd":[3.64,1.588],"Tb":[3.6,1.581],"Dy":[3.59,1.573],"Ho":[3.58,1.57],"Er":[3.56,1.57],"Tm":[3.54,1.57],"Lu":[3.51,1.585],"Hf":[3.2,1.582],"Re":[2.76,1.615],"Os":[2.74,1.579],"Tl":[3.46,1.599]},
+(function(root){'use strict';
+const refs={
+ FCC:{Al:[4.0495],Ca:[5.588],Ni:[3.524],Cu:[3.615],Sr:[6.085],Rh:[3.803],Pd:[3.890],Ag:[4.086],Ir:[3.839],Pt:[3.924],Au:[4.078],Pb:[4.950],Th:[5.084],Ce:[5.161],Yb:[5.485],Ac:[5.31]},
+ BCC:{Li:[3.51],Na:[4.29],K:[5.328],V:[3.027],Cr:[2.885],Fe:[2.866],Rb:[5.585],Nb:[3.300],Mo:[3.147],Cs:[6.05],Ba:[5.025],Eu:[4.582],Ta:[3.306],W:[3.165]},
+ HCP:{Be:[2.286,3.584],Mg:[3.209,5.211],Sc:[3.309,5.273],Ti:[2.951,4.684],Co:[2.507,4.069],Zn:[2.665,4.947],Y:[3.648,5.731],Zr:[3.232,5.147],Tc:[2.735,4.388],Ru:[2.706,4.282],Cd:[2.979,5.618],Gd:[3.636,5.783],Tb:[3.601,5.694],Dy:[3.591,5.650],Ho:[3.577,5.618],Er:[3.559,5.585],Tm:[3.538,5.555],Lu:[3.505,5.549],Hf:[3.195,5.051],Re:[2.761,4.458],Os:[2.734,4.319],Tl:[3.456,5.525]}
 };
-// Selected experimentally established alternatives. Cubic values marked as
-// estimates are prototype scale choices, not phase-specific measurements.
-const alternatives={
- FCC:{
-  Fe:[3.65,'γ-Fe (austenite) · high temperature'],
-  Co:[3.55,'FCC Co · high temperature'],
-  La:[5.31,'β-La · high temperature; near-ambient La is DHCP'],
-  Ce:[5.16,'γ-Ce · near ambient; FCC/DHCP depends on temperature and history'],
-  Mn:[3.73,'γ-Mn · high temperature; ambient α-Mn is not the simple BCC prototype'],
- },
- BCC:{
-  Be:[2.57,'β-Be · narrow high-temperature phase'],
-  Ca:[4.44,'β-Ca · high temperature'],
-  Sc:[3.69,'β-Sc · high temperature'],
-  Ti:[3.31,'β-Ti · high temperature'],
-  Mn:[2.96,'δ-Mn · high temperature; not ambient α-Mn'],
-  Sr:[4.83,'β-Sr · high temperature'],
-  Y:[4.08,'β-Y · high temperature'],
-  Zr:[3.61,'β-Zr · high temperature'],
-  La:[4.21,'γ-La · high temperature; near-ambient La is DHCP'],
-  Ce:[4.10,'δ-Ce · high temperature'],
-  Pr:[4.10,'β-Pr · high temperature; near-ambient Pr is DHCP'],
-  Nd:[4.09,'β-Nd · high temperature; near-ambient Nd is DHCP'],
-  Gd:[4.08,'β-Gd · high temperature'],
-  Tb:[4.01,'β-Tb · high temperature'],
-  Dy:[3.99,'β-Dy · high temperature'],
-  Yb:[4.37,'γ-Yb · high temperature'],
-  Hf:[3.61,'β-Hf · high temperature'],
-  Tl:[3.86,'β-Tl · high temperature'],
-  Th:[4.11,'β-Th · high temperature'],
- },
- HCP:{
-  Fe:[2.47,'ε-Fe · high pressure',1.60],
-  Yb:[3.88,'α-Yb · low temperature',1.62],
-  Sm:[3.62,'β-Sm · high temperature',1.60],
- },
-};
-const byParent=Object.fromEntries(Object.keys(defaults).map(parent=>[parent,Object.freeze({
- ...Object.fromEntries(Object.entries(ordinary[parent]).map(([symbol,[a,cOverA]])=>[symbol,Object.freeze({
-  parent,mass:masses[symbol],a,...(cOverA?{cOverA}:{}),kind:'ambient',note:'Near-ambient elemental phase (~1 bar); reference lattice dimensions are starting values.'
- })])),
- ...Object.fromEntries(Object.entries(alternatives[parent]).map(([symbol,[a,note,cOverA]])=>[symbol,Object.freeze({
-  parent,mass:masses[symbol],a,...(cOverA?{cOverA}:{}),kind:'alternate',note:note+'. Approximate seed dimensions; use values for your conditions and potential.'
- })])),
-})]));
-function forParent(parent){return Object.hasOwn(byParent,parent)?byParent[parent]:Object.freeze({});}
-function option(parent,symbol,allowCustom=false){
- const opts=forParent(parent);
- if(Object.hasOwn(opts,symbol))return opts[symbol];
- if(!allowCustom||!Object.hasOwn(defaults,parent)||!Object.hasOwn(masses,symbol))return null;
- return Object.freeze({parent,mass:masses[symbol],kind:'custom',note:'Custom geometry only. Enter lattice dimensions for your intended phase and conditions.'});
-}
-function availableLattices(symbol){return Object.keys(defaults).filter(parent=>option(parent,symbol));}
-const api=Object.freeze({defaults,masses,symbolsByNumber,forParent,option,availableLattices});
-root.PolyLabElements=api;
-if(typeof module==='object'&&module.exports)module.exports=api;
-})(globalThis);
+const symbolsByNumber='H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og'.split(' '), weights=[1.008,4.0026,6.94,9.0122,10.81,12.011,14.007,15.999,18.998,20.180,22.990,24.305,26.982,28.085,30.974,32.06,35.45,39.948,39.098,40.078,44.956,47.867,50.942,51.996,54.938,55.845,58.933,58.6934,63.546,65.38,69.723,72.630,74.922,78.971,79.904,83.798,85.468,87.62,88.906,91.224,92.906,95.95,98,101.07,102.91,106.42,107.87,112.41,114.82,118.71,121.76,127.60,126.90,131.29,132.91,137.33,138.91,140.12,140.91,144.24,145,150.36,151.96,157.25,158.93,162.50,164.93,167.26,168.93,173.05,174.97,178.49,180.95,183.84,186.21,190.23,192.22,195.08,196.97,200.59,204.38,207.2,208.98,209,210,222,223,226,227,232.04,231.04,238.03,237,244,243,247,247,251,252,257,258,259,266,267,268,269,270,277,278,281,282,285,286,289,290,293,294,294];
+const defaults={FCC:'Ni',BCC:'Fe',HCP:'Mg'};
+refs.BCC.Fe=[2.8553];refs.HCP.Mg=[3.19599999702099,5.18711088516665];
+function option(parent,symbol,custom=false){const r=refs[parent]?.[symbol], i=symbolsByNumber.indexOf(symbol);if(i<0||!refs[parent]||(!r&&!custom))return null;return {parent,mass:({Al:26.9815385,Ni:58.6934,Cu:63.546}[symbol]??weights[i]),a:r?.[0]??({FCC:3.52,BCC:2.866,HCP:2.95}[parent]),...(parent==='HCP'?{cOverA:r?r[1]/r[0]:Math.sqrt(8/3)}:{}),kind:r?'ambient':'custom',note:r?'Approximate reference; relax with selected potential.':'User-defined prototype; verify phase stability and lattice parameters.'};}
+function forParent(p){return Object.fromEntries(Object.keys(refs[p]??{}).map(s=>[s,option(p,s)]));}
+function availableLattices(s){return Object.keys(refs).filter(p=>refs[p][s]);}
+const api={symbolsByNumber,defaults,option,forParent,availableLattices};root.PolyLabElements=api;if(typeof module==='object'&&module.exports)module.exports=api;})(typeof globalThis!=='undefined'?globalThis:this);

@@ -698,6 +698,7 @@ def run_stage(lmp, spec, output_dir):
     strategies={'canonical_swap':Canonical,'fixed_site_gcmc':FixedSites,'sgc_transmute':SemiGrandCanonical,'hybrid_sgc_gcmc':HybridSGCGCMC}
     require(isinstance(kind,str) and kind in strategies,'Unknown MC stage kind')
     attempts=integer(spec.get('attempts'),'attempt count')
+    snapshot_every=integer(spec.get('snapshot_every',0),'snapshot interval',0)
     temperature=number(spec.get('temperature_K'),'temperature in K',1e-12)
     seed=integer(spec.get('seed'),'random seed',0)
     out=Path(output_dir)
@@ -731,6 +732,8 @@ def run_stage(lmp, spec, output_dir):
                 if trace is not None:
                     trace.sample(attempt,handler.labels)
                 completed=attempt
+                if snapshot_every and attempt % snapshot_every == 0:
+                    lmp.command(f'write_dump all custom {out}/snapshot_{attempt:09d}.dump id type x y z modify sort id')
         extra=handler.finish(out)
         if trace is not None:
             trace.finish()

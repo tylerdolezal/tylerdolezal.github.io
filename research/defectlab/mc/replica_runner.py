@@ -41,8 +41,8 @@ def stage_seeds(plan, replicas):
         ids.add(id_)
         if stage.get('kind') in MC_KINDS:
             mc.append(id_)
-        elif stage.get('kind') != 'lammps_input' or stage.get('file') != f'sims_file/{id_}_minimize.in':
-            raise RuntimeError('Independent replicas support MC and deterministic minimization only.')
+        elif stage.get('kind') != 'lammps_input' or not re.fullmatch(r'sims_file/'+id_+r'_[a-z_]+\.in', stage.get('file','')):
+            raise RuntimeError('Unsupported replica stage.')
     if not mc:
         raise RuntimeError('Independent replicas require at least one MC stage.')
     reserved = {r['seed'] for r in replicas}
@@ -55,6 +55,15 @@ def stage_seeds(plan, replicas):
             current[stage_id] = candidate
             reserved.add(candidate)
         r['stageSeeds'] = current
+        native = {}
+        for stage in stages:
+            if stage.get('kind') == 'lammps_input':
+                candidate = (r['seed'] + 104729 * (len(native)+len(mc)+1)) % 900000000 + 1
+                while candidate in reserved:
+                    candidate = candidate % 900000000 + 1
+                reserved.add(candidate)
+                native[stage['id']] = candidate
+        r['nativeSeeds'] = native
     return replicas
 
 
@@ -91,6 +100,14 @@ def run_replica(root, plan, row):
                   else stage for stage in plan['stages']]
         plan_path = sub / 'sims_file' / 'mc_plan.json'
         plan_path.write_text(json.dumps({**plan, 'stages': stages}, indent=2) + '\n', encoding='utf-8')
+        for stage in stages:
+            if stage['id'] in row['nativeSeeds']:
+                path = sub / stage['file']
+                code = path.read_text()
+                seed = str(row['nativeSeeds'][stage['id']])
+                code = re.sub(r'(?m)^(\s*velocity\s+\S+\s+create\s+\S+\s+)\d+', lambda m: m[1]+seed, code)
+                code = re.sub(r'(?m)^(\s*fix\s+\S+\s+\S+\s+langevin\s+\S+\s+\S+\s+\S+\s+)\d+', lambda m: m[1]+seed, code)
+                path.write_text(code)
         child_results = sub / 'results'
         child_results.mkdir()
         # Do not let a repeatedly failing replica flood the outer scheduler log.
@@ -101,6 +118,7 @@ def run_replica(root, plan, row):
         dest = root / 'results' / row['directory']
         if dest.exists():
             raise RuntimeError('Replica output already exists.')
+        (child_results/'execution.json').write_text(json.dumps({**row,'returnCode':proc.returncode,'status':'complete' if proc.returncode==0 else 'failed'},indent=2)+'\n')
         child_results.replace(dest)
         if proc.returncode == 0 and not (dest / 'mc_run.json').is_file():
             raise RuntimeError('The simulation exited without a complete MC results manifest.')

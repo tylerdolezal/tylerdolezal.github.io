@@ -86,6 +86,7 @@ async function buildMC(p,d,b,dataText){
    requireThat(s.tokens==null||Array.isArray(s.tokens)&&s.tokens.length===0,label+'Monte Carlo writes its own trial log and summaries.');
    const spec={id,kind:s.kind,attempts:mcNumber(s.attempts,label+'MC attempts',1,2000000),
        temperature_K:numeric(s.temperature_K,label+'MC temperature',Number.MIN_VALUE),seed:mcNumber(s.seed,label+'MC seed',1,2147483647)};
+   if(s.snapshot_every!=null)spec.snapshot_every=mcNumber(s.snapshot_every,label+'snapshot interval',0,2000000);
    requireThat(spec.temperature_K>=0.01&&spec.temperature_K<=1e6,label+'MC temperature must be 0.01–1,000,000 K.');
    const hybrid=s.kind==='hybrid_sgc_gcmc';
    if(s.kind==='canonical_swap'){

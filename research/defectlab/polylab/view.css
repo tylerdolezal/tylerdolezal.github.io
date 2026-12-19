@@ -65,10 +65,11 @@
 
 .poly-elements{min-width:0;font-size:12px}
 #element-label{font-weight:650;display:block;margin-bottom:5px}
-.element-custom-control{display:inline-flex!important;align-items:center;gap:6px}
-.element-custom-control input[type="checkbox"]{width:1rem;height:1rem;min-height:0;margin:0;padding:0;accent-color:#487ba8}
+.ptable-wrap{max-width:100%;overflow-x:auto}
+.ptable{display:grid;grid-template-columns:repeat(18,minmax(24px,1fr));gap:2px;min-width:480px;padding:0 0 4px}
+.ptable button{min-width:0;min-height:24px;padding:4px 0;margin:0;font-size:11px;background:#edf2f5;color:#263b50;border:1px solid #dce1e6;border-radius:4px;cursor:pointer}
+.ptable button.active{background:#487ba8;border-color:#487ba8;color:white}
+.ptable button:disabled{opacity:.34;cursor:not-allowed}
 #element-hint{margin-top:4px;font-size:11px}
-#alternate-lattices{display:flex;flex-wrap:wrap;gap:6px}
-#alternate-lattices button{margin:0;padding:4px 8px;font-size:11px}
 .site-controls label:has(input[type="checkbox"]){display:inline-flex;align-items:center;gap:.4rem}
 .site-controls input[type="checkbox"]{width:1rem;height:1rem;min-height:0;margin:0;padding:0;flex:0 0 1rem;accent-color:#487ba8}

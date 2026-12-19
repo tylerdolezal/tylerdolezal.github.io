@@ -7,13 +7,13 @@ const def=()=>({intent:'diagnostics',replicas:1,seed:47291,pair:[],shell:1,burnI
 const integer=(x,min,max)=>Number.isSafeInteger(x)&&x>=min&&x<=max;
 const stageId=i=>String(i+1).padStart(3,'0');
 const mapping=d=>Object.fromEntries((d?.potential?.manual?.atom_type_mapping??[]).map((e,i)=>[i+1,e]).filter(([,e])=>typeof e==='string'&&/^[A-Z][a-z]?$/.test(e)));
-const eligible=d=>Array.isArray(d?.protocol)&&d.protocol.some(s=>mc.has(s.kind))&&d.protocol.every(s=>mc.has(s.kind)||s.kind==='minimization');
+const eligible=d=>Array.isArray(d?.protocol)&&d.protocol.some(s=>mc.has(s.kind))&&d.protocol.every(s=>mc.has(s.kind)||['minimization','dynamics','equilibration','annealing','relaxation','loading'].includes(s.kind));
 function validate(p){
  const s=p?.studySettings;
  if(s==null)return [];
  if(!s||!['diagnostics','csro'].includes(s.intent)||!integer(s.replicas,1,20)||!integer(s.seed,1,MAX_SEED))return ['Enter 1–20 replicas and a positive integer base seed below 2147483647.'];
  if(p.quickStart||p.nebPaths||p.design?.protocol?.some(q=>q.kind==='neb'))return ['Research study settings are currently available for non-NEB Custom Build jobs only.'];
- if(s.replicas>1&&!eligible(p.design))return ['Independent replicas currently support Python Monte Carlo with optional minimization only, not MD or alternating MC/MD.'];
+ if(s.replicas>1&&!eligible(p.design))return ['Independent replicas currently support protocols containing Python Monte Carlo; native-only MD and NEB are not yet supported.'];
  if(s.intent!=='csro')return [];
  const meta=p.metadata,d=p.design,proto=d?.protocol??[], m=mapping(d), n=d?.structure?.atom_count;
  if(meta?.geometry!=='bulk'||!['FCC','BCC'].includes(meta.parent)||!Number.isFinite(meta.lattice_parameter)||meta.lattice_parameter<=0||
