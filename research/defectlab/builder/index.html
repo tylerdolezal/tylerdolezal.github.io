@@ -148,6 +148,17 @@ $('slipFamily').onchange=()=>{let pbc=['px','py','pz'].map(k=>$(k).checked);pres
 schedule();
 
 for(const link of document.querySelectorAll('a[href="../simulation/index.html"]'))link.addEventListener('click',async e=>{e.preventDefault();try{const rev=revision,which=$('which').value;const data=await exportFile('lmp',true),metadata=await exportFile('json',true);if(rev!==revision||which!==$('which').value)throw Error('Design or reference selection changed during transfer; retry.');if($('which').value==='pristine'){for(const k of ['defect','point','chemistry','ordered_phases','minSeparation','mechanical'])delete metadata[k];metadata.defect_inserted=false;}await SF.transfer({schema_version:1,id:crypto.randomUUID?crypto.randomUUID():String(Date.now()),data,metadata});location.href=link.href}catch(err){alert('Could not transfer configuration: '+err.message)}});
+if(!SF.guided){
+ const ref=document.querySelector('a[href="../simulation/index.html"]');
+ const du=document.createElement('a');du.className=ref.className;du.href=SF.href('diffusion')+'?handoff=1';du.id='dislolab-diffusion';du.textContent='Explore in DiffusionLab';ref.after(du);
+ du.addEventListener('click',async e=>{e.preventDefault();try{
+  const rev=revision,which=$('which').value,data=await exportFile('lmp',true),metadata=await exportFile('json',true);
+  if(!data||!metadata)throw Error('Generate a configuration first.');
+  if(rev!==revision||which!==$('which').value)throw Error('Configuration changed during export. Try again.');
+  await DLStore.putDiffusion({data,metadata,configuration_origin:'DisloLab configuration'});location.href=du.href;
+ }catch(err){alert(err.message);}});
+}
+
 
 function migrateBufferDraft(draft){
  if(!draft||draft.bufferUnit==='angstrom')return draft;

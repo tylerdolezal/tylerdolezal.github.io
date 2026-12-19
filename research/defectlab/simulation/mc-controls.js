@@ -1,0 +1,100 @@
+/* Validation and labels for the discrete Python Monte Carlo stage controls. */
+(function (root){
+'use strict';
+const names=Object.freeze({canonical_swap:'Canonical identity swaps (MC)',sgc_transmute:'Semi-grand transmutation (SGC MC)',fixed_site_gcmc:'Fixed-site insertion / deletion (GCMC)'});
+const limits=Object.freeze({maxAttempts:2000000,maxSeed:2147483647,maxCatalogBytes:20*1024*1024});
+const defaults=Object.freeze({
+  canonical_swap:Object.freeze({attempts:10000,temperature_K:900,seed:492845,swap_types:Object.freeze([1,2])}),
+  sgc_transmute:Object.freeze({attempts:10000,temperature_K:900,seed:492845,
+    active_types:Object.freeze([1,2]),reference_type:1,delta_mu_eV:Object.freeze({1:0})}),
+  fixed_site_gcmc:Object.freeze({attempts:10000,temperature_K:900,seed:492845,interstitial_type:2,mu_eV:null})
+});
+const isMC=kind=>Object.hasOwn(names,kind);
+const inRange=(a,min,max)=>Number.isSafeInteger(a)&&a>=min&&a<=max;
+function catalogErrors(catalog,structure){
+  if(!catalog)return ['Choose a PolyLab interstitial site catalog JSON.'];
+  if(typeof catalog!=='object'||catalog.schema!=='simsforge.interstitial-sites.v1'||catalog.frame!=='gb-normal-y-depth-z'){
+    return ['Use an original PolyLab interstitial site catalog (simsforge.interstitial-sites.v1).'];
+  }
+  if(!Array.isArray(catalog.pbc)||catalog.pbc.length!==3||!catalog.pbc.every(x=>x===true))return ['The site catalog must come from a fully periodic host.'];
+  if(!inRange(catalog.host_atom_count,1,Number.MAX_SAFE_INTEGER)||!inRange(catalog.host_id_max,catalog.host_atom_count,Number.MAX_SAFE_INTEGER)||catalog.host_id_max!==catalog.host_atom_count)return ['The site catalog is missing valid host count or contiguous ID information.'];
+  if(!Array.isArray(catalog.sites)||!catalog.sites.length||catalog.sites.length>24000)return ['The site catalog needs 1–24,000 unoccupied interstitial sites.'];
+  const b=catalog.bounds;
+  if(!Array.isArray(b?.lo)||!Array.isArray(b?.hi)||b.lo.length!==3||b.hi.length!==3||
+     b.lo.some((n,i)=>!Number.isFinite(n)||!Number.isFinite(b.hi[i])||b.hi[i]<=n)){
+    return ['The site catalog is missing valid host bounds.'];
+  }
+  const ids=new Set();
+  for(const site of catalog.sites){
+    if(typeof site?.id!=='string'||!/^[a-zA-Z0-9_.-]{1,72}$/.test(site.id)||ids.has(site.id)||site.occupancy!==null||
+      !Array.isArray(site.position_A)||site.position_A.length!==3||site.position_A.some((n,i)=>!Number.isFinite(n)||n<b.lo[i]||n>=b.hi[i])){
+      return ['Every catalog site needs a unique ID and an in-box position, and must start unoccupied.'];
+    }
+    ids.add(site.id);
+  }
+  if(!structure)return [];
+  if(catalog.host_atom_count!==structure.n||catalog.host_id_max!==structure.maxId)return ['The catalog host atom count or maximum atom ID does not match the imported geometry.'];
+  if(['x','y','z'].some((x,i)=>Math.abs(b.lo[i]-structure.b[x][0])>1e-7||Math.abs(b.hi[i]-structure.b[x][1])>1e-7))return ['The catalog box does not match the imported geometry.'];
+  return [];
+}
+function rebaseSGC(stage,types,reference){
+  const active=Array.from(new Set(types.filter(n=>Number.isSafeInteger(n)&&n>0))).sort((a,b)=>a-b);
+  const next=active.includes(reference)?reference:active[0]??null;
+  const old=stage.delta_mu_eV??{};
+  const baseline=Number.isFinite(old[next])?old[next]:null;
+  const delta={};
+  for(const id of active){
+    if(id===next){delta[id]=0;continue;}
+    if(baseline!==null&&Number.isFinite(old[id])){
+      const offset=old[id]-baseline;
+      if(Number.isFinite(offset))delta[id]=Object.is(offset,-0)?0:offset;
+    }
+  }
+  return {active_types:active,reference_type:next,delta_mu_eV:delta};
+}
+function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,guided,metadata,mapping=[],priorInterstitialTypes=[]}){
+  const messages=[];
+  if(guided)messages.push('Monte Carlo stages are only available in Custom Build.');
+  if(!inRange(s.attempts,1,limits.maxAttempts))messages.push('attempts must be an integer from 1 to 2,000,000.');
+  if(!Number.isFinite(s.temperature_K)||s.temperature_K<0.01||s.temperature_K>1e6)messages.push('temperature must be 0.01–1,000,000 K.');
+  if(!inRange(s.seed,1,limits.maxSeed))messages.push('seed must be an integer from 1 to 2,147,483,647.');
+  if(structure&&(!Array.isArray(boundary)||boundary.length!==3||!boundary.every(x=>x==='p')))messages.push('use a fully periodic orthogonal atomic cell (p p p).');
+  if(metadata?.mechanical?.enabled||metadata?.frozen_atom_ids?.length)messages.push('Python MC stages do not support preassigned fixed atom groups or mechanical grips.');
+  const validType=n=>structure?inRange(n,1,structure.t):inRange(n,1,Number.MAX_SAFE_INTEGER);
+  if(s.kind==='canonical_swap'&&(!Array.isArray(s.swap_types)||s.swap_types.length!==2||!s.swap_types.every(validType)||s.swap_types[0]===s.swap_types[1])){
+    messages.push('choose two distinct atom type IDs declared in the data file.');
+  }
+  if(s.kind==='canonical_swap'&&structure&&s.swap_types?.length===2&&!s.swap_types.every(id=>structure.counts[id]>0)){
+    messages.push('both selected atom types must be populated in the imported host.');
+  }
+  if(s.kind==='sgc_transmute'){
+    const types=s.active_types;
+    if(!Array.isArray(types)||types.length<2||new Set(types).size!==types.length||!types.every(validType)){
+      messages.push('select at least two distinct atom types declared in the data file.');
+    }else{
+      if(structure&&!types.some(id=>structure.counts[id]>0))messages.push('at least one active type must be populated in the imported host.');
+      if(types.some(id=>priorInterstitialTypes.includes(id)))messages.push('keep reserved fixed-site interstitial types out of the substitutional pool.');
+      const labels=types.map(id=>mapping[id-1]).filter(Boolean);
+      if(new Set(labels).size!==labels.length)messages.push('map each active type to a distinct chemical element.');
+      if(!types.includes(s.reference_type))messages.push('choose one active type as the chemical potential reference.');
+      else{
+        const delta=s.delta_mu_eV;
+        if(!delta||typeof delta!=='object'||Array.isArray(delta)||delta[s.reference_type]!==0||
+           Object.keys(delta).length!==types.length||types.some(id=>!Object.hasOwn(delta,id)||!Number.isFinite(delta[id]))){
+          messages.push('enter explicit finite μ_type − μ_ref values for every active type; keep the reference exactly 0 eV.');
+        }
+      }
+    }
+  }
+  if(s.kind==='fixed_site_gcmc'){
+    if(index!==0||totalGCMC!==1)messages.push('add exactly one fixed-site GCMC stage and put it first. Start from an already relaxed, empty-site host.');
+    if(!validType(s.interstitial_type)||structure&&structure.counts[s.interstitial_type]>0)messages.push('choose a declared but initially unoccupied interstitial type.');
+    if(!Number.isFinite(s.mu_eV))messages.push('enter a finite effective chemical potential in eV.');
+    messages.push(...catalogErrors(catalog,structure,boundary));
+  }
+  return messages;
+}
+const api=Object.freeze({names,limits,defaults,isMC,catalogErrors,stageErrors,rebaseSGC});
+root.SimsForgeMCControls=api;
+if(typeof module==='object'&&module.exports)module.exports=api;
+})(globalThis);

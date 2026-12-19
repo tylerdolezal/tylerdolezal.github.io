@@ -23,9 +23,119 @@ function nptSettings(s,b){
  const parameters=couple==='xyz'?'iso '+targets.x+' '+targets.x+' '+damping:axes.map(x=>x+' '+targets[x]+' '+targets[x]+' '+damping).join(' ')+' couple '+couple;
  return {axes,targets,couple,parameters};
 }
+const mcKinds=new Set(['canonical_swap','fixed_site_gcmc','sgc_transmute']);
+const mcNumber=(v,name,min,max)=>{numeric(v,name,min,true);requireThat(v<=max,name+' exceeds '+max);return v};
+function mcAtoms(text){
+ const atoms=new Map(),bounds={};
+ const atomTypes=Number(text.match(/^\s*(\d+)\s+atom types\s*$/m)?.[1]);
+ const n=Number(text.match(/^\s*(\d+)\s+atoms\s*$/m)?.[1]);
+ let reading=false;
+ for(const raw of text.split(/\r?\n/).slice(1)){
+  const line=raw.split('#')[0].trim();if(!line)continue;
+  const m=line.match(/^(\S+)\s+(\S+)\s+([xyz])lo\s+\3hi$/);
+  if(m)bounds[m[3]]=m.slice(1,3).map(Number);
+  if(line==='Atoms'){reading=true;continue;}
+  if(!reading)continue;if(/^[A-Za-z]/.test(line))break;
+  const [id,type,...xyz]=line.split(/\s+/).map(Number);
+  requireThat(Number.isSafeInteger(id)&&id>0&&!atoms.has(id)&&Number.isSafeInteger(type)&&type>=1&&type<=atomTypes&&[3,6].includes(xyz.length)&&xyz.every(Number.isFinite),'Invalid atomic data for Monte Carlo.');
+  atoms.set(id,{type,position:xyz.slice(0,3)});
+ }
+ requireThat(Number.isSafeInteger(n)&&atoms.size===n&&pressureAxes.every(k=>bounds[k]?.every(Number.isFinite)&&bounds[k][1]>bounds[k][0]),'MC requires a valid orthogonal atomic structure.');
+ return {atoms,atomTypes,lo:pressureAxes.map(k=>bounds[k][0]),hi:pressureAxes.map(k=>bounds[k][1])};
+}
+function mcCatalog(m,input,ix){
+ const prefix='Stage '+(ix+1)+': ';
+ requireThat(m?.schema==='simsforge.interstitial-sites.v1'&&m.frame==='gb-normal-y-depth-z'&&m.pbc?.length===3&&m.pbc.every(x=>x===true),prefix+'upload a fully periodic PolyLab y-normal site catalog.');
+ const {atoms,lo,hi}=input;const near=(a,b)=>Number.isFinite(a)&&Math.abs(a-b)<=1e-7;
+ requireThat(m.host_atom_count===atoms.size&&m.host_id_max===atoms.size&&[...atoms.keys()].every(k=>k<=atoms.size),
+    prefix+'site catalog requires the same host count and contiguous original IDs.');
+ requireThat(m.bounds?.lo?.length===3&&m.bounds?.hi?.length===3&&lo.every((x,i)=>near(x,m.bounds.lo[i])&&near(hi[i],m.bounds.hi[i])),
+    prefix+'site catalog box does not match the imported structure.');
+ requireThat(Array.isArray(m.sites)&&m.sites.length>0&&m.sites.length<=24000&&
+   new Set(m.sites.map(x=>x?.id)).size===m.sites.length&&m.sites.every(x=>typeof x?.id==='string'&&/^[a-zA-Z0-9_.-]{1,72}$/.test(x.id)&&x.occupancy===null&&
+      Array.isArray(x.position_A)&&x.position_A.length===3&&x.position_A.every((v,i)=>Number.isFinite(v)&&v>=lo[i]&&v<hi[i])),prefix+'invalid, occupied, duplicate, or out-of-box site catalog.');
+ if(m.host_reference!=null){
+  const r=m.host_reference;
+  requireThat(Array.isArray(r)&&r.length===atoms.size&&new Set(r.map(row=>row?.[0])).size===atoms.size&&r.every(row=>{
+   if(!Array.isArray(row)||row.length!==4||!atoms.has(row[0]))return false;
+   return atoms.get(row[0]).position.every((v,i)=>{
+    let delta=v-row[i+1],len=hi[i]-lo[i];delta-=len*Math.round(delta/len);return near(0,delta);
+   });
+  }),prefix+'catalog host positions do not match the imported structure; rescan that exact snapshot.');
+ }
+ return m;
+}
+async function buildMC(p,d,b,dataText){
+ const indexes=d.protocol.map((x,i)=>mcKinds.has(x.kind)?i:-1).filter(i=>i>=0);
+ if(!indexes.length)return null;
+ requireThat(!p.quickStart,'Python MC steps are available in Custom Build only.');
+ requireThat(b.every(v=>v==='p')&&!p.metadata?.mechanical?.enabled&&!(p.metadata?.frozen_atom_ids?.length),
+  'Python MC preview requires a fully periodic orthogonal atomic cell without fixed atom groups.');
+ const input=mcAtoms(dataText);
+ const occupied=new Set([...input.atoms.values()].map(x=>x.type));
+ const specs=new Map();let catalog=null,reservedInterstitial=null;
+ const mapping=d.potential?.manual?.atom_type_mapping??{};
+ const labelOf=(n)=>{const v=Array.isArray(mapping)?mapping[n-1]:mapping[n];return typeof v==='string'?v:v?.element;};
+ for(const i of indexes){
+   const s=d.protocol[i],id=String(i+1).padStart(3,'0'),label='Stage '+(i+1)+': ';
+   requireThat(s.tokens==null||Array.isArray(s.tokens)&&s.tokens.length===0,label+'Monte Carlo writes its own trial log and summaries.');
+   const spec={id,kind:s.kind,attempts:mcNumber(s.attempts,label+'MC attempts',1,2000000),
+       temperature_K:numeric(s.temperature_K,label+'MC temperature',Number.MIN_VALUE),seed:mcNumber(s.seed,label+'MC seed',1,2147483647)};
+   requireThat(spec.temperature_K>=0.01&&spec.temperature_K<=1e6,label+'MC temperature must be 0.01–1,000,000 K.');
+   if(s.kind==='canonical_swap'){
+    requireThat(Array.isArray(s.swap_types)&&s.swap_types.length===2&&s.swap_types[0]!==s.swap_types[1]&&s.swap_types.every(t=>Number.isSafeInteger(t)&&occupied.has(t)),label+'choose two different populated atom types.');
+    spec.swap_types=s.swap_types.slice();
+   }else if(s.kind==='sgc_transmute'){
+    const types=s.active_types;
+    requireThat(Array.isArray(types)&&types.length>=2&&new Set(types).size===types.length&&
+      types.every(t=>Number.isSafeInteger(t)&&t>=1&&t<=input.atomTypes),
+      label+'select at least two distinct atom types declared in the imported structure.');
+    requireThat(types.some(t=>occupied.has(t)),label+'at least one participating type must have an atom in the initial host.');
+    requireThat(!types.includes(reservedInterstitial),label+'the preceding GCMC interstitial type is not a substitutional species.');
+    const elements=types.map(labelOf);
+    requireThat(elements.every(e=>/^[A-Z][a-z]?$/.test(e??''))&&new Set(elements).size===types.length,
+      label+'each participating type must map to a distinct element in the potential.');
+    const ref=s.reference_type,mu=s.delta_mu_eV;
+    requireThat(types.includes(ref),label+'choose one selected type as the chemical potential reference.');
+    requireThat(mu&&typeof mu==='object'&&!Array.isArray(mu)&&Object.keys(mu).length===types.length&&
+      types.every(t=>Object.hasOwn(mu,t)&&typeof mu[t]==='number'&&Number.isFinite(mu[t]))&&mu[ref]===0,
+      label+'supply finite relative chemical potentials for every selected type, with reference exactly 0 eV.');
+    const field=types.map(t=>mu[t]);
+    requireThat(Number.isFinite(Math.max(...field)-Math.min(...field)),label+'chemical potential differences must be finite.');
+    spec.active_types=types.slice();
+    spec.reference_type=ref;
+    spec.delta_mu_eV=Object.fromEntries(types.map(t=>[t,mu[t]]));
+   }else{
+    requireThat(i===0&&!catalog,label+'fixed-site GCMC must be first and can appear only once; import the host snapshot used to find sites.');
+    requireThat(Number.isSafeInteger(s.interstitial_type)&&s.interstitial_type>0&&s.interstitial_type<=input.atomTypes&&!occupied.has(s.interstitial_type),label+'reserve an unused atom type in the structure and map it to the interstitial element.');
+    requireThat(typeof s.mu_eV==='number'&&Number.isFinite(s.mu_eV),label+'effective chemical potential must be numeric (eV).');
+    const manifest=mcCatalog(p.mcSiteManifest,input,i);
+    requireThat(/^[A-Z][a-z]?$/.test(labelOf(s.interstitial_type)??''),label+'map the reserved type to an element in the potential.');
+    if(manifest.element&&occupied.size===1){
+      const hostType=[...occupied][0];
+      if(labelOf(hostType))requireThat(labelOf(hostType)===manifest.element,label+'catalog host element and potential map differ.');
+    }
+    catalog=manifest;reservedInterstitial=s.interstitial_type;
+    Object.assign(spec,{interstitial_type:s.interstitial_type,mu_eV:s.mu_eV,site_manifest:'sims_file/mc_sites.json'});
+    if(s.exclusion_A!=null)spec.exclusion_A=numeric(s.exclusion_A,label+'site exclusion distance');
+   }
+   specs.set(i,spec);
+ }
+ return {specs,catalog};
+}
 async function compile(p,load){const d=p?.design;requireThat(d&&p.data,'No completed simulation design.');const files={};const render=async(name,values)=>substitute(await load(name+'_template.in'),values);const b=d.structure.boundary;requireThat(Array.isArray(b)&&b.length===3&&b.every(x=>['p','f','s','m'].includes(x)),'Unsupported boundary conditions');requireThat(d.structure.atom_style==='atomic','Only atomic atom style is supported');files['initialize.in']=await render('initialize',{BOUNDARY:b.join(' ')});
 const m=d.potential.manual, names=m.files, actual=p.potentialFiles||[];requireThat(Array.isArray(names)&&names.length&&new Set(names).size===names.length&&names.every(n=>/^[A-Za-z0-9_.+-]+$/.test(n)&&!['.','..'].includes(n)&&actual.some(f=>f.name===n&&f.size>0))&&actual.length===names.length,'Missing or unsafe potential files');requireThat(['eam','eam/alloy','eam/fs','adp','meam'].includes(m.pair_style),'Unsupported pair style');const lines=d.potential.commands?.trim().split(/\r?\n/)||[];requireThat(lines[0]==='pair_style '+m.pair_style&&lines.length>1,'Invalid potential commands');const used=new Set();files['potential.mod']=lines.map((line,i)=>{if(!i)return line;const tokens=line.trim().split(/\s+/);requireThat(tokens[0]==='pair_coeff'&&tokens.every(t=>/^[A-Za-z0-9_.*+-]+$/.test(t)),'Invalid pair coefficient command');return tokens.map(t=>{if(names.includes(t)){used.add(t);return 'potentials/'+t}return t}).join(' ')}).join('\n')+'\n';requireThat(names.every(n=>used.has(n)),'Unused potential file');
-requireThat(Array.isArray(d.protocol)&&d.protocol.length,'Empty protocol');let initialized=false;const dataText=await p.data.text();const fixed=p.metadata?.frozen_atom_ids??[];requireThat(Array.isArray(fixed),'Invalid frozen atom IDs');requireThat(!(fixed.length&&p.metadata?.mechanical?.enabled),'Frozen end caps cannot be combined with automatic shear grips');if(fixed.length){const count=Number(dataText.match(/^\s*(\d+)\s+atoms\s*$/m)?.[1]);requireThat(Number.isSafeInteger(count)&&fixed.length<count&&new Set(fixed).size===fixed.length&&fixed.every(x=>Number.isSafeInteger(x)&&x>0&&x<=count),'Invalid frozen atom IDs');requireThat(b[2]!=='p','Frozen slab requires nonperiodic z');const ids=[...fixed].sort((a,b)=>a-b),ranges=[];for(let i=0;i<ids.length;){let j=i;while(j+1<ids.length&&ids[j+1]===ids[j]+1)j++;ranges.push(i===j?String(ids[i]):ids[i]+':'+ids[j]);i=j+1;}files['initialize.in']+='\ngroup dl_frozen empty\n';for(let i=0;i<ranges.length;i+=100)files['initialize.in']+='group dl_frozen id '+ranges.slice(i,i+100).join(' ')+'\n';files['initialize.in']+='group dl_mobile subtract all dl_frozen\nvelocity dl_frozen set 0 0 0\nfix dl_hold dl_frozen setforce 0 0 0\ncompute dl_mobile_temp dl_mobile temp\nthermo_modify temp dl_mobile_temp\n';}const hasVelocities=/^\s*Velocities\s*(?:#.*)?$/m.test(dataText);const includes=[];
+requireThat(Array.isArray(d.protocol)&&d.protocol.length,'Empty protocol');let initialized=false;const dataText=await p.data.text();if(d.protocol.some(s=>s.kind==='neb')){
+ requireThat(d.protocol.length===1,'Climbing-image NEB must be the only stage in its standalone replica job.');
+ const neb=root.SFNEB??(typeof module!=='undefined'?require('./neb'):null);
+ requireThat(neb,'Reload Simulation Designer to load the NEB compiler.');
+ delete files['initialize.in'];
+ return {...files,...neb.build({stage:d.protocol[0],seed:p.metadata?.diffusion_seed,structure:d.structure,
+  dataText,parsed:mcAtoms(dataText),boundary:b,guided:!!p.quickStart})};
+}
+const fixed=p.metadata?.frozen_atom_ids??[];requireThat(Array.isArray(fixed),'Invalid frozen atom IDs');requireThat(!(fixed.length&&p.metadata?.mechanical?.enabled),'Frozen end caps cannot be combined with automatic shear grips');if(fixed.length){const count=Number(dataText.match(/^\s*(\d+)\s+atoms\s*$/m)?.[1]);requireThat(Number.isSafeInteger(count)&&fixed.length<count&&new Set(fixed).size===fixed.length&&fixed.every(x=>Number.isSafeInteger(x)&&x>0&&x<=count),'Invalid frozen atom IDs');requireThat(b[2]!=='p','Frozen slab requires nonperiodic z');const ids=[...fixed].sort((a,b)=>a-b),ranges=[];for(let i=0;i<ids.length;){let j=i;while(j+1<ids.length&&ids[j+1]===ids[j]+1)j++;ranges.push(i===j?String(ids[i]):ids[i]+':'+ids[j]);i=j+1;}files['initialize.in']+='\ngroup dl_frozen empty\n';for(let i=0;i<ranges.length;i+=100)files['initialize.in']+='group dl_frozen id '+ranges.slice(i,i+100).join(' ')+'\n';files['initialize.in']+='group dl_mobile subtract all dl_frozen\nvelocity dl_frozen set 0 0 0\nfix dl_hold dl_frozen setforce 0 0 0\ncompute dl_mobile_temp dl_mobile temp\nthermo_modify temp dl_mobile_temp\n';}const hasVelocities=/^\s*Velocities\s*(?:#.*)?$/m.test(dataText);const includes=[];
+const mc=await buildMC(p,d,b,dataText), planStages=[];
+let velocityResetAfterMC=false;
 const mechanical=p.metadata?.mechanical;
 if(p.metadata?.defect&&b[0]==='p'){requireThat(p.metadata.defect.periodic_x_initialization==='singly periodic analytic seed v1'&&p.metadata.pbc?.[0]===true,'Regenerate dislocation geometry with periodic x initialization before compiling.');}
 if(mechanical?.enabled){
@@ -51,7 +161,13 @@ if(mechanical?.enabled){
  files['mechanical_groups.in']=lines.join('\n')+'\n';
  includes.push('include sims_file/mechanical_groups.in');
 }
-for(const [i,s] of d.protocol.entries()){const id=String(i+1).padStart(3,'0');const label='Stage '+(i+1)+': ';let kind,values={STAGE_ID:id};if(s.kind==='minimization'){kind='minimize';requireThat(['cg','fire','sd'].includes(s.algorithm),label+'unsupported minimizer');Object.assign(values,{ALGORITHM:s.algorithm,ETOL:numeric(s.etol,label+'energy tolerance'),FTOL:numeric(s.ftol,label+'force tolerance'),ITERATIONS:numeric(s.iterations,label+'iterations',1,true),EVALUATIONS:numeric(s.evaluations,label+'evaluations',1,true)});}else{requireThat(['equilibration','annealing','relaxation','dynamics','loading'].includes(s.kind),label+'unsupported stage');requireThat(['NVE','NVT','NPT','Langevin'].includes(s.ensemble),label+'unsupported ensemble');kind=s.ensemble.toLowerCase();if(s.kind==='loading'){requireThat(mechanical?.enabled&&['p m p','m m p'].includes(b.join(' '))&&!fixed.length,label+'loading requires prepared p m p or m m p shear grips');requireThat(['stress','strain'].includes(s.mode)&&s.ensemble==='NVT',label+'loading requires stress or strain control with NVT mobile thermostat');kind='mechanical_'+s.mode;}requireThat(kind!=='npt'||!fixed.length,label+'NPT with frozen end caps is not supported');requireThat(s.kind!=='annealing'||kind!=='nve',label+'annealing requires a thermostat');const dt=numeric(s.dt,label+'timestep',Number.MIN_VALUE)/1000;const steps=Math.round(numeric(s.duration,label+'duration',Number.MIN_VALUE)/dt);numeric(steps,label+'steps',1,true);let init='';if(!initialized){if(!hasVelocities){const temp=numeric(s.temp,label+'initial velocity temperature',Number.MIN_VALUE);init=`velocity ${fixed.length?'dl_mobile':'all'} create ${temp} 4928459 mom yes rot no dist gaussian`;}initialized=true;}Object.assign(values,{DT:dt,STEPS:steps,VELOCITY_INIT:init});if(kind!=='nve')Object.assign(values,{T0:numeric(s.temp,label+'temperature',Number.MIN_VALUE),T1:numeric((s.kind==='annealing'||kind==='langevin')?s.endTemp:s.temp,label+'final temperature',Number.MIN_VALUE),DAMP:numeric(s.damping,label+'damping',Number.MIN_VALUE)});if(kind==='langevin'){requireThat(typeof s.zeroRandom==='boolean',label+'invalid zero random force setting');const seed=numeric(s.seed,label+'random seed',1,true);requireThat(seed<=900000000,label+'random seed exceeds supported range');Object.assign(values,{SEED:seed,ZERO:s.zeroRandom?'yes':'no',GROUP:fixed.length?'dl_mobile':'all'});}if(s.kind==='loading'){const sign=mechanical.shear_sign_for_positive_x;const axis=mechanical.shear_component==='xy'?0:2;numeric(mechanical.nominal_face_area_A2,label+'grip area',Number.MIN_VALUE);const H=numeric(mechanical.centroid_separation_A,label+'grip separation',Number.MIN_VALUE);const vec=(v,other)=>[0,1,2].map(j=>j===axis?v:other).join(' ');if(s.mode==='stress'){const traction=sign*numeric(s.stress,label+'stress',Number.MIN_VALUE)*6.241509074e-6;
+for(const [i,s] of d.protocol.entries()){
+ if(mc?.specs.has(i)){
+  const spec=mc.specs.get(i);planStages.push(spec);velocityResetAfterMC=true;
+  files['mc_checkpoint_'+spec.id+'.in']='write_data results/mc_'+spec.id+'/end.data nocoeff\nwrite_restart results/mc_'+spec.id+'/end.restart\n';
+  continue;
+ }
+ const id=String(i+1).padStart(3,'0');const label='Stage '+(i+1)+': ';let kind,values={STAGE_ID:id};if(s.kind==='minimization'){kind='minimize';requireThat(['cg','fire','sd'].includes(s.algorithm),label+'unsupported minimizer');Object.assign(values,{ALGORITHM:s.algorithm,ETOL:numeric(s.etol,label+'energy tolerance'),FTOL:numeric(s.ftol,label+'force tolerance'),ITERATIONS:numeric(s.iterations,label+'iterations',1,true),EVALUATIONS:numeric(s.evaluations,label+'evaluations',1,true)});}else{requireThat(['equilibration','annealing','relaxation','dynamics','loading'].includes(s.kind),label+'unsupported stage');requireThat(['NVE','NVT','NPT','Langevin'].includes(s.ensemble),label+'unsupported ensemble');kind=s.ensemble.toLowerCase();if(s.kind==='loading'){requireThat(mechanical?.enabled&&['p m p','m m p'].includes(b.join(' '))&&!fixed.length,label+'loading requires prepared p m p or m m p shear grips');requireThat(['stress','strain'].includes(s.mode)&&s.ensemble==='NVT',label+'loading requires stress or strain control with NVT mobile thermostat');kind='mechanical_'+s.mode;}requireThat(kind!=='npt'||!fixed.length,label+'NPT with frozen end caps is not supported');requireThat(s.kind!=='annealing'||kind!=='nve',label+'annealing requires a thermostat');const dt=numeric(s.dt,label+'timestep',Number.MIN_VALUE)/1000;const steps=Math.round(numeric(s.duration,label+'duration',Number.MIN_VALUE)/dt);numeric(steps,label+'steps',1,true);let init='';if(!initialized||velocityResetAfterMC){if(!hasVelocities||velocityResetAfterMC){const temp=numeric(s.temp,label+'initial velocity temperature',Number.MIN_VALUE);const seed=4928459+(velocityResetAfterMC?i:0);init=`velocity ${fixed.length?'dl_mobile':'all'} create ${temp} ${seed} mom yes rot no dist gaussian${velocityResetAfterMC?' loop geom':''}`;}initialized=true;velocityResetAfterMC=false;}Object.assign(values,{DT:dt,STEPS:steps,VELOCITY_INIT:init});if(kind!=='nve')Object.assign(values,{T0:numeric(s.temp,label+'temperature',Number.MIN_VALUE),T1:numeric((s.kind==='annealing'||kind==='langevin')?s.endTemp:s.temp,label+'final temperature',Number.MIN_VALUE),DAMP:numeric(s.damping,label+'damping',Number.MIN_VALUE)});if(kind==='langevin'){requireThat(typeof s.zeroRandom==='boolean',label+'invalid zero random force setting');const seed=numeric(s.seed,label+'random seed',1,true);requireThat(seed<=900000000,label+'random seed exceeds supported range');Object.assign(values,{SEED:seed,ZERO:s.zeroRandom?'yes':'no',GROUP:fixed.length?'dl_mobile':'all'});}if(s.kind==='loading'){const sign=mechanical.shear_sign_for_positive_x;const axis=mechanical.shear_component==='xy'?0:2;numeric(mechanical.nominal_face_area_A2,label+'grip area',Number.MIN_VALUE);const H=numeric(mechanical.centroid_separation_A,label+'grip separation',Number.MIN_VALUE);const vec=(v,other)=>[0,1,2].map(j=>j===axis?v:other).join(' ');if(s.mode==='stress'){const traction=sign*numeric(s.stress,label+'stress',Number.MIN_VALUE)*6.241509074e-6;
  const area=b[0]==='p'?'lx*lz':'(bound(all,xmax)-bound(all,xmin))*lz';
  const force=(t,group)=>'$('+t+'*v_dl_loadarea/count('+group+'):%.16g)';
  Object.assign(values,{AREA:area,UPPER:vec(force(traction,'dl_upper'),0),LOWER:vec(force(-traction,'dl_lower'),0)});}else{const v=sign*numeric(s.rate,label+'strain rate',Number.MIN_VALUE)*1e-12*H/2;Object.assign(values,{UPPER:vec(v,0),LOWER:vec(-v,0)});}}if(kind==='npt'){try{values.PRESSURE_CONTROL=nptSettings(s,b).parameters;}catch(e){throw Error(label+e.message);}}}const prefix={minimization:'minimize',equilibration:'equilibrate',annealing:'anneal',relaxation:'relax'}[s.kind]||kind;
@@ -68,7 +184,13 @@ case 'rst':if(f==='End')after.push(await render('output/checkpoint_end',v));else
 default:throw Error(label+'unknown data tool');}}
 if(!logging)before.unshift('log results/diagnostic.log append','thermo 0');
 Object.assign(values,{STAGE_NAME:stem,OUTPUT_BEFORE:before.join('\n'),DUMP_START:during.join('\n'),DUMP_END:cleanup.join('\n'),OUTPUT_AFTER:after.join('\n')});
-const filename=id+'_'+kind+'.in';files[filename]=await render(kind,values);if(fixed.length&&kind!=='minimize')files[filename]=files[filename].replace(/(fix stage_\d+) all /,'$1 dl_mobile');includes.push('include sims_file/'+filename);}
-files['postprocess.in']=await render('postprocess',{});files['main.in']=await render('main',{STAGE_INCLUDES:includes.join('\n')});return files;}
+const filename=id+'_'+kind+'.in';files[filename]=await render(kind,values);if(fixed.length&&kind!=='minimize')files[filename]=files[filename].replace(/(fix stage_\d+) all /,'$1 dl_mobile');includes.push('include sims_file/'+filename);if(mc)planStages.push({id,kind:'lammps_input',file:'sims_file/'+filename});}
+files['postprocess.in']=await render('postprocess',{});
+if(mc){
+ files['main.in']='# This protocol contains Python Monte Carlo; launch python3 execute.py instead.\nprint "SimsForge: run python3 execute.py for this Monte Carlo job."\nquit 1\n';
+ files['mc_plan.json']=JSON.stringify({schema:'simsforge.mc-plan.v1',stages:planStages},null,2)+'\n';
+ if(mc.catalog)files['mc_sites.json']=JSON.stringify(mc.catalog,null,2)+'\n';
+}else files['main.in']=await render('main',{STAGE_INCLUDES:includes.join('\n')});
+return files;}
 root.DLCompiler={compile,substitute,nptSettings};if(typeof module!=='undefined')module.exports=root.DLCompiler;
 })(globalThis);

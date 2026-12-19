@@ -1,0 +1,89 @@
+"""Execute the ordered native & MC steps in one LAMMPS instance."""
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import traceback
+
+THERMO = ('thermo_style custom step atoms temp pe ke etotal v_dl_pepa v_dl_etpa '
+          'press pxx pyy pzz pxy pxz pyz vol lx ly lz')
+FORMAT = 'thermo_modify norm no flush yes lost error format float %.12g'
+KINDS = {'canonical_swap', 'fixed_site_gcmc', 'sgc_transmute'}
+
+
+def main():
+    root = Path(__file__).resolve().parents[1]  # mc/execute_plan.py
+    os.chdir(root)
+    plan = json.loads(Path('sims_file/mc_plan.json').read_text(encoding='utf-8'))
+    job = json.loads(Path('config.json').read_text(encoding='utf-8'))['job']
+    if plan.get('schema') != 'simsforge.mc-plan.v1' or not plan.get('stages'):
+        raise RuntimeError('Invalid compiled Monte Carlo plan.')
+    if int(job.get('nodes', 1)) * int(job.get('mpi_processes_per_node', 1)) != 1:
+        raise RuntimeError('The Python MC preview runs on one MPI rank.')
+    for name in ['OMPI_COMM_WORLD_SIZE', 'PMI_SIZE', 'PMIX_SIZE', 'MV2_COMM_WORLD_SIZE', 'SLURM_NTASKS']:
+        if os.environ.get(name, '').isdigit() and int(os.environ[name]) > 1:
+            raise RuntimeError('Launch this runner with one process, not under a multi-rank MPI launcher.')
+    stages = plan['stages']
+    if not all(re.fullmatch(r'[0-9]{3,}', s.get('id','')) for s in stages):
+        raise RuntimeError('Unsafe stage ID.')
+    if not any(s.get('kind') in KINDS for s in stages):
+        raise RuntimeError('No compiled Monte Carlo stages.')
+    results = Path('results')
+    results.mkdir(exist_ok=True)
+    for s in stages:
+        if s.get('kind') in KINDS and (results/('mc_'+s['id'])).exists():
+            raise RuntimeError('Archive previous results or start from a fresh extraction before rerunning.')
+    os.environ['OMP_NUM_THREADS'] = str(job.get('threads_per_process', 1))
+    try:
+        from lammps import lammps
+        from mc.engine import run_stage
+    except (ImportError, OSError) as error:
+        raise RuntimeError('Install a compatible LAMMPS Python module with its shared library and NumPy; the lmp executable alone is not enough.') from error
+    lmp = lammps(cmdargs=['-screen','results/execution.log','-log','results/initialize.log'])
+    run_log = []
+    try:
+        if lmp.extract_setting('world_size') != 1:
+            raise RuntimeError('Expected one LAMMPS rank.')
+        lmp.file('sims_file/initialize.in')
+        lmp.file('sims_file/potential.mod')
+        for stage in stages:
+            id_ = stage['id']; kind = stage.get('kind')
+            print(f'SimsForge stage {id_}: {kind}', flush=True)
+            if kind == 'lammps_input':
+                file = stage.get('file','')
+                if not re.fullmatch(r'sims_file/'+id_+r'_[a-z_]+\.in', file):
+                    raise RuntimeError('Unsafe compiled LAMMPS step path.')
+                lmp.file(file)
+            elif kind in KINDS:
+                dest = results/('mc_'+id_)
+                lmp.command('log results/mc_engine_'+id_+'.log')
+                run_stage(lmp,stage,dest)
+                lmp.file('sims_file/mc_checkpoint_'+id_+'.in')
+                lmp.command(THERMO)
+                lmp.command(FORMAT)
+                # The compiler explicitly redraws velocities before the next MD
+                # step after any MC operation (including sparse GCMC atom IDs).
+                run_log.append({'id':id_,'kind':kind,'summary':str(dest/'summary.json'),
+                    'attempts':stage['attempts'],'stage_end_restart':str(dest/'end.restart'),
+                    'stage_end_structure':str(dest/'end.data')})
+            else:
+                raise RuntimeError(f'Unknown compiled stage: {kind!r}')
+        lmp.file('sims_file/postprocess.in')
+        (results/'mc_run.json').write_text(json.dumps({'schema':'simsforge.mc-run.v1',
+            'status':'complete','mc_steps':run_log}, indent=2)+'\n',encoding='utf-8')
+    finally:
+        lmp.close()
+    return 0
+
+
+def cli():
+    try:
+        return main()
+    except Exception as error:
+        print('SimsForge error: '+str(error),file=sys.stderr)
+        out = Path(__file__).resolve().parents[1]/'results'
+        out.mkdir(exist_ok=True)
+        with (out/'python_error.log').open('a',encoding='utf-8') as f:
+            traceback.print_exc(file=f)
+        return 1

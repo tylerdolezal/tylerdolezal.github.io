@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>simsForge | PolyLab</title>
+<link rel="stylesheet" href="../quickstart/view.css">
+<link rel="stylesheet" href="view.css">
+<script src="../project-store.js" defer></script>
+<script src="core.js" defer></script>
+<script src="custom-core.js" defer></script>
+<script src="frame.js" defer></script>
+<script src="export.js" defer></script>
+<script src="interstitial.js" defer></script>
+<script src="view.js" defer></script>
+</head><body>
+<header class="sf-header"><div class="wrap top"><a class="brand" href="../index.html"><span class="mark" aria-hidden="true">⬡</span>simsForge</a><a href="../custom/index.html">Custom Build</a></div></header>
+<main class="wrap">
+<section class="hero compact"><p class="eyebrow">Crystal interfaces</p><h1>PolyLab</h1><p>Build an FCC, BCC, or HCP bicrystal from a periodic CSL preset or define your own grain boundary.</p></section>
+<div class="poly-modes" role="group" aria-label="Bicrystal builder mode">
+  <button type="button" class="secondary" data-mode="catalog" aria-pressed="true">CSL catalog</button>
+  <button type="button" class="secondary" data-mode="custom" aria-pressed="false">Custom grain boundary</button>
+</div>
+<p class="notice" id="status" role="status" hidden></p>
+<div class="poly-layout">
+  <div class="controls">
+    <section class="card poly-catalog" aria-labelledby="catalog-title">
+      <h2 id="catalog-title">Boundary catalog</h2>
+      <div id="parent-options" role="group" aria-label="Parent crystal structure">
+        <button class="secondary" type="button" data-parent="FCC" aria-pressed="true"><strong>FCC</strong><span>Face-centered cubic</span></button>
+        <button class="secondary" type="button" data-parent="BCC" aria-pressed="false"><strong>BCC</strong><span>Body-centered cubic</span></button>
+        <button class="secondary" type="button" data-parent="HCP" aria-pressed="false"><strong>HCP</strong><span>Hexagonal close-packed</span></button>
+      </div>
+      <div id="catalog" role="group" aria-label="Select a CSL boundary"></div>
+      <div id="seed-field" hidden>
+        <label for="seed">Interface seed</label>
+        <select id="seed" name="seed" aria-describedby="seed-hint">
+          <option value="benchmark">Fe benchmark seed (shifted)</option>
+          <option value="mirror">Mirror seed (unshifted)</option>
+        </select>
+        <p id="seed-hint">The benchmark seed translates one grain along in-plane x. Both options are unrelaxed.</p>
+      </div>
+    </section>
+    <section class="card poly-dof" id="custom-controls" aria-labelledby="custom-title" hidden>
+      <h2 id="custom-title">Set the 5 degrees of freedom</h2>
+      <p>Grain A is the reference. Angles describe directions in its orthonormal crystal frame. Polar is measured from +z; azimuth is measured from +x toward +y and has no effect at either pole.</p>
+      <fieldset><legend>Grain B orientation · 3 DoFs</legend>
+        <div class="poly-fields">
+          <label>Axis polar (°)<input form="cell-form" name="axisPolarDeg" type="number" min="0" max="180" step="any" inputmode="decimal"></label>
+          <label>Axis azimuth (°)<input form="cell-form" name="axisAzimuthDeg" type="number" min="-360" max="360" step="any" inputmode="decimal"></label>
+          <label class="wide">Rotation angle (°)<input form="cell-form" name="angleDeg" type="number" min="0" max="180" step="any" inputmode="decimal"></label>
+        </div>
+        <p>Apply this right-hand rotation to Grain A to obtain Grain B.</p>
+      </fieldset>
+      <fieldset><legend>Boundary plane normal in Grain A · 2 DoFs</legend>
+        <div class="poly-fields">
+          <label>Normal polar (°)<input form="cell-form" name="normalPolarDeg" type="number" min="0" max="180" step="any" inputmode="decimal"></label>
+          <label>Normal azimuth (°)<input form="cell-form" name="normalAzimuthDeg" type="number" min="-360" max="360" step="any" inputmode="decimal"></label>
+        </div>
+        <p>The normal points from Grain A into Grain B. PolyLab places the interface at the center of the box, perpendicular to cell y.</p>
+      </fieldset>
+      <p class="poly-caveat">Custom cells have one interior interface and nonperiodic outer faces; they do not enforce a coincidence lattice.</p>
+      <div class="poly-actions"><button type="submit" form="cell-form" class="primary">Update custom preview</button></div>
+    </section>
+    <section class="card poly-cell" aria-labelledby="cell-title">
+      <h2 id="cell-title">Simulation cell</h2>
+      <form id="cell-form">
+        <div class="poly-fields">
+          <label>Element<select id="element" name="element"></select></label>
+          <label><span id="a-label">Lattice parameter (Å)</span><input id="a" name="a" type="number" step="any" min="2" max="8" required inputmode="decimal"></label>
+          <label class="wide" id="axial-field" hidden>Axial ratio, c/a<input id="c-over-a" name="cOverA" type="number" step="any" min="1.4" max="2.0" inputmode="decimal" disabled></label>
+          <label class="preset-size">In-plane x repeats<input id="nx" name="nx" type="number" step="1" min="1" max="16" required inputmode="numeric"></label>
+          <label class="preset-size">Normal y repeats per grain<input id="ny" name="ny" type="number" step="1" min="1" max="16" required inputmode="numeric"></label>
+          <label class="wide preset-size">In-plane depth z repeats<input id="nz" name="nz" type="number" step="1" min="1" max="16" required inputmode="numeric"></label>
+          <label class="custom-size" hidden>In-plane length x (Å)<input name="lx" type="number" step="any" min="8" max="160" inputmode="decimal" disabled></label>
+          <label class="custom-size" hidden>Total normal length y (Å)<input name="ly" type="number" step="any" min="8" max="160" inputmode="decimal" disabled></label>
+          <label class="custom-size" hidden>In-plane depth z (Å)<input name="lz" type="number" step="any" min="8" max="160" inputmode="decimal" disabled></label>
+          <label class="custom-size" hidden>Overlap cutoff fraction<input name="overlapFraction" type="number" step="any" min="0.05" max="0.95" inputmode="decimal" disabled></label>
+          <p class="custom-size wide cutoff-note" hidden>The cutoff is a fraction of the ideal nearest-neighbor spacing. It removes cross-grain overlaps but does not relax the structure.</p>
+
+        </div>
+        <div class="poly-actions"><button type="submit" class="primary">Update preview</button><button id="reset-cell" type="button" class="secondary">Reset cell</button></div>
+      </form>
+    </section>
+  </div>
+  <div class="preview">
+    <section class="card poly-view" aria-labelledby="preview-title">
+      <div class="poly-heading"><div><p class="eyebrow">Atomic preview</p><h2 id="preview-title">Bicrystal</h2></div><p id="count" class="badge" aria-live="polite"></p></div>
+      <div class="canvas-frame"><canvas id="preview" role="img" aria-label="Orthographic projection of the atoms in both grains and periodic cell boundaries">Atomic bicrystal preview</canvas><span class="view-hint">Drag to rotate · use buttons to align</span></div>
+      <div class="poly-toolbar" role="group" aria-label="Preview view controls">
+        <button class="secondary" type="button" data-view="iso" aria-pressed="true">3D</button>
+        <button class="secondary" type="button" data-view="xz" title="Look along the grain boundary normal (+y)" aria-pressed="false">XZ</button>
+        <button class="secondary" type="button" data-view="yz" aria-pressed="false">YZ</button>
+        <button class="secondary" type="button" data-view="xy" title="Look along the in-plane depth (z)" aria-pressed="false">XY</button>
+        <button class="secondary" type="button" id="zoom-out" aria-label="Zoom out">−</button>
+        <button class="secondary" type="button" id="zoom-in" aria-label="Zoom in">+</button>
+        <button class="secondary" type="button" id="reset-view">Reset view</button>
+      </div>
+      <ul class="legend" aria-label="Preview legend">
+        <li><i class="grain1" aria-hidden="true"></i><span id="grain-a-label">Grain 1</span></li>
+        <li><i class="grain2" aria-hidden="true"></i><span id="grain-b-label">Grain 2</span></li>
+        <li><i class="interface" aria-hidden="true"></i>Interior interface</li>
+        <li id="periodic-legend"><i class="seam" aria-hidden="true"></i>Periodic interface at paired faces</li>
+      </ul>
+    </section>
+    <section class="card poly-info" aria-labelledby="detail-title">
+      <h2 id="detail-title">Boundary and cell details</h2>
+      <dl id="details"></dl><p id="description"></p>
+      <p class="poly-caveat" id="preset-caveat">These are ideal, <strong>unrelaxed</strong> starting geometries, not predictions of stable boundary structures. Periodic boundaries in x, y, and z give two interfaces: one inside the cell and a second across the paired normal faces. Minimize or equilibrate and check the structure before measuring grain boundary properties.</p>
+      <p class="poly-caveat" id="custom-caveat" hidden>This is an <strong>unrelaxed</strong> starting geometry. Free surfaces, box size, and initial overlap cleanup can affect the structure and energy. Do not analyze it as a two-interface periodic grain boundary benchmark.</p>
+    </section>
+    <section class="card poly-info" aria-labelledby="site-title">
+      <h2 id="site-title">Interstitial sites</h2>
+      <p>Find empty pockets near the nominal grain boundary along y. Compare them with sites inside the grains and with ideal bulk reference cavities. Clearance is the distance to the nearest host atom, not a binding energy or a guaranteed stable position.</p>
+      <form id="site-form">
+        <div class="size-grid site-controls">
+          <label>GB half-width (Å)<input id="site-width" type="number" min="0.1" step="any" required></label>
+          <label>Grid spacing (Å)<input id="site-spacing" type="number" min="0.1" step="any" required></label>
+        </div>
+        <div class="site-controls">
+          <label><input id="site-bulk" type="checkbox" checked> Include grain-interior candidates</label>
+          <label><input id="site-overlay" type="checkbox" checked> Show candidates in the atomic preview</label>
+        </div>
+        <label class="site-file">Optional relaxed host snapshot (single LAMMPS dump frame)
+          <input type="file" id="site-dump" accept=".lammpstrj,.dump,.txt"></label>
+        <p id="site-source" class="site-source">Using the unrelaxed seed. A snapshot is used only for site finding; it does not replace the structure export.</p>
+        <div class="poly-actions">
+          <button type="submit" class="primary" id="site-find">Find interstitial sites</button>
+          <button type="button" class="secondary" id="site-download" disabled>Download site manifest</button>
+          <button type="button" class="secondary" id="site-clear" hidden>Use unrelaxed seed</button>
+        </div>
+      </form>
+      <p id="site-status" role="status" aria-live="polite"></p>
+      <div id="site-results" hidden></div>
+    </section>
+    <section class="card poly-export" aria-labelledby="export-title">
+      <h2 id="export-title">Export or continue</h2><p>Keep the JSON metadata alongside the LAMMPS data file to retain the boundary definition.</p>
+      <div class="poly-actions" id="exports">
+        <button class="secondary" type="button" data-export="data" disabled>Download LAMMPS data</button>
+        <button class="secondary" type="button" data-export="metadata" disabled>Download metadata</button>
+        <button class="secondary" type="button" data-export="extxyz" disabled>Download EXTXYZ</button>
+        <button class="primary" type="button" id="continue" disabled>Continue to Simulation Designer</button>
+        <button class="secondary" type="button" data-export="diffusion" id="polylab-diffusion" disabled>Explore in DiffusionLab</button>
+      </div>
+    </section>
+  </div>
+</div>
+<noscript><p class="notice">PolyLab needs JavaScript to build and preview the atoms locally.</p></noscript>
+</main><footer class="wrap footer"><a href="../custom/index.html">← Custom Build</a></footer></body></html>

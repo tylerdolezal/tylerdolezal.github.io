@@ -1,0 +1,241 @@
+"""Bulk fixed-volume LAMMPS sampler and CLI for coupled SGC calibration."""
+from contextlib import contextmanager
+import argparse
+import csv
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import random
+import sys
+
+import numpy as np
+
+from .calibration import calibrate
+from .engine import LammpsState, SemiGrandCanonical
+
+SCHEMA='simsforge.sgc-calibration-input.v1'
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def read_json(p):
+    return json.loads(Path(p).read_text(encoding='utf-8'))
+
+
+def atomic_json(p, value):
+    p=Path(p);temp=p.with_suffix(p.suffix+'.tmp')
+    temp.write_text(json.dumps(value,indent=2,allow_nan=False)+'\n',encoding='utf-8')
+    temp.replace(p)
+
+
+def digest(p):
+    h=hashlib.sha256()
+    with p.open('rb') as f:
+        for buf in iter(lambda:f.read(1024*1024),b''):
+            h.update(buf)
+    return h.hexdigest()
+
+
+def positive_int(value, name, low=1, high=None):
+    require(type(value) is int and value>=low and (high is None or value<=high),f'Invalid {name}.')
+    return value
+
+
+def bind_config(p, design, metadata):
+    require(p.get('schema')==SCHEMA,'Unsupported calibration input schema.')
+    require(p.get('ensemble','fixed_volume')=='fixed_volume','This calibration runner supports fixed-volume frozen bulk only.')
+    geometry=metadata.get('geometry')
+    require(geometry in (None,'bulk') and not metadata.get('defect_inserted') and not (metadata.get('mechanical') or {}).get('enabled'),
+        'Use a bulk structure without defects or mechanical boundaries, not a bicrystal.')
+    require(geometry=='bulk' or p.get('confirm_manual_bulk') is True,
+        'For a manually imported bulk structure, explicitly set confirm_manual_bulk to true.')
+    st=design['structure']
+    require(st.get('boundary')==['p']*3 and st.get('atom_style')=='atomic','Use a periodic orthogonal atomic bulk structure.')
+    act=p.get('active_types')
+    require(isinstance(act,list) and len(act)>=2 and all(type(t) is int and t>0 for t in act)
+        and len(set(act))==len(act),'Select at least two distinct positive active LAMMPS type IDs.')
+    actual=design['potential']['manual'].get('atom_type_mapping',[])
+    require(isinstance(actual,list),'Missing atom-type-to-element mapping in the Designer export.')
+    names={str(t):actual[t-1] if t<=len(actual) else None for t in act}
+    require(all(isinstance(e,str) and e for e in names.values()) and len(set(names.values()))==len(act),
+        'Map every calibration type to a distinct chemical element in the potential.')
+    ref=p.get('reference_type')
+    require(type(ref) is int and ref in act,'Choose one active chemical species as the reference.')
+    target=p.get('target_fractions',{})
+    require(isinstance(target,dict) and set(target)==set(names) and all(type(v) in (int,float) and
+        math.isfinite(v) and 0<v<1 for v in target.values()) and abs(sum(target.values())-1.0)<=1e-8,
+        'Enter positive active-species fractions summing to one (not at.%). For zero target, omit the species.')
+    sampler=p.get('sampling',{})
+    require(isinstance(sampler,dict),'Sampling settings must be an object.')
+    sampling={
+        'replicas':positive_int(sampler.get('replicas',2),'replica count',2,16),
+        'burn_sweeps':positive_int(sampler.get('burn_sweeps',24),'burn-in sweeps'),
+        'production_sweeps':positive_int(sampler.get('production_sweeps',120),'production sweeps'),
+        'sample_every_sweeps':positive_int(sampler.get('sample_every_sweeps',1),'sampling stride in sweeps'),
+        'seed':positive_int(sampler.get('seed',937722),'random seed',1,2147483647)}
+    block=positive_int(p.get('block_samples',8),'block size in snapshots',2)
+    minimum=positive_int(p.get('min_blocks',12),'minimum complete blocks',4)
+    chunks=sampling['production_sweeps']//sampling['sample_every_sweeps']//block
+    require(chunks>=2 and chunks*sampling['replicas']>=minimum,'Use more production sweeps or smaller sampling blocks.')
+    temp=p.get('temperature_K')
+    require(type(temp) in (int,float) and math.isfinite(temp) and 1e-6<=temp<=1e6,'Enter a positive temperature in K.')
+    return {**p,'sampling':sampling,'block_samples':block,'min_blocks':minimum,'element_by_type':names}
+
+
+@contextmanager
+def launch():
+    try:
+        from lammps import lammps
+    except (ImportError,OSError) as e:
+        raise RuntimeError('Install the LAMMPS Python module and its shared library; an lmp executable alone is not enough.') from e
+    lmp=lammps(cmdargs=['-screen','none','-log','none'])
+    try:
+        # Do not execute the supplied job's main file or any protocol stages.
+        lmp.file('sims_file/initialize.in')
+        lmp.file('sims_file/potential.mod')
+        state=LammpsState(lmp)
+        return_box=state.box
+        require(return_box[2].all(),'Bulk calibration requires a fully periodic box.')
+        yield lmp,state
+    finally:
+        lmp.close()
+
+
+class BulkSampler:
+    def __init__(self,config,output,active_count):
+        self.c=config;self.output=output;self.active_count=active_count
+        self.active=config['active_types'];self.reference=config['reference_type']
+        self.expected=np.array([config['target_fractions'][str(t)] for t in self.active],dtype=float)
+        self.expected/=self.expected.sum()
+
+    def __call__(self,delta_mu,iteration):
+        c=self.c;p=c['sampling']
+        nth=positive_int(iteration,'calibration iteration',0)
+        folder=self.output/f'iteration-{nth:03d}'
+        folder.mkdir(exist_ok=False)
+        traces=[];summary=[]
+        burn=p['burn_sweeps']*self.active_count
+        finish=p['production_sweeps']*self.active_count
+        stride=p['sample_every_sweeps']*self.active_count
+        for index in range(p['replicas']):
+            seed=int(np.random.SeedSequence([p['seed'],nth,index]).generate_state(1)[0])
+            rng=random.Random(seed);sample_rng=np.random.default_rng(seed ^ 0x5A77D113)
+            spec={'active_types':self.active,'reference_type':self.reference,
+                  'delta_mu_eV':{str(t):delta_mu[str(t)] for t in self.active}}
+            with launch() as (lmp,state):
+                ids,labels,coords=state.arrays()
+                pool=np.flatnonzero(np.isin(labels,self.active))
+                require(len(pool)==self.active_count,'Active substitutional count changed between replicas.')
+                initial='imported labels' if index==0 else 'independently randomized target mixture'
+                if index:
+                    desired=sample_rng.choice(self.active,size=len(pool),p=self.expected)
+                    for pos,new in zip(pool,desired):
+                        old=int(labels[pos])
+                        if old!=int(new):state.transmute(int(ids[pos]),old,int(new))
+                strategy=SemiGrandCanonical(state,spec)
+                energy=state.score()
+                strategy.audit(strategy.labels)
+                initial_counts={str(t):strategy.population[t] for t in self.active}
+                local=[]
+                for n in range(1,burn+finish+1):
+                    u=rng.random()
+                    energy,_ = strategy.trial(n,energy,math.log(u) if u else -math.inf,rng,c['temperature_K'])
+                    if n>burn and (n-burn)%stride==0:
+                        local.append([strategy.population[t]/self.active_count for t in self.active])
+                strategy.audit(strategy.labels)
+                traces.append(local)
+                summary.append({'replica':index+1,'seed':seed,'start':initial,'initial_counts':initial_counts,
+                    'final_counts':{str(t):strategy.population[t] for t in self.active},'burn_attempts':burn,
+                    'production_attempts':finish,'samples':len(local),'accepted_transmutations_including_burn':strategy.accepted,
+                    'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback})
+        x=np.asarray(traces,dtype=float)
+        with (folder/'occupancy.csv').open('x',newline='',encoding='utf-8') as fh:
+            writer=csv.writer(fh);writer.writerow(['replica','post_burn_attempt',*map(str,self.active)])
+            for r,trace in enumerate(x,1):
+                for j,row in enumerate(trace,1):writer.writerow([r,j*stride,*row.tolist()])
+        atomic_json(folder/'sampling.json',{'delta_mu_eV':delta_mu,'replicas':summary})
+        return x
+
+
+def execute(job, config_path, out):
+    job=Path(job).resolve();config_path=Path(config_path).resolve();out=Path(out).resolve()
+    for k in ['OMPI_COMM_WORLD_SIZE','PMI_SIZE','PMIX_SIZE','MV2_COMM_WORLD_SIZE','SLURM_NTASKS']:
+        if os.environ.get(k,'').isdigit():
+            require(int(os.environ[k])<=1,'Launch bulk calibration as a single process.')
+    compiled=read_json(job/'config.json'); design=compiled['design']; raw=read_json(config_path)
+    require(isinstance(raw,dict),'Calibration input must be a JSON object.')
+    metadata=read_json(job/'configuration/metadata.json')
+    config=bind_config(raw,design,metadata)
+    potential_names=design['potential']['manual']['files']
+    require(isinstance(potential_names,list) and potential_names and all(
+        isinstance(n,str) and n and Path(n).name==n and n not in ('.','..') and not any(x in n for x in ('\\','\n','\r'))
+        for n in potential_names),'Invalid potential filenames in job metadata.')
+    potential_paths=[job/'potentials'/n for n in potential_names]
+    refs=[job/'configuration/structure.data',job/'configuration/metadata.json',job/'config.json',
+          job/'sims_file/initialize.in',job/'sims_file/potential.mod',*potential_paths]
+    fingerprints={str(f.relative_to(job)):digest(f) for f in refs}
+    old_cwd=Path.cwd()
+    os.chdir(job)
+    try:
+        with launch() as (lmp,state):
+            _,labels,_=state.arrays()
+            active_count=int(np.count_nonzero(np.isin(labels,config['active_types'])))
+            require(active_count>0,'None of the selected calibration species are populated.')
+            require(active_count==len(labels),'This bulk calibrator requires all occupied substitutional types to participate. Do not include fixed spectators or interstitials.')
+            lo,hi,periodic=state.box
+            problems=[t for t in config['active_types'] if t>state.ntypes]
+            require(not problems,'At least one active species is not declared in the data file.')
+            cell={'atom_count':len(labels),'active_atom_count':active_count,'pbc':periodic.tolist(),
+                  'volume_A3':float(np.prod(hi-lo)),'box_lengths_A':(hi-lo).tolist(),
+                  'lammps_version':lmp.version()}
+        config['active_atom_count']=active_count
+        out.mkdir(parents=True,exist_ok=False)
+        atomic_json(out/'calibration-config.json',config)
+        atomic_json(out/'bulk-provenance.json',{'ensemble':'frozen_bulk_fixed_volume_SGC','cell':cell,'input_sha256':fingerprints})
+        def progress(record):
+            with (out/'iteration-trace.jsonl').open('a',encoding='utf-8') as fh:
+                fh.write(json.dumps(record,allow_nan=False)+'\n')
+            decision=record.get('decision',record.get('status','evaluated'))
+            guarded=record.get('max_error_with_uncertainty')
+            note=f' (worst guarded error {100*guarded:.2f} percentage points)' if guarded is not None else ''
+            print(f"calibration iteration {record.get('iteration','?')}: {decision}{note}",flush=True)
+        provider=BulkSampler(config,out,active_count)
+        result=calibrate(config,provider,on_iteration=progress)
+        require(all(digest(f)==fingerprints[str(f.relative_to(job))] for f in refs),'A bulk input changed during calibration.')
+        result['calibration_type']='fixed_volume_frozen_bulk_SGC'
+        result['cell']=cell
+        result['element_by_type']=config['element_by_type']
+        result['temperature_K']=config['temperature_K']
+        result['input_sha256']=fingerprints
+        result['composition_tolerance']=config['composition_tolerance']
+        if result['status']=='converged':
+            result['designer_parameters']={k:result[k] if k=='delta_mu_eV' else config[k]
+                for k in ['active_types','reference_type','temperature_K','delta_mu_eV']}
+            # Element-keyed form supports different LAMMPS type numbers in a bicrystal job.
+            result['delta_mu_by_element_eV']={config['element_by_type'][str(t)]:result['delta_mu_eV'][str(t)] for t in config['active_types']}
+        else:
+            result['candidate_delta_mu_eV']=result.get('delta_mu_eV')
+            result['delta_mu_eV']=None
+        atomic_json(out/'calibration.json',result)
+        print(f"Calibration result: {result['status']}",flush=True)
+        return 0 if result['status']=='converged' else 2
+    finally:
+        os.chdir(old_cwd)
+
+
+def cli(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--job',default='.',help='extracted Simulation Designer job directory')
+    parser.add_argument('--config',required=True,help='SGC target/run configuration JSON')
+    parser.add_argument('--out',required=True,help='new calibration results directory')
+    args=parser.parse_args(argv)
+    try:
+        return execute(args.job,args.config,args.out)
+    except (ValueError,RuntimeError,OSError,KeyError,TypeError) as e:
+        print('Calibration input or LAMMPS error: '+str(e),file=sys.stderr)
+        return 1

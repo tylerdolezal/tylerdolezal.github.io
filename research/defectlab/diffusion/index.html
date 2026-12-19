@@ -1,0 +1,53 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>simsForge | DiffusionLab</title>
+<link rel="stylesheet" href="../quickstart/view.css"><link rel="stylesheet" href="view.css">
+<script src="../project-store.js" defer></script><script src="../workflow.js" defer></script>
+<script src="../src/package.js" defer></script><script src="../polylab/interstitial.js" defer></script>
+<script src="local-paths.js" defer></script><script src="fcc-paths.js" defer></script><script src="io.js" defer></script><script src="view.js" defer></script>
+</head><body>
+<header class="sf-header"><div class="wrap top"><a class="brand" href="../index.html"><span class="mark" aria-hidden="true">⬡</span>simsForge</a><a href="../custom/index.html">Custom Build</a></div></header>
+<main class="wrap">
+<section class="hero compact"><p class="eyebrow">Atomic transport</p><h1>DiffusionLab</h1><p>Explore interstitial hops in an atomic structure and export geometric seeds for a migration calculation on your machine.</p></section>
+<div class="diff-grid">
+ <section class="card host-card" aria-labelledby="host-title">
+  <h2 id="host-title">1. Load a host</h2>
+  <div class="action-row"><button class="secondary" id="active" type="button">Use active configuration</button></div>
+  <label for="host-files">Or choose a LAMMPS atomic data file</label><input type="file" id="host-files" accept=".data,.lmp,.json" multiple>
+  <p class="muted compact-text">Select the data file and its optional JSON metadata together to retain crystal and boundary context.</p>
+  <p id="status" role="status" aria-live="polite"></p>
+  <dl id="host-summary" class="diff-info" hidden></dl>
+ </section>
+ <section class="card path-card" aria-labelledby="path-title">
+  <h2 id="path-title">2. Select a path</h2>
+  <label for="probe">Interstitial element</label><select id="probe"><option value="H">H · Hydrogen</option><option value="B">B · Boron</option><option value="C">C · Carbon</option><option value="N">N · Nitrogen</option><option value="O">O · Oxygen</option></select>
+  <p class="muted compact-text">Selecting an element labels the appended atom; it does not select a force field or change the geometric path.</p>
+  <label for="path">Candidate hop</label><select id="path" aria-describedby="site-key" disabled></select><p id="site-key" class="muted compact-text">In a path label, O means an octahedral site and T means a tetrahedral site.</p>
+  <p id="path-count" class="muted compact-text" role="status"></p>
+  <dl id="path-summary" class="diff-info" hidden></dl>
+  <ul id="warnings" class="notes" hidden></ul>
+ </section>
+ <section class="card diff-preview" aria-labelledby="preview-title">
+  <h2 id="preview-title">Atomic path preview</h2>
+  <div class="canvas-frame"><canvas id="preview" role="img" aria-label="Load an atomic host to preview its migration paths">Atomic path preview</canvas><span class="view-hint">Drag to rotate</span></div>
+  <div class="action-row" role="group" aria-label="Preview view controls">
+   <button class="secondary compact-button" type="button" data-view="iso" aria-pressed="true">3D</button>
+   <button class="secondary compact-button" type="button" data-view="xy" aria-pressed="false">XY</button>
+   <button class="secondary compact-button" type="button" data-view="xz" aria-pressed="false">XZ</button>
+   <button class="secondary compact-button" type="button" data-view="yz" aria-pressed="false">YZ</button>
+   <button class="secondary compact-button" id="focus" type="button" aria-pressed="false" disabled>Focus on hop</button>
+   <button class="secondary compact-button" id="reset" type="button">Reset view</button>
+  </div>
+  <ul class="legend" aria-label="Preview legend"><li><i class="host-dot"></i>Host atoms</li><li><i class="path-line"></i>Seed path</li><li><i class="end-dot"></i>Endpoints and waypoints</li></ul>
+ </section>
+ <section class="card export-card" aria-labelledby="export-title">
+  <h2 id="export-title">3. Use this trial path</h2>
+  <label for="images">Image count, including both endpoints</label><input id="images" type="number" value="7" min="3" max="33" step="1" required inputmode="numeric">
+  <button id="export" type="button" class="primary" disabled>Download seed bundle</button>
+  <button id="send-neb" type="button" class="secondary" disabled>Set up climbing-image NEB →</button>
+  <p id="export-status" role="status"></p>
+  <p class="seed-note">These are geometric starting paths, not computed minimum-energy paths. Supply an interatomic potential in Simulation Designer and run the exported NEB job on your machine to calculate a barrier.</p>
+ </section>
+</div>
+<noscript><p class="notice">DiffusionLab needs JavaScript to load and display structures.</p></noscript>
+</main><footer class="wrap footer"><a href="../custom/index.html">← Custom Build</a></footer></body></html>

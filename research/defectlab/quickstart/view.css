@@ -1,0 +1,57 @@
+:root{color-scheme:light;--ink:#253447;--muted:#526477;--blue:#245b78;--blue-d:#19465e;--line:#dbe2e9;--paper:#fff;--wash:#f4f6f8;--accent:#eaf3f8;--green:#246652;--amber:#785823}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--wash);color:var(--ink);font:15px/1.55 system-ui,sans-serif}
+.wrap{max-width:1060px;margin:auto;padding-inline:30px}
+.sf-header{background:var(--paper);border-bottom:1px solid var(--line)}
+.top{min-height:66px;display:flex;align-items:center;justify-content:space-between;gap:16px}
+a{color:var(--blue)}
+.top a,.footer a{font-weight:600;text-decoration:none}
+.brand{display:inline-flex;align-items:center;gap:8px;color:var(--ink);font-size:22px;font-weight:750!important;letter-spacing:-.6px}
+.mark{color:#487ba8;font-size:32px;line-height:1}
+.hero{padding:63px 0 34px;max-width:740px}
+.hero.compact{padding:42px 0 22px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(33px,6vw,57px);line-height:1.08;letter-spacing:-.042em;margin:8px 0 13px}
+h2{font-size:24px;line-height:1.25;letter-spacing:-.018em}
+h3{font-size:17px}
+.hero p:not(.eyebrow){font-size:17px}
+p:not(.eyebrow){color:var(--muted)}
+.eyebrow{font-size:12px;font-weight:750;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.tile-grid,.tiles-two{display:grid;gap:16px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.tiles-two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.card{border:1px solid var(--line);background:var(--paper);border-radius:13px;padding:23px;display:flex;flex-direction:column;align-items:flex-start;gap:10px}
+.tile-grid .card{min-height:224px}
+.tile-grid .card a{margin-top:auto}
+.featured{background:#f5fafc;border-color:#97b4c7}
+.path{width:100%;cursor:pointer;font:inherit;text-align:left;color:var(--ink);gap:4px}
+.path[aria-pressed=true],.option[aria-pressed=true]{border-color:#81a7bb;background:var(--accent)}
+.path strong{font-size:20px}
+.path span:last-child{color:var(--muted)}
+button,input,select{font:inherit}
+.primary,.secondary{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:42px;padding:8px 15px;border:1px solid var(--blue);border-radius:7px;font-weight:700;text-decoration:none;cursor:pointer}
+.primary{background:var(--blue);color:white}.primary:hover{background:var(--blue-d)}
+.secondary{color:var(--blue);background:white;border-color:#9bb6c5}.secondary:hover{background:var(--accent)}
+:where(a,button,input,select):focus-visible{outline:3px solid #b47b27;outline-offset:3px}
+.footer{padding-block:20px;margin-top:34px;color:var(--muted);font-size:13px;border-top:1px solid var(--line)}
+.choice{display:grid;gap:5px;max-width:420px;margin-block:21px 14px}
+label,legend{font-weight:700}
+select,input{min-height:42px;width:100%;padding:7px 9px;border:1px solid #aab9c6;border-radius:6px;color:var(--ink);background:white}
+.option{font:inherit;text-align:left;color:var(--ink);cursor:pointer}
+.badge{font-size:12px;font-weight:700;color:var(--green)}
+.badge.blocked{color:var(--amber)}
+.panel{margin-top:18px;display:block}
+.panel h2,.panel p{margin-bottom:8px}
+.notice{padding:10px 13px;border-left:3px solid #a67934;background:#f9f3e9;margin-bottom:15px;color:var(--ink)}
+.summary{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0;padding:0;list-style:none}
+.summary li{background:var(--wash);border-radius:6px;padding:5px 9px;font-size:13px}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:13px;margin-top:9px}
+.fields label{font-size:14px}
+.fields input{margin-top:5px}
+fieldset{margin:16px 0;padding:12px;border:1px solid var(--line);border-radius:8px}
+.tasks{padding-left:28px;margin:12px 0 20px}
+.tasks li{padding:9px 0 12px;border-bottom:1px solid var(--line)}
+.tasks a,.actions button{margin-top:4px}
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+@media(max-width:760px){.tile-grid{grid-template-columns:1fr}.tile-grid .card{min-height:0}.hero{padding-top:35px}}
+@media(max-width:540px){.wrap{padding-inline:16px}.tiles-two{grid-template-columns:1fr}.card{padding:16px}.top{min-height:58px}.hero.compact{padding-top:28px}}

@@ -1,0 +1,202 @@
+/* Read-only analysis of native simsForge MC and NEB result files. */
+(function(root){
+'use strict';
+const MAX_BYTES=32*1024*1024, MAX_ROWS=250000;
+const fail=m=>{throw Error(m)};
+const number=s=>/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(String(s))&&Number.isFinite(+s)&&Math.abs(+s)<1e90 ? +s : fail('A required result value is not a finite number.');
+const int=(s,min=0)=>{const n=number(s);return Number.isSafeInteger(n)&&n>=min?n:fail('Invalid step, population, or image number.');};
+const own=(x,k)=>Object.hasOwn(x??{},k);
+const near=(a,b)=>Math.abs(a-b)<=Math.max(1e-7,Math.abs(a)*1e-11,Math.abs(b)*1e-11);
+function csv(text,required=[]){
+ const lines=text.trim().split(/\r?\n/);
+ if(lines.length<2||lines.length>MAX_ROWS+1)fail('The CSV must contain 1–250,000 result rows.');
+ const columns=lines.shift().replace(/^\uFEFF/,'').split(',').map(x=>x.trim()), index=new Map(columns.map((v,i)=>[v,i]));
+ if(index.size!==columns.length||!required.every(x=>index.has(x)))fail('The result CSV is missing required columns or has duplicates.');
+ return {has:x=>index.has(x), rows:lines.map((l,i)=>{
+  const cells=l.split(',').map(x=>x.trim());
+  if(cells.length!==columns.length)fail('Incomplete result CSV row '+(i+2)+'.');
+  return key=>cells[index.get(key)];
+ })};
+}
+const kinds={
+ canonical_swap:['Canonical swaps','U','Potential energy U (eV)'],
+ fixed_site_gcmc:['Fixed-site GCMC','U − μN','Grand-canonical potential U − μN (eV)'],
+ sgc_transmute:['Semi-grand canonical MC','U − ΣᵢΔμᵢNᵢ','Semi-grand potential U − ΣᵢΔμᵢNᵢ (eV)']
+};
+function mc(text, summary=null, sampled=false){
+ if(sampled){
+  const cs=csv(text,['potential_eV','attempted','accepted']);
+  let step=-1,acc=0;
+  const points=cs.rows.map(r=>{
+   const x=int(r('attempted')),y=number(r('potential_eV')),a=int(r('accepted'));
+   if(x<=step||a<acc||a>x)fail('Invalid sampled attempt or acceptance counters.');
+   step=x;acc=a;return {x,y};
+  });
+  return {type:'mc',label:'Canonical swaps · sampled LAMMPS thermo',symbol:'U',yLabel:kinds.canonical_swap[2],points,attempts:step,
+   accepted:acc,confirmed:false,note:'The x-axis is the cumulative swap-attempt counter, not the MD timestep. The benchmark saved periodic samples, not one row per attempt.'};
+ }
+ const cs=csv(text,['state_E_eV','decision']);
+ const integrated=cs.has('attempt'),stepKey=integrated?'attempt':'step';
+ if(!cs.has(stepKey))fail('No MC attempt counter was found.');
+ const type=cs.has('N_after')?'fixed_site_gcmc':cs.has('old_type')?'sgc_transmute':'canonical_swap';
+ if(summary?.schema==='simsforge.mc-stage-summary.v1'&&summary.kind!==type)fail('The move log and summary describe different ensembles.');
+ if(type==='sgc_transmute'&&summary?.schema!=='simsforge.mc-stage-summary.v1')fail('Semi-grand results need the matching summary.json to recover relative chemical potentials and starting counts.');
+ if(type==='fixed_site_gcmc'&&typeof summary?.mu_eV!=='number')fail('Fixed-site GCMC needs the matching summary.json containing its chemical potential.');
+ if(!integrated&&!(type==='fixed_site_gcmc'&&cs.has('site_id')))fail('This per-move result format is unsupported.');
+ if(type==='canonical_swap'&&!cs.has('atom_id_1'))fail('The CSV does not look like a simsForge canonical move log.');
+ const mu=type==='fixed_site_gcmc'?number(summary.mu_eV):null;
+ const isSgc=type==='sgc_transmute';
+ let pop,chem=0;
+ if(isSgc){
+  const active=summary.active_types,dm=summary.delta_mu_eV,counts=summary.type_populations_initial;
+  if(!Array.isArray(active)||active.length<2||active.length>256||new Set(active).size!==active.length||
+    !active.includes(summary.reference_type)||dm?.[summary.reference_type]!==0||
+    !active.every(t=>Number.isSafeInteger(t)&&t>0&&own(dm,t)&&typeof dm[t]==='number'&&own(counts,t)))
+   fail('Invalid semi-grand chemical potentials or active populations.');
+  pop=new Map(active.map(t=>[t,int(counts[t])]));
+  if([...pop.values()].reduce((a,b)=>a+b,0)!==summary.active_atom_count)fail('Active populations do not match the stage summary.');
+  chem=[...pop].reduce((u,[t,n])=>u+number(dm[t])*n,0);
+ }
+ const points=[],logged=cs.rows.length;
+ let prior=null,priorU=null,priorN=null,accepted=0,excluded=0;
+ for(const r of cs.rows){
+  const x=int(r(stepKey),1), U=number(r('state_E_eV')), decision=r('decision');
+  const ok=decision==='accepted';
+  if(!ok&&decision!=='rejected'&&!(type==='fixed_site_gcmc'&&['excluded','rejected_hard_conflict'].includes(decision)))
+    fail('Unsupported MC move decision: '+decision);
+  if(prior!==null&&x!==prior+1||prior===null&&integrated&&x!==1)fail('Per-move attempts must be consecutive and an integrated stage must start at attempt 1.');
+  if(priorU!==null&&!ok&&!near(U,priorU))fail('A rejected attempt changed the recorded state energy.');
+  if(ok)accepted++;else if(decision!=='rejected')excluded++;
+  let subtraction=0, initSub=0;
+  if(type==='fixed_site_gcmc'){
+   const n=int(r('N_after')),before=int(r('N_before')),direction=r(integrated?'proposal':'proposed');
+   if(!['insert','delete'].includes(direction)||(priorN!==null&&priorN!==before)||n-before!==(ok?(direction==='insert'?1:-1):0))fail('Fixed-site populations do not agree with the recorded moves.');
+   if(prior===null&&own(summary,'initial_interstitials')&&before!==summary.initial_interstitials)fail('The starting occupancy does not match the stage summary.');
+   priorN=n;subtraction=mu*n;initSub=mu*before;
+  }
+  if(isSgc){
+   const old=int(r('old_type'),1),next=int(r('proposed_type'),1),current=int(r('state_type'),1);
+   if(old===next||!pop.has(old)||!pop.has(next)||pop.get(old)<1||current!==(ok?next:old))fail('Invalid semi-grand transmutation.');
+   const dm=summary.delta_mu_eV, delta=number(dm[next])-number(dm[old]);
+   if(!near(delta,number(r('delta_mu_new_minus_old_eV'))))fail('The move chemical potentials do not match the stage summary.');
+   initSub=chem;
+   if(ok){pop.set(old,pop.get(old)-1);pop.set(next,pop.get(next)+1);chem+=delta;}
+   if(pop.get(old)!==int(r('old_type_count_after'))||pop.get(next)!==int(r('proposed_type_count_after')))
+    fail('Reconstructed populations do not match the logged post-move counts.');
+   subtraction=chem;
+  }
+  if(prior===null&&integrated&&typeof summary?.initial_energy_eV==='number'){
+   points.push({x:0,y:number(summary.initial_energy_eV)-initSub});
+   if(!ok&&!near(U,summary.initial_energy_eV))fail('The first rejected move changed the starting energy.');
+  }
+  const y=U-subtraction;
+  if(!Number.isFinite(y))fail('The resulting ensemble potential is not finite.');
+  points.push({x,y});
+  prior=x;priorU=U;
+ }
+ const isSummary=summary?.schema==='simsforge.mc-stage-summary.v1';
+ if(isSummary&&int(summary.attempts,1)<prior)fail('The stage summary has fewer attempts than the move log.');
+ const confirmed=isSummary&&prior===summary.attempts;
+ if(confirmed){
+  if(!near(priorU,number(summary.final_energy_eV)))fail('The final move energy does not match the summary.');
+  if(isSgc&&[...pop].some(([i,n])=>summary.type_populations_final?.[i]!==n))fail('Final type populations do not match the summary.');
+  if(type==='fixed_site_gcmc'&&priorN!==summary.final_interstitials)fail('Final interstitial count does not match the summary.');
+ }
+ if(!integrated&&own(summary,'final_H')&&summary.cumulative_steps===prior&&summary.final_H!==priorN)fail('Final interstitial count differs from the benchmark summary.');
+ const note=(confirmed?'':'Unverified stage completion. The imported trace alone does not establish completion. ')+
+ 'The trace uses the state after each attempted move, including rejections'+(type==='fixed_site_gcmc'?' and site exclusions. N counts only the tracked interstitials.':'.')+
+ (isSgc?' Relative chemical potentials use the reference type in the stage summary; compare separate runs only with a consistent reference.':'');
+ return {type:'mc',label:kinds[type][0],symbol:kinds[type][1],yLabel:kinds[type][2],points,attempts:prior,accepted,excluded,
+  logged,confirmed,note,stage:summary?.id??null,temperature:summary?.temperature_K??null,statusSummary:confirmed?'Stage completed as recorded.':''};
+}
+function neb(text,summary=null){
+ const cs=csv(text,['image','normalized_reaction_coordinate','energy_eV','energy_above_start_eV','climbing_image']);
+ if(cs.rows.length<3||cs.rows.length>33)fail('Expected 3–33 NEB images, including both endpoints.');
+ let prev=-1;
+ const points=cs.rows.map((r,i)=>{
+  const image=int(r('image'),1),x=number(r('normalized_reaction_coordinate')),y=number(r('energy_above_start_eV')),
+   total=number(r('energy_eV')),climbing=int(r('climbing_image'));
+  if(image!==i+1||x<0||x>1||x<prev||climbing>1)fail('NEB image order, coordinate or climbing flag is invalid.');
+  prev=x;return {image,x,y,total,climbing:!!climbing};
+ });
+ if(points[0].x!==0||points.at(-1).x!==1||Math.abs(points[0].y)>1e-7)fail('The NEB profile does not start at zero or span the full normalized path.');
+ const base=points[0].total;
+ // Native replica energy columns have eight significant digits; barriers are printed
+ // separately at higher cancellation-safe precision. Allow only that rounding scale.
+ const scale=Math.max(...points.map(p=>Math.abs(p.total)));
+ const printTolerance=scale>0?Math.max(1e-10,1.06*10**(Math.floor(Math.log10(scale))-7)):1e-10;
+ if(points.some(p=>Math.abs(p.y-(p.total-base))>printTolerance))fail('The NEB CSV disagrees with its own relative energies.');
+ const flagged=points.filter(p=>p.climbing);
+ if(flagged.length>1)fail('The profile lists multiple climbing images.');
+ const climber=flagged[0]?.image??null, warnings=[];
+ let confirmed=false,standard=null,climb=null,tol=null,forward=null,reverse=null,regularSteps=null,climbingSteps=null;
+ if(!summary)warnings.push('No neb_summary.json was supplied. The CSV is an unverified candidate profile; barriers are withheld.');
+ else{
+  if(summary.schema!=='simsforge.neb.v1'||summary.image_count!==points.length||summary.climbing_image!==climber)
+    fail('The NEB summary does not match the imported profile.');
+  standard=number(summary.standard_max_replica_force_eV_A);climb=number(summary.climbing_max_replica_force_eV_A);
+  tol=number(summary.force_tolerance_eV_A);
+  regularSteps=int(summary.standard_end_iteration);climbingSteps=int(summary.climbing_end_iteration)-regularSteps;
+  if(standard<0||climb<0||tol<=0||climbingSteps<0)fail('The NEB summary has invalid force or iteration values.');
+  if(Array.isArray(summary.warnings))warnings.push(...summary.warnings.filter(x=>typeof x==='string').map(x=>x.slice(0,450)));
+  const exactlyIncreasing=points.every((p,i)=>i===0||p.x>points[i-1].x);
+  if(standard>tol&&!warnings.some(x=>x.startsWith('The initial band')))warnings.push('The initial band did not meet force tolerance.');
+  if(climb>tol&&!warnings.some(x=>x.startsWith('The climbing-image band')))warnings.push('The climbing-image band did not meet force tolerance.');
+  if(!exactlyIncreasing||!(climber>1&&climber<points.length))warnings.push('The profile has invalid or repeated images or lacks an interior climbing image.');
+  confirmed=summary.converged===true&&Array.isArray(summary.warnings)&&summary.warnings.length===0&&warnings.length===0&&
+   typeof summary.forward_barrier_eV==='number'&&typeof summary.reverse_barrier_eV==='number'&&
+   summary.forward_barrier_eV>0&&summary.reverse_barrier_eV>0;
+  if(confirmed){
+   const from=number(summary.forward_barrier_eV),back=number(summary.reverse_barrier_eV),top=points[climber-1].y;
+   if(Math.abs(from-top)>printTolerance||Math.abs(back-(top-points.at(-1).y))>printTolerance||
+      points.some(p=>p.y>top+printTolerance)){
+    confirmed=false;warnings.push('The summary barriers do not agree with the imported image energies.');
+   }else{forward=from;reverse=back;}
+  }
+  else if(!warnings.length)warnings.push('The summary does not confirm convergence and two valid barriers.');
+ }
+ return {type:'neb',points,confirmed,warnings,climber,tol,standard,climb,regularSteps,climbingSteps,forward,reverse,path:summary?.path_id??null,
+    yLabel:'Energy relative to initial image (eV)',label:confirmed?'Converged NEB energy profile':'Candidate NEB energy profile'};
+}
+function discover(files){
+ const groups=new Map(),seen=new Set();
+ for(const file of files){
+  const path=file.webkitRelativePath||file.resultsRelativePath||file.name;
+  if(!path||path.includes('\\')||path.split('/').some(p=>!p||p==='.'||p==='..'))fail('Invalid result file path.');
+  const ix=path.lastIndexOf('/'),dir=path.slice(0,ix+1),name=path.slice(ix+1);
+  if(!/^(?:moves\.csv|summary\.json|swap-thermo\.csv|neb_profile\.csv|neb_summary\.json|neb_image_\d+\.data)$/.test(name))continue;
+  if(seen.has(path))fail('Duplicate result file paths. Select one folder or one matching pair of files.');
+  seen.add(path);
+  if(!groups.has(dir))groups.set(dir,new Map());
+  groups.get(dir).set(name,file);
+ }
+ const menu=[];
+ for(const [dir,g] of groups){
+  const folder=dir?dir.slice(0,-1):'Selected files';
+  if(g.has('neb_profile.csv')||g.has('neb_summary.json'))menu.push({kind:'neb',folder,g,title:folder+' · NEB'});
+  if(g.has('moves.csv'))menu.push({kind:'mc',folder,g,title:folder+' · MC moves'});
+  if(g.has('swap-thermo.csv'))menu.push({kind:'sampled',folder,g,title:folder+' · canonical thermo'});
+ }
+ if(menu.length>200)fail('This selection contains more than 200 result sets. Choose a smaller folder.');
+ return menu.sort((a,b)=>a.title.localeCompare(b.title,undefined,{numeric:true}));
+}
+async function fileText(file,label,max=MAX_BYTES){
+ if(!file)fail('Missing '+label+'.');
+ if(file.size>max)fail(label+' exceeds the '+Math.round(max/1048576)+' MiB browser limit.');
+ return file.text();
+}
+async function json(file,name){
+ if(!file)return null;
+ const text=await fileText(file,name,2*1024*1024);
+ try{const obj=JSON.parse(text);if(!obj||typeof obj!=='object'||Array.isArray(obj))throw 0;return obj;}
+ catch{fail(name+' is not a result JSON object.');}
+}
+async function read(dataset){
+ const f=dataset.g;
+ if(dataset.kind==='neb')return neb(await fileText(f.get('neb_profile.csv'),'neb_profile.csv'),await json(f.get('neb_summary.json'),'neb_summary.json'));
+ if(dataset.kind==='sampled')return mc(await fileText(f.get('swap-thermo.csv'),'swap-thermo.csv'),null,true);
+ return mc(await fileText(f.get('moves.csv'),'moves.csv'),await json(f.get('summary.json'),'summary.json'));
+}
+const api={mc,neb,discover,read};root.SFCustomResults=api;
+if(typeof module!=='undefined')module.exports=api;
+})(globalThis);

@@ -1,0 +1,619 @@
+"""Metropolis sampling on a preinitialized one-rank LAMMPS system."""
+import csv
+import hashlib
+import itertools
+import json
+import math
+from pathlib import Path
+import random
+
+import numpy as np
+
+KB_EV_K = 8.617333262145e-5
+XYZ_TOL_A = 1e-8
+BOX_TOL_A = 1e-8
+DELETE_GROUP = '_simsforge_mc_delete'
+MAX_SITES = 100000
+MAX_NEIGHBOR_CHECKS = 10000000
+MAX_CONFLICT_PAIRS = 2000000
+
+
+class StageError(RuntimeError):
+    """An MC state or input could not be verified."""
+
+
+def require(condition, message):
+    if not condition:
+        raise StageError(message)
+
+
+def number(value, name, lo=None):
+    require(type(value) in (int, float), f'{name} must be a number')
+    try:
+        value = float(value)
+    except OverflowError as e:
+        raise StageError(f'{name} must be finite') from e
+    require(math.isfinite(value) and (lo is None or value >= lo), f'Invalid {name}')
+    return value
+
+
+def integer(value, name, lo=1):
+    require(type(value) is int and value >= lo, f'{name} must be an integer >= {lo}')
+    return value
+
+
+def _write_json(path, data):
+    temp = path.with_suffix('.json.tmp')
+    with temp.open('x', encoding='utf-8') as handle:
+        json.dump(data, handle, indent=2, allow_nan=False)
+        handle.write('\n')
+    temp.replace(path)
+
+
+def log_acceptance(delta_e, delta_n, mu, temperature):
+    """Symmetric pair swaps (dn=0) or uniform fixed-site flips (dn=±1)."""
+    return min(0.0, -(delta_e - mu * delta_n) / (KB_EV_K * temperature))
+
+
+def _energy_tol(energy):
+    return max(2e-8, 64 * math.ulp(energy))
+
+
+class LammpsState:
+    def __init__(self, lmp):
+        self.lmp = lmp
+        require(lmp.extract_setting('world_size') == 1, 'Python MC requires one LAMMPS MPI rank')
+        units = lmp.extract_global('units')
+        if isinstance(units, bytes):
+            units = units.decode()
+        require(units == 'metal', 'Python MC requires LAMMPS units metal')
+        require(lmp.extract_setting('dimension') == 3 and lmp.extract_setting('molecule_flag') == 0,
+                'Python MC requires 3D non-molecular atoms')
+        self.ntypes = int(lmp.extract_setting('ntypes'))
+        require(self.ntypes > 0, 'Initialize LAMMPS atom types before running MC')
+        self.box = self.read_box()
+        self.max_drift = 0.0
+        self.audits = 0
+        self.max_rollback = 0.0
+
+    def read_box(self):
+        lower, upper, xy, yz, xz, periodic, _ = self.lmp.extract_box()
+        lower, upper = np.array(lower, dtype=float), np.array(upper, dtype=float)
+        require(lower.shape == upper.shape == (3,) and np.isfinite(lower).all() and
+                np.isfinite(upper).all() and np.all(upper > lower) and
+                all(float(q) == 0 for q in (xy, yz, xz)),
+                'Python MC requires a finite orthogonal box')
+        return lower, upper, np.asarray(periodic, dtype=bool)
+
+    def assert_box(self):
+        lo, hi, periodic = self.read_box()
+        base_lo, base_hi, base_periodic = self.box
+        require(np.array_equal(periodic, base_periodic) and
+                np.max(np.abs(lo - base_lo)) < BOX_TOL_A and np.max(np.abs(hi - base_hi)) < BOX_TOL_A,
+                'The box changed during frozen-coordinate MC; shrink-wrap is unsupported if it moves')
+
+    def arrays(self):
+        local = int(self.lmp.extract_global('nlocal'))
+        ids = self.lmp.numpy.extract_atom('id')[:local]
+        types = self.lmp.numpy.extract_atom('type')[:local]
+        xyz = self.lmp.numpy.extract_atom('x')[:local, :3]
+        require(self.lmp.get_natoms() == local and local > 0, 'LAMMPS atom count mismatch')
+        order = np.argsort(ids)
+        ids, types, xyz = ids[order].copy(), types[order].copy(), xyz[order].copy()
+        require(np.all(np.diff(ids) > 0) and ids[0] > 0 and np.isfinite(xyz).all() and
+                np.all((types >= 1) & (types <= self.ntypes)),
+                'LAMMPS atoms must have finite coordinates, unique positive IDs and valid types')
+        return ids, types, xyz
+
+    def score(self):
+        # Full preamble rebuilds EAM/neighbors/ghosts after replacing types or
+        # creating/deleting atoms. thermo_pe is the whole-cell energy in eV
+        # regardless of thermo_modify norm or the displayed thermo columns.
+        self.lmp.command('run 0 post no')
+        pe = float(self.lmp.extract_compute('thermo_pe', 0, 0))
+        require(math.isfinite(pe), 'Nonfinite whole-cell potential energy')
+        return pe
+
+    def check_positions(self, found, expected):
+        self.assert_box()
+        lo, hi, periodic = self.box
+        diff = found - expected
+        diff[:, periodic] -= (hi - lo)[periodic] * np.rint(diff[:, periodic] / (hi - lo)[periodic])
+        drift = float(np.max(np.abs(diff)))
+        self.max_drift = max(self.max_drift, drift)
+        require(drift < XYZ_TOL_A, f'Frozen positions moved by {drift:.4g} Å')
+
+    def swap(self, a, b):
+        n = int(self.lmp.extract_global('nlocal'))
+        ids = self.lmp.numpy.extract_atom('id')[:n]
+        types = self.lmp.numpy.extract_atom('type')[:n]
+        match_a, match_b = np.flatnonzero(ids == a), np.flatnonzero(ids == b)
+        require(len(match_a) == len(match_b) == 1, 'Could not locate both atoms for a type swap')
+        i, j = int(match_a[0]), int(match_b[0])
+        require(types[i] != types[j], 'A canonical proposal must swap unlike types')
+        types[i], types[j] = int(types[j]), int(types[i])
+
+    def transmute(self, atom_id, old_type, new_type):
+        n = int(self.lmp.extract_global('nlocal'))
+        ids = self.lmp.numpy.extract_atom('id')[:n]
+        types = self.lmp.numpy.extract_atom('type')[:n]
+        hit = np.flatnonzero(ids == atom_id)
+        require(len(hit) == 1 and types[int(hit[0])] == old_type,
+                f'Could not find atom {atom_id} with the expected type {old_type}')
+        require(old_type != new_type and 1 <= new_type <= self.ntypes, 'Invalid target transmutation type')
+        types[int(hit[0])] = new_type
+
+    def read_atom(self, atom_id):
+        n = int(self.lmp.extract_global('nlocal'))
+        ids = self.lmp.numpy.extract_atom('id')[:n]
+        match = np.flatnonzero(ids == atom_id)
+        require(len(match) == 1, f'Could not locate atom {atom_id}')
+        j = int(match[0])
+        return {
+            'x': self.lmp.numpy.extract_atom('x')[j, :3].tolist(),
+            'v': self.lmp.numpy.extract_atom('v')[j, :3].tolist(),
+            'image': [int(self.lmp.numpy.extract_atom('image')[j])],
+        }
+
+    def insert(self, atom_id, atom_type, xyz, old=None):
+        opts = {'v': old['v'], 'image': old['image']} if old is not None else {}
+        coords = old['x'] if old is not None else xyz.tolist()
+        made = self.lmp.create_atoms(1, [atom_id], [atom_type], coords, **opts)
+        require(made == 1, f'LAMMPS failed to create interstitial atom ID {atom_id}')
+
+    def delete(self, atom_id):
+        require(not self.lmp.has_id('group', DELETE_GROUP), f'LAMMPS group {DELETE_GROUP} is already in use')
+        self.lmp.command(f'group {DELETE_GROUP} id {atom_id}')
+        try:
+            self.lmp.command(f'delete_atoms group {DELETE_GROUP} compress no')
+        finally:
+            self.lmp.command(f'group {DELETE_GROUP} delete')
+
+    def check_rollback(self, restored, energy):
+        error = abs(restored - energy)
+        self.max_rollback = max(self.max_rollback, error)
+        require(error < _energy_tol(energy), f'Rejected trial did not restore the prior energy (difference {error:.6g} eV)')
+
+
+class Canonical:
+    header = ['attempt','atom_id_1','atom_type_1_before','atom_id_2','atom_type_2_before',
+              'decision','delta_E_eV','log_alpha','ln_u','state_E_eV']
+
+    def __init__(self, state, spec):
+        self.state = state
+        types = spec.get('swap_types')
+        require(isinstance(types, (list, tuple)) and len(types) == 2,
+                'Canonical atom swap requires exactly two type IDs')
+        self.types = tuple(integer(t, 'swap type') for t in types)
+        require(self.types[0] != self.types[1] and max(self.types) <= state.ntypes,
+                'Swap types must be distinct types in the initialized system')
+        self.ids, self.labels, self.coords = state.arrays()
+        require(all(np.any(self.labels == t) for t in self.types), 'Both swap types must already exist')
+        self.all_types = np.bincount(self.labels, minlength=state.ntypes + 1)
+        self.accepted = self.rejected = 0
+
+    def audit(self, expected):
+        state = self.state
+        ids, labels, xyz = state.arrays()
+        state.audits += 1
+        require(np.array_equal(ids, self.ids) and np.array_equal(labels, expected) and
+                np.array_equal(np.bincount(labels, minlength=state.ntypes+1), self.all_types),
+                'Canonical swap changed the expected atom IDs or type populations')
+        state.check_positions(xyz, self.coords)
+
+    def trial(self, attempt, energy, ln_u, rng, temperature):
+        state = self.state
+        i, j = (int(rng.choice(np.flatnonzero(self.labels == t))) for t in self.types)
+        a, b = int(self.ids[i]), int(self.ids[j])
+        expected = self.labels.copy()
+        expected[i], expected[j] = expected[j], expected[i]
+        state.swap(a, b)
+        trial_energy = state.score()
+        self.audit(expected)
+        delta = trial_energy - energy
+        alpha = log_acceptance(delta, 0, 0, temperature)
+        require(math.isfinite(delta) and not math.isnan(alpha), 'Nonfinite canonical energy difference')
+        if ln_u < alpha:
+            self.accepted += 1
+            self.labels = expected
+            energy, decision = trial_energy, 'accepted'
+        else:
+            state.swap(a, b)
+            restored = state.score()
+            self.audit(self.labels)
+            state.check_rollback(restored, energy)
+            self.rejected += 1
+            energy, decision = restored, 'rejected'
+        return energy, [attempt,a,self.types[0],b,self.types[1],decision,delta,alpha,ln_u,energy]
+
+    def finish(self, out):
+        self.audit(self.labels)
+        populations = {str(i):int(n) for i,n in enumerate(self.all_types) if i}
+        return {'atom_count':len(self.ids),'swap_types':list(self.types),'accepted_swaps':self.accepted,'rejected_swaps':self.rejected,
+                'type_populations_initial':populations,'type_populations_final':populations}
+
+
+class SemiGrandCanonical:
+    """Unconstrained SGC substitutional transmutations on a fixed site set."""
+
+    header = ['attempt','atom_id','old_type','proposed_type','state_type','decision',
+              'delta_E_eV','delta_mu_new_minus_old_eV','log_alpha','ln_u','state_E_eV',
+              'old_type_count_after','proposed_type_count_after']
+    counters = ('from_attempts','to_attempts','from_accepted','to_accepted')
+
+    def __init__(self, state, spec):
+        self.state = state
+        types = spec.get('active_types')
+        require(isinstance(types,(list,tuple)) and len(types)>=2,
+                'SGC requires at least two active LAMMPS atom types')
+        self.types = tuple(integer(t,'active type') for t in types)
+        require(len(set(self.types))==len(self.types) and max(self.types)<=state.ntypes,
+                'SGC active types must be distinct types in the initialized LAMMPS system')
+        self.type_index = {t:i for i,t in enumerate(self.types)}
+        self.reference = integer(spec.get('reference_type'),'reference type')
+        require(self.reference in self.type_index,'SGC reference type must be active')
+        delta = spec.get('delta_mu_eV')
+        require(isinstance(delta,dict) and set(delta)=={str(t) for t in self.types},
+                'SGC requires one relative chemical potential for each active type and no other types')
+        self.mu = {t:number(delta[str(t)],f'relative chemical potential for type {t}') for t in self.types}
+        require(self.mu[self.reference]==0,'SGC reference relative chemical potential must be exactly zero')
+        require(math.isfinite(max(self.mu.values())-min(self.mu.values())),
+                'SGC chemical potential differences must be finite')
+        self.ids,self.labels,self.coords = state.arrays()
+        self.pool = np.flatnonzero(np.isin(self.labels,self.types))
+        require(len(self.pool)>0,'SGC requires at least one substitutional atom of an active type')
+        self.spectators = np.flatnonzero(~np.isin(self.labels,self.types))
+        self.spectator_types = self.labels[self.spectators].copy()
+        self.initial = np.bincount(self.labels,minlength=state.ntypes+1)
+        self.population = {t:int(self.initial[t]) for t in self.types}
+        self.species = {t:dict.fromkeys(self.counters,0) for t in self.types}
+        self.pairs = {}  # sparse observed directed proposals, not O(number of species²)
+        self.accepted=self.rejected=0
+        self.proposals=0
+        # Accumulate post-attempt abundance without an O(types) loop per move.
+        self.pop_sum=dict.fromkeys(self.types,0)
+        self.pop_last=dict.fromkeys(self.types,1)
+
+    def audit(self, expected):
+        state = self.state
+        ids,labels,xyz = state.arrays()
+        state.audits += 1
+        require(np.array_equal(ids,self.ids) and np.array_equal(labels,expected),
+                'SGC transmutation changed atom IDs, total population or unexpected types')
+        require(np.array_equal(labels[self.spectators],self.spectator_types),
+                'SGC modified a spectator atom')
+        state.check_positions(xyz,self.coords)
+
+    def _tally_population(self, t, attempt, dn):
+        self.pop_sum[t]+=self.population[t]*(attempt-self.pop_last[t])
+        self.pop_last[t]=attempt
+        self.population[t]+=dn
+
+    def trial(self,attempt,energy,ln_u,rng,temperature):
+        state = self.state
+        i=int(self.pool[rng.randrange(len(self.pool))])
+        atom_id=int(self.ids[i])
+        old=int(self.labels[i])
+        require(old in self.type_index,'Active SGC lattice site lost its expected type')
+        j=rng.randrange(len(self.types)-1)
+        new=self.types[j+(j>=self.type_index[old])]
+        expected=self.labels.copy()
+        expected[i]=new
+        dm=self.mu[new]-self.mu[old]
+        state.transmute(atom_id,old,new)
+        trial_energy=state.score()
+        self.audit(expected)
+        delta=trial_energy-energy
+        alpha=log_acceptance(delta,1,dm,temperature)
+        require(math.isfinite(delta) and not math.isnan(alpha),'Nonfinite SGC energy difference')
+        pair=self.pairs.setdefault((old,new),[0,0])
+        pair[0]+=1
+        self.species[old]['from_attempts']+=1
+        self.species[new]['to_attempts']+=1
+        if ln_u<alpha:
+            self.labels=expected
+            self._tally_population(old,attempt,-1)
+            self._tally_population(new,attempt,+1)
+            self.species[old]['from_accepted']+=1
+            self.species[new]['to_accepted']+=1
+            pair[1]+=1
+            self.accepted+=1
+            energy,decision,state_type=trial_energy,'accepted',new
+        else:
+            state.transmute(atom_id,new,old)
+            restored=state.score()
+            self.audit(self.labels)
+            state.check_rollback(restored,energy)
+            self.rejected+=1
+            energy,decision,state_type=restored,'rejected',old
+        self.proposals+=1
+        return energy,[attempt,atom_id,old,new,state_type,decision,delta,dm,alpha,ln_u,energy,
+                       self.population[old],self.population[new]]
+
+    def finish(self,out):
+        self.audit(self.labels)
+        final=np.bincount(self.labels,minlength=self.state.ntypes+1)
+        require(sum(self.population.values())==len(self.pool) and all(self.population[t]==final[t] for t in self.types),
+                'SGC active-site population accounting failed')
+        require(self.accepted+self.rejected==self.proposals and sum(v[0] for v in self.pairs.values())==self.proposals and
+                sum(v[1] for v in self.pairs.values())==self.accepted,
+                'SGC directed transition accounting failed')
+        means = {}
+        with (out/'species_audit.csv').open('x',newline='',encoding='utf-8') as f:
+            w=csv.writer(f)
+            w.writerow(['atom_type','active','delta_mu_eV','initial_count','final_count','mean_post_attempt_count',*self.counters])
+            for t in range(1,self.state.ntypes+1):
+                active=t in self.type_index
+                if active:
+                    tally=self.species[t]
+                    require(int(final[t])-int(self.initial[t])==tally['to_accepted']-tally['from_accepted'],
+                            f'SGC population flow does not balance for type {t}')
+                    mean=(self.pop_sum[t]+self.population[t]*(self.proposals+1-self.pop_last[t]))/self.proposals
+                else:
+                    tally=dict.fromkeys(self.counters,0)
+                    mean=int(final[t])
+                means[str(t)]=mean
+                w.writerow([t,int(active),self.mu.get(t,''),int(self.initial[t]),int(final[t]),mean,
+                            *(tally[k] for k in self.counters)])
+        with (out/'transition_audit.csv').open('x',newline='',encoding='utf-8') as f:
+            w=csv.writer(f)
+            w.writerow(['old_type','new_type','attempts','accepted','rejected'])
+            for (old,new),(attempts,accepted) in sorted(self.pairs.items()):
+                w.writerow([old,new,attempts,accepted,attempts-accepted])
+        return {'atom_count':len(self.ids),'active_atom_count':len(self.pool),'spectator_atom_count':len(self.spectators),
+                'active_types':list(self.types),'reference_type':self.reference,'delta_mu_eV':{str(t):self.mu[t] for t in self.types},
+                'accepted_transmutations':self.accepted,'rejected_transmutations':self.rejected,
+                'type_populations_initial':{str(t):int(self.initial[t]) for t in range(1,self.state.ntypes+1)},
+                'type_populations_final':{str(t):int(final[t]) for t in range(1,self.state.ntypes+1)},
+                'mean_post_attempt_type_populations':means,'observed_directed_pairs':len(self.pairs)}
+
+
+def _relative_manifest(rel):
+    require(isinstance(rel,str) and rel and '\x00' not in rel, 'Missing fixed-site catalog path')
+    path = Path(rel)
+    require(not path.is_absolute() and '..' not in path.parts, 'Site catalog path must be job-relative')
+    job = Path.cwd().resolve()
+    target = (job / path).resolve()
+    require(job in target.parents and target.is_file(), 'Site catalog is missing or resolves outside the exported job')
+    content = target.read_bytes()
+    try:
+        parsed = json.loads(content)
+    except (UnicodeError, ValueError) as e:
+        raise StageError('Could not parse the fixed-site catalog JSON') from e
+    return parsed, hashlib.sha256(content).hexdigest(), target
+
+
+def _neighbors(coords, lo, hi, periodic, cutoff):
+    """Deduplicate sites and build the hard-conflict graph in box metric."""
+    radius = max(cutoff, 1e-6)
+    L = hi - lo
+    bins = np.clip(np.floor(L / radius), 1, 2**30).astype(int)
+    bucket = {}
+    for i, xyz in enumerate(coords):
+        cell = tuple(np.minimum(bins-1, np.floor((xyz-lo)/L*bins).astype(int)))
+        bucket.setdefault(cell, []).append(i)
+    offsets = tuple(itertools.product((-1,0,1), repeat=3))
+    graph = [set() for _ in coords]
+    checks = conflicts = 0
+    for cell, indices in bucket.items():
+        nearby = set()
+        for d in offsets:
+            q = [c + v for c,v in zip(cell,d)]
+            if any(not periodic[k] and not 0 <= q[k] < bins[k] for k in range(3)):
+                continue
+            nearby.add(tuple(q[k] % bins[k] if periodic[k] else q[k] for k in range(3)))
+        js = [j for key in nearby for j in bucket.get(key,())]
+        for i in indices:
+            peers = [j for j in js if j > i]
+            if not peers:
+                continue
+            checks += len(peers)
+            require(checks <= MAX_NEIGHBOR_CHECKS,'Too many nearby site pairs; reduce the catalog or exclusion radius')
+            delta = coords[peers] - coords[i]
+            delta[:,periodic] -= L[periodic] * np.rint(delta[:,periodic]/L[periodic])
+            distances2 = np.einsum('ij,ij->i',delta,delta)
+            require(np.all(distances2 > 1e-12), 'Duplicate fixed sites in the declared box metric')
+            clash = np.flatnonzero(distances2 < cutoff*cutoff)
+            conflicts += len(clash)
+            require(conflicts <= MAX_CONFLICT_PAIRS,'Too many excluded site pairs; reduce the catalog or exclusion radius')
+            for at in clash:
+                j = peers[int(at)]
+                graph[i].add(j)
+                graph[j].add(i)
+    return tuple(frozenset(x) for x in graph)
+
+
+class FixedSites:
+    header = ['attempt','site_id','reserved_atom_id','proposal','decision','N_before','N_after',
+              'delta_E_eV','log_alpha','ln_u','state_E_eV','catalog_size']
+    counters = ('insert_attempts','delete_attempts','insert_accepted','delete_accepted','hard_exclusions','reinsertions')
+
+    def __init__(self, state, spec):
+        self.state = state
+        self.atom_type = integer(spec.get('interstitial_type'),'interstitial type')
+        require(self.atom_type <= state.ntypes, 'Interstitial type must be available in initialized LAMMPS')
+        self.mu = number(spec.get('mu_eV'),'chemical potential in eV')
+        self.cutoff = number(spec.get('exclusion_A',0),'hard exclusion distance in Å',0)
+        require(self.cutoff <= 1e6,'Hard exclusion exceeds the supported distance in Å')
+        manifest, self.sha, self.manifest_path = _relative_manifest(spec.get('site_manifest'))
+        require(isinstance(manifest,dict) and manifest.get('schema')=='simsforge.interstitial-sites.v1',
+                'Unsupported fixed-site catalog schema')
+        lo,hi,periodic = state.box
+        flags = manifest.get('pbc')
+        require(isinstance(flags,list) and len(flags)==3 and all(type(x) is bool for x in flags) and
+                np.array_equal(flags,periodic),'Site catalog boundary flags differ from the LAMMPS box')
+        bounds = manifest.get('bounds')
+        require(isinstance(bounds,dict),'Missing site catalog bounds')
+        for key, actual in [('lo',lo),('hi',hi)]:
+            x = bounds.get(key)
+            require(isinstance(x,list) and len(x)==3 and
+                    np.allclose([number(v,'catalog box bound') for v in x],actual,atol=BOX_TOL_A,rtol=0),
+                    'Site catalog bounds differ from the initialized LAMMPS box')
+        sites = manifest.get('sites')
+        require(isinstance(sites,list) and 0 < len(sites) <= MAX_SITES and all(isinstance(s,dict) for s in sites),
+                f'Site catalog must have 1 to {MAX_SITES} site records')
+        self.keys = tuple(s.get('id') for s in sites)
+        require(all(isinstance(k,str) and 0<len(k)<=128 and '\n' not in k and '\r' not in k for k in self.keys) and
+                len(set(self.keys))==len(self.keys),'Site IDs must be unique, nonempty strings')
+        require(all(s.get('occupancy') is None for s in sites),
+                'Use the original immutable empty-site catalog; live occupancy comes from LAMMPS')
+        if 'insertion_site_ids' in manifest:
+            require(manifest['insertion_site_ids']==list(self.keys),'Empty catalog insertion IDs do not match its ordered sites')
+        if 'deletion_sites' in manifest:
+            require(manifest['deletion_sites']==[],'Empty catalog must not declare existing interstitials')
+        positions = [s.get('position_A') for s in sites]
+        require(all(isinstance(q,list) and len(q)==3 for q in positions),'Each site requires three position_A coordinates')
+        self.xyz = np.asarray([[number(v,'fixed site coordinate') for v in q] for q in positions],dtype=float)
+        require(np.all(self.xyz >= lo) and np.all(self.xyz < hi),'Fixed site positions must be inside the half-open LAMMPS box')
+        self.conflicts = _neighbors(self.xyz,lo,hi,periodic,self.cutoff)
+        self.host_max = integer(manifest.get('host_id_max'),'catalog maximum host ID')
+        self.n_host = integer(manifest.get('host_atom_count'),'catalog host atom count')
+        ids,types,xyz = state.arrays()
+        require(self.host_max + len(sites) <= np.iinfo(ids.dtype).max,
+                'Reserved interstitial IDs exceed this LAMMPS build’s atom-ID range')
+        self.reserved = np.arange(self.host_max+1,self.host_max+1+len(sites),dtype=ids.dtype)
+        mask = ids <= self.host_max
+        self.host_ids,self.host_types,self.host_xyz = ids[mask],types[mask],xyz[mask]
+        require(len(self.host_ids)==self.n_host and self.host_ids[-1]==self.host_max and
+                np.all(self.host_types!=self.atom_type),'Host ID/count/type layout does not match the catalog')
+        inserted = ids[~mask]
+        require(np.all((inserted > self.host_max)&(inserted<=self.host_max+len(self.keys))),
+                'Found atoms outside the immutable host and reserved site ID ranges')
+        self.occupied = {int(q)-self.host_max-1 for q in inserted}
+        self.initial = len(self.occupied)
+        self.tallies = [dict.fromkeys(self.counters,0) for _ in self.keys]
+        self.boundary_indices = tuple(s.get('nominal_boundary_index','') for s in sites)
+        self.min_n = self.max_n = self.initial
+        self.sum_n = 0
+        self.proposals = 0
+
+    def audit(self, occupied):
+        state = self.state
+        ids,types,xyz = state.arrays()
+        state.audits += 1
+        n = self.n_host
+        chosen = sorted(occupied)
+        require(len(ids)==n+len(chosen) and np.array_equal(ids[:n],self.host_ids) and
+                np.array_equal(types[:n],self.host_types) and np.array_equal(ids[n:],self.reserved[chosen]) and
+                np.all(types[n:]==self.atom_type),'Host/site identity or interstitial occupancy failed audit')
+        expected = np.concatenate((self.host_xyz,self.xyz[chosen]))
+        state.check_positions(xyz,expected)
+        require(not any(self.conflicts[i]&occupied for i in chosen),'Current state violates the hard site exclusion')
+
+    def trial(self,attempt,energy,ln_u,rng,temperature):
+        state = self.state
+        i = rng.randrange(len(self.keys))
+        filled = i in self.occupied
+        mode,dn = ('delete',-1) if filled else ('insert',1)
+        tally=self.tallies[i]
+        tally[f'{mode}_attempts']+=1
+        before=len(self.occupied)
+        atom_id=int(self.reserved[i])
+        delta=alpha=''
+        if not filled and self.conflicts[i]&self.occupied:
+            self.audit(self.occupied)
+            tally['hard_exclusions']+=1
+            decision='excluded'
+        else:
+            proposed=self.occupied^{i}
+            original = state.read_atom(atom_id) if filled else None
+            if filled: state.delete(atom_id)
+            else: state.insert(atom_id,self.atom_type,self.xyz[i])
+            trial_energy=state.score()
+            self.audit(proposed)
+            delta=trial_energy-energy
+            alpha=log_acceptance(delta,dn,self.mu,temperature)
+            require(math.isfinite(delta) and not math.isnan(alpha),'Nonfinite fixed-site energy difference')
+            if ln_u<alpha:
+                if not filled and tally['delete_accepted']>0: tally['reinsertions']+=1
+                tally[f'{mode}_accepted']+=1
+                self.occupied=proposed
+                energy,decision=trial_energy,'accepted'
+            else:
+                if filled: state.insert(atom_id,self.atom_type,self.xyz[i],old=original)
+                else: state.delete(atom_id)
+                restored=state.score()
+                self.audit(self.occupied)
+                state.check_rollback(restored,energy)
+                energy,decision=restored,'rejected'
+        after=len(self.occupied)
+        require(after-before==(dn if decision=='accepted' else 0),'Invalid occupancy transition')
+        self.proposals+=1
+        self.sum_n+=after
+        self.min_n=min(self.min_n,after)
+        self.max_n=max(self.max_n,after)
+        return energy,[attempt,self.keys[i],atom_id,mode,decision,before,after,delta,alpha,ln_u,energy,len(self.keys)]
+
+    def finish(self,out):
+        self.audit(self.occupied)
+        require(hashlib.sha256(self.manifest_path.read_bytes()).hexdigest()==self.sha,'Fixed-site catalog changed during the run')
+        in_count=sum(q['insert_accepted'] for q in self.tallies)
+        out_count=sum(q['delete_accepted'] for q in self.tallies)
+        require(self.initial+in_count-out_count==len(self.occupied),'Final catalog population failed transition accounting')
+        require(sum(q['insert_attempts']+q['delete_attempts'] for q in self.tallies)==self.proposals,
+                'Site proposal accounting failed')
+        with (out/'site_audit.csv').open('x',newline='',encoding='utf-8') as f:
+            w=csv.writer(f)
+            w.writerow(['site_id','reserved_atom_id','boundary_index',*self.counters,'occupied_at_end'])
+            for i,key in enumerate(self.keys):
+                w.writerow([key,int(self.reserved[i]),self.boundary_indices[i],
+                            *(self.tallies[i][k] for k in self.counters),int(i in self.occupied)])
+        occupied=[{'site_id':self.keys[i],'atom_id':int(self.reserved[i])} for i in sorted(self.occupied)]
+        return {'host_atoms':self.n_host,'interstitial_type':self.atom_type,'site_catalog_sha256':self.sha,
+                'initial_catalog_sites':len(self.keys),'final_catalog_sites':len(self.keys),
+                'mu_eV':self.mu,'exclusion_A':self.cutoff,'initial_interstitials':self.initial,
+                'final_interstitials':len(self.occupied),'accepted_insertions':in_count,'accepted_deletions':out_count,
+                'rejected_hard_conflicts':sum(q['hard_exclusions'] for q in self.tallies),
+                'accepted_reinsertions':sum(q['reinsertions'] for q in self.tallies),
+                'final_occupancy':occupied,'occupancy_range':[self.min_n,self.max_n],
+                'mean_post_attempt_occupancy':self.sum_n/self.proposals}
+
+
+def run_stage(lmp, spec, output_dir):
+    """Run one audited MC stage; raises on failure and does not close LAMMPS.
+
+    A failed stage is not resumable in the same in-memory instance. Normal
+    Metropolis/hard rejections are fully audited; an unexpected LAMMPS exception
+    can leave an inconsistent engine, so the caller must abort the exported job.
+    """
+    require(isinstance(spec,dict),'MC stage specification must be an object')
+    stage_id=spec.get('id')
+    require(isinstance(stage_id,str) and stage_id.strip(),'MC stage requires an ID')
+    kind=spec.get('kind')
+    strategies={'canonical_swap':Canonical,'fixed_site_gcmc':FixedSites,'sgc_transmute':SemiGrandCanonical}
+    require(isinstance(kind,str) and kind in strategies,'Unknown MC stage kind')
+    attempts=integer(spec.get('attempts'),'attempt count')
+    temperature=number(spec.get('temperature_K'),'temperature in K',1e-12)
+    seed=integer(spec.get('seed'),'random seed',0)
+    out=Path(output_dir)
+    out.mkdir(parents=True,exist_ok=True)
+    for name in ('moves.csv','summary.json','summary.json.tmp','site_audit.csv','species_audit.csv','transition_audit.csv','error.json','error.json.tmp'):
+        require(not (out/name).exists(),f'MC stage output already exists: {out/name}')
+    rng=random.Random(seed)
+    completed=0
+    try:
+        state=LammpsState(lmp)
+        handler=strategies[kind](state,spec)
+        energy=state.score()
+        initial_energy=energy
+        handler.audit(handler.occupied if kind=='fixed_site_gcmc' else handler.labels)
+        with (out/'moves.csv').open('x',newline='',encoding='utf-8') as f:
+            w=csv.writer(f)
+            w.writerow(handler.header)
+            for attempt in range(1,attempts+1):
+                u=rng.random()
+                ln_u=math.log(u) if u else -math.inf
+                energy,row=handler.trial(attempt,energy,ln_u,rng,temperature)
+                w.writerow(row)
+                completed=attempt
+        extra=handler.finish(out)
+        summary={'schema':'simsforge.mc-stage-summary.v1','id':stage_id,'kind':kind,'attempts':attempts,
+                 'temperature_K':temperature,'seed':seed,'lammps_version':lmp.version(),
+                 'initial_energy_eV':initial_energy,'final_energy_eV':energy,'state_audits':state.audits,
+                 'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback,**extra}
+        _write_json(out/'summary.json',summary)
+        return summary
+    except Exception as exc:
+        _write_json(out/'error.json',{'schema':'simsforge.mc-stage-error.v1','id':stage_id,'kind':kind,
+                   'completed_attempts':completed,'error':str(exc),'continue_in_same_instance':False})
+        raise

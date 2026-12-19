@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>simsForge | Quick Start</title>
+<link rel="stylesheet" href="view.css">
+<script src="core.js" defer></script>
+<script src="view.js" defer></script>
+</head>
+<body>
+<header class="sf-header"><div class="wrap top"><a class="brand" href="../index.html"><span class="mark" aria-hidden="true">⬡</span>simsForge</a><a href="../custom/index.html">Custom Build</a></div></header>
+<main class="wrap">
+  <section class="hero compact"><p class="eyebrow">Guided research</p><h1>Quick Start</h1><p>Choose what you want to learn or how you want to simulate. Both paths build the same research plan.</p></section>
+  <p id="status" role="status" class="notice" hidden></p>
+  <div id="picker">
+    <div class="tiles-two" role="group" aria-label="Quick Start pathway">
+      <button class="card path" id="science" aria-pressed="true"><span class="eyebrow">Science first</span><strong>What do you want to learn?</strong><span>Choose an objective; see which workflows can answer it.</span></button>
+      <button class="card path" id="method" aria-pressed="false"><span class="eyebrow">Method first</span><strong>How do you want to simulate?</strong><span>Choose a method; see what you can investigate with it.</span></button>
+    </div>
+    <div class="choice"><label for="selector" id="select-label">Scientific objective</label><select id="selector"></select></div>
+    <div id="options" class="tiles-two" aria-label="Compatible workflows"></div>
+    <section id="details" class="card panel" aria-labelledby="workflow-title" hidden>
+      <div id="workflow"></div>
+      <form id="conditions" hidden>
+        <fieldset><legend>Simulation conditions</legend><div class="fields">
+          <label>Temperature (K)<input type="number" name="temperatureK" step="any" min="0" required></label>
+          <label>MD steps<input type="number" name="steps" step="1" min="1" required></label>
+          <label>Log every (steps)<input type="number" name="logEvery" step="1" min="1" required></label>
+          <label>Thermostat damping (ps)<input type="number" name="dampingPs" step="any" min="0" required></label>
+          <label>Timestep (fs)<input type="number" name="timestepFs" step="any" min="0" required></label>
+        </div></fieldset>
+        <button class="primary" type="submit">Create research plan <span aria-hidden="true">→</span></button>
+      </form>
+    </section>
+  </div>
+  <section id="workspace" class="card panel" aria-labelledby="workspace-title" hidden></section>
+  <noscript><p class="notice">Quick Start needs JavaScript to configure a local research plan.</p></noscript>
+</main>
+<footer class="wrap footer"><a href="../index.html">← simsForge home</a></footer>
+</body>
+</html>

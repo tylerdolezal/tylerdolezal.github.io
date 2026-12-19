@@ -1,0 +1,437 @@
+/* PolyLab projection and user controls. Coordinates come from the generator, not a schematic. */
+(() => {
+'use strict';
+const $=id=>document.getElementById(id), engine=window.PolyLab, custom=window.PolyLabCustom, exporter=window.PolyLabExport, frames=window.PolyLabFrame;
+const status=$('status'), form=$('cell-form'), canvas=$('preview');
+const cardList=$('catalog'), el=$('element'), note=$('description'), panel=$('details'), seed=$('seed');
+const outputButtons=[...document.querySelectorAll('[data-export],#continue')];
+const viewButtons=[...document.querySelectorAll('[data-view]')];
+const parentButtons=[...document.querySelectorAll('[data-parent]')];
+const modeButtons=[...document.querySelectorAll('[data-mode]')];
+const orientationKeys=['axisPolarDeg','axisAzimuthDeg','angleDeg','normalPolarDeg','normalAzimuthDeg'];
+const customSizeKeys=['lx','ly','lz','overlapFraction'];
+const customKeys=[...orientationKeys,...customSizeKeys];
+const presetSizeKeys=['nx','ny','nz'];
+const parents={FCC:'Face-centered cubic (FCC)',BCC:'Body-centered cubic (BCC)',HCP:'Hexagonal close-packed (HCP)'};
+const defaultSymbols={FCC:'Ni',BCC:'Fe',HCP:'Mg'};
+const axial=$('c-over-a');
+const mgBenchmarks={
+  'hcp-sigma7-1230':{value:'253.91',reported:'254, Liu EAM',url:'https://doi.org/10.1016/j.commatsci.2024.113025'},
+  'hcp-sigma13-0001':{value:'144.82',reported:'150, DFT (different method)',url:'https://doi.org/10.1039/D1TA02419A'},
+  'hcp-sigma13-2570':{value:'287.94',reported:'280.8, Liu EAM (single interface)',url:'https://www.academia.edu/117702994/Coupling_Molecular_Dynamics_and_Machine_Learning_for_Predicting_Aluminum_Segregation_to_Magnesium_Grain_Boundaries'},
+};
+const drafts=new Map();
+let activeParent, mode='catalog';
+const inCustom=()=>mode==='custom';
+const draftKey=(parent=activeParent)=>mode+':'+parent;
+const family=w=>w.parent??'FCC';
+const views={iso:[0.55,1.04],xz:[0,0],yz:[Math.PI/2,0],xy:[0,Math.PI/2]};
+const colors=['#426f9a','#ab6038'];
+const maxPreviewAtoms=6000;
+let preset, model, builtElement, builtA, view='iso', angles=views.iso.slice(), zoom=1, frame, previewAtoms=[], pointer, changed=false;
+let latestStage=0;
+let siteResult=null, siteSnapshot=null, siteWorker=null, siteEpoch=0;
+const interstitial=window.PolyLabInterstitial;
+const sourceAtoms=source=>source.atoms.length<=maxPreviewAtoms?source.atoms:source.atoms.filter((_,i)=>Math.floor((i+1)*maxPreviewAtoms/source.atoms.length)!==Math.floor(i*maxPreviewAtoms/source.atoms.length));
+const say=message=>{status.hidden=!message;status.textContent=message||'';};
+if(!engine||!frames||!Array.isArray(engine.catalog)||!engine.catalog.length){say('The bicrystal generator is unavailable. Reload this page to try again.');return;}
+const E=(tag,text)=>{const node=document.createElement(tag);if(text!=null)node.textContent=text;return node;};
+const asText=x=>Array.isArray(x)?x.join(' '):String(x??'');
+const setNumber=(key,value)=>{form.elements.namedItem(key).value=value;};
+const setOutputs=ok=>{for(const button of outputButtons)button.disabled=!ok||!exporter;};
+const markDraft=()=>{
+  if(!model||changed)return;
+  changed=true;setOutputs(false);clearSiteResult(true);
+  say('Settings changed. Update the preview before exporting.');
+};
+function settings(){
+  const a=form.elements.a.valueAsNumber;
+  const option = name => form.elements.namedItem(name).valueAsNumber;
+  const keys=inCustom()?customKeys:presetSizeKeys;
+  const config={a,...Object.fromEntries(keys.map(k=>[k,option(k)]))};
+  if(inCustom())config.parent=activeParent;
+  else{
+    config.presetId=preset.id;
+    if(preset.id==='bcc-sigma3-112'&&seed.value==='mirror')config.shiftXFraction=0;
+  }
+  if(activeParent==='HCP')config.cOverA=axial.valueAsNumber;
+  return config;
+}
+const parentDefaults=()=>frames.presetDefaults(activeParent);
+const defaultA=()=>exporter?.elements?.[el.value]?.a??(activeParent==='BCC'?2.8553:parentDefaults().a);
+const defaultAxial=()=>exporter?.elements?.[el.value]?.cOverA??parentDefaults().cOverA??1.624;
+function setDimensions(){
+  const d=inCustom()?frames.customDefaults(activeParent):parentDefaults();
+  for(const key of inCustom()?customKeys:presetSizeKeys)setNumber(key,d[key]);
+  setNumber('a',defaultA());
+  if(activeParent==='HCP')setNumber('cOverA',defaultAxial());
+}
+function saveDraft(){
+  if(activeParent)drafts.set(draftKey(),{values:settings(),symbol:el.value,seed:seed.value,valid:form.checkValidity()});
+}
+function setMode(next){
+  if(next===mode)return;
+  if(next==='custom'&&!custom){say('The custom grain boundary generator is unavailable. Reload to try again.');return;}
+  const parent=activeParent;
+  saveDraft();
+  mode=next;
+  activeParent=undefined;
+  for(const b of modeButtons)b.setAttribute('aria-pressed',String(b.dataset.mode===next));
+  $('catalog-title').textContent=inCustom()?'Parent crystal':'Boundary catalog';
+  $('reset-cell').textContent=inCustom()?'Reset custom inputs':'Reset cell';
+  $('catalog').hidden=inCustom();
+  $('custom-controls').hidden=!inCustom();
+  $('custom-caveat').hidden=!inCustom();
+  $('preset-caveat').hidden=inCustom();
+  $('periodic-legend').hidden=inCustom();
+  $('grain-a-label').textContent=inCustom()?'Grain A':'Grain 1';
+  $('grain-b-label').textContent=inCustom()?'Grain B':'Grain 2';
+  for(const label of document.querySelectorAll('.preset-size,.custom-size'))label.hidden=label.classList.contains('preset-size')?inCustom():!inCustom();
+  for(const name of [...customKeys,...presetSizeKeys]){
+    const input=form.elements.namedItem(name);
+    const enabled=customKeys.includes(name)===inCustom();
+    input.disabled=!enabled;input.required=enabled;
+  }
+  setParent(parent);
+}
+function setParent(parent){
+  if(parent===activeParent)return;
+  const entries=engine.catalog.filter(item=>family(item)===parent);
+  if(!entries.length){say('No '+parent+' boundaries are available.');return;}
+  saveDraft();
+  activeParent=parent;
+  const hcp=parent==='HCP';
+  $('axial-field').hidden=!hcp;
+  axial.disabled=!hcp;
+  axial.required=hcp;
+  $('a-label').textContent=hcp?'Basal lattice parameter, a (Å)':'Lattice parameter (Å)';
+  for(const b of parentButtons)b.setAttribute('aria-pressed',String(b.dataset.parent===parent));
+  const compatible=exporter?.forParent?.(parent)??Object.fromEntries(Object.entries(exporter?.elements??{}).filter(([symbol,e])=> (e.parent??(symbol==='Fe'?'BCC':symbol==='Mg'?'HCP':'FCC'))===parent));
+  const symbols=Object.keys(compatible);
+  if(!symbols.length)symbols.push(defaultSymbols[parent]);
+  el.replaceChildren(...symbols.map(symbol=>new Option(symbol,symbol)));
+  const draft=drafts.get(draftKey(parent));
+  seed.value=draft?.seed??'benchmark';
+  const initialElement=defaultSymbols[parent];
+  el.value=(symbols.includes(draft?.symbol)?draft.symbol:symbols.includes(initialElement)?initialElement:symbols[0]);
+  if(draft?.valid){
+    for(const key of [...(inCustom()?customKeys:presetSizeKeys),'a',...(hcp?['cOverA']:[])])setNumber(key,draft.values[key]);
+  }else setDimensions();
+  cardList.replaceChildren();
+  if(inCustom()){
+    preset={id:'custom-'+parent,title:'Custom '+parent+' bicrystal'};
+    $('seed-field').hidden=true;
+    build();
+    return;
+  }
+  cardList.setAttribute('aria-label','Select a '+parent+' CSL boundary');
+  for(const item of entries){
+    const button=E('button');button.type='button';button.className='preset';button.dataset.preset=item.id;button.setAttribute('aria-pressed','false');
+    button.append(E('strong',item.title),E('span',`${Number(item.angleDeg).toFixed(2)}° rotation · ${asText(item.axis)}`));
+    button.onclick=()=>catalogSelect(item);cardList.append(button);
+  }
+  const first=entries.find(item=>item.id===draft?.values?.presetId)||entries.find(item=>item.id===parentDefaults().presetId)||entries[0];
+  catalogSelect(first);
+}
+function catalogSelect(item){
+  preset=item;
+  $('seed-field').hidden=item.id!=='bcc-sigma3-112';
+  for(const button of cardList.querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.dataset.preset===item.id));
+  if(!form.checkValidity())setDimensions();
+  build();
+}
+function detail(name,value){panel.append(E('dt',name),E('dd',value));}
+function describe(){
+  const dims=model.bounds.hi.map((v,i)=>v-model.bounds.lo[i]);
+  $('preview-title').textContent=preset.title;
+  const count=model.atoms.length.toLocaleString();
+  const sampled=previewAtoms.length!==model.atoms.length;
+  $('count').textContent=sampled?`${count} atoms · ${previewAtoms.length.toLocaleString()} shown`:`${count} atoms`;
+  const axes=`x × y × z = ${dims.map(v=>v.toFixed(2)).join(' × ')} Å`;
+  panel.replaceChildren();
+  detail('Parent crystal',parents[activeParent]);
+  detail('Element',builtElement);
+  if(inCustom()){
+    const options=settings();
+    const info=model;
+    const v=value=>Array.isArray(value)?'['+value.map(n=>Math.abs(n)<0.0005?'0':Number(n).toFixed(3)).join(', ')+']':null;
+    detail('Grain B rotation',options.angleDeg.toFixed(2)+'° relative to A');
+    const axis=v(info.axis);
+    const normalA=v(info.normalA);
+    const normalB=v(info.normalB);
+    const type=info.boundaryCharacter;
+    if(axis)detail('Rotation axis in A',axis);
+    if(normalA)detail('Plane normal in A',normalA);
+    if(normalB)detail('Plane normal in B',normalB);
+    if(type){
+      const classifications={'no-rotation':'No rotation',tilt:'Tilt',twist:'Twist',mixed:'Mixed tilt / twist'};
+      detail('Constructed character',classifications[type]??type);
+    }
+    if(Number.isFinite(info.disorientationDeg))detail('Symmetry-reduced disorientation',info.disorientationDeg.toFixed(2)+'°');
+    if(info.warnings?.length)detail('Orientation check',info.warnings.join(' '));
+    if(activeParent==='HCP')detail('Lattice parameters',`a = ${builtA.toFixed(4)} Å, c = ${(builtA*options.cOverA).toFixed(4)} Å (c/a = ${options.cOverA.toFixed(4)})`);
+  }else{
+    detail('Construction rotation',`${Number(preset.angleDeg).toFixed(2)}°`);
+    if(Number.isFinite(preset.disorientationDeg))detail(activeParent==='HCP'?'HCP disorientation':'Cubic disorientation',`${preset.disorientationDeg.toFixed(2)}°`);
+    if(activeParent==='HCP'){
+      detail('CSL index',`Σ${preset.sigma} for the Bravais translations; not all basis atoms must coincide`);
+      detail('Lattice parameters',`a = ${builtA.toFixed(4)} Å, c = ${(builtA*axial.valueAsNumber).toFixed(4)} Å (c/a = ${axial.valueAsNumber.toFixed(4)})`);
+      if(preset.id==='hcp-sigma13-0001')detail('In-plane CSL cell','Rectangular supercell of the basal-plane CSL');
+      const bench=mgBenchmarks[preset.id];
+      if(bench){
+        detail('Mg reference run (0 K)',bench.value+' mJ/m², Liu EAM, relaxed 2 × 2 × 6 cell. Not the energy of this preview.');
+        const link=E('a',bench.reported.replace(',', ' mJ/m²,')); link.href=bench.url; link.target='_blank'; link.rel='noopener noreferrer';
+        detail('Published comparison',''); panel.lastElementChild.append(link);
+      }
+    }
+    if(activeParent==='HCP'&&preset.plane2&&asText(preset.plane)!==asText(preset.plane2)){
+      detail('Boundary planes',`Grain 1 (${asText(preset.plane)}), Grain 2 (${asText(preset.plane2)})`);
+    }else detail('Boundary plane',asText(preset.plane));
+    if(preset.id==='bcc-sigma3-112'){
+      detail('Interface seed',seed.options[seed.selectedIndex].text);
+      const shift=model.metadata?.polylab?.rigid_shift_grain_2_in_plane_fraction?.[0];
+      if(Number.isFinite(shift))detail('Grain 2 x translation',`${shift.toFixed(2)} × one in-plane x repeat`);
+    }
+    detail('Rotation axis',`[${asText(preset.axis)}] along cell ${model.metadata.polylab.misorientation_axis_lab}`);
+  }
+  detail('Cell dimensions',axes);
+  detail('Cell axes','+y is normal to the boundary; z is in-plane depth.');
+  detail('Boundary conditions',inCustom()?'Nonperiodic x, y, z; one interior interface':'Periodic x, y, z; y is the boundary normal');
+  detail('Ideal interface positions',model.boundaryPositions.map(v=>v.toFixed(2)).join(', ')+' Å along y');
+  if(Number.isFinite(model.minDistance))detail(inCustom()?'Closest pair':'Closest periodic pair',model.minDistance.toFixed(3)+' Å');
+  if(Number.isSafeInteger(model.overlapRemovals))detail('Overlap removals',model.overlapRemovals.toLocaleString()+' atoms');
+  detail('Atoms by grain',model.atoms.reduce((acc,atom)=>{acc[atom.grain-1]++;return acc;},[0,0]).map(n=>n.toLocaleString()).join(' / '));
+  note.textContent=inCustom()?'Vectors are unit vectors in each grain’s orthonormal crystal frame, not Miller indices.':preset.description??'';
+  canvas.setAttribute('aria-label',`${activeParent} ${preset.title}: ${count} atoms across two grains. ${axes}. Boundary normal +y; z is in-plane depth. ${sampled?'The preview renders a subset; exports contain every atom.':''}`);
+}
+function build(){
+  if(!form.reportValidity())return;
+  setOutputs(false);
+  try{
+    const config=settings();
+    model=(inCustom()?frames.custom:frames.preset)(config);
+    builtA=config.a;
+    builtElement=el.value;
+    previewAtoms=sourceAtoms(model);
+    changed=false;
+    clearSiteResult(true);
+    $('site-width').value=Number(builtA.toFixed(4));
+    $('site-spacing').value=Number((0.16*builtA).toFixed(4));
+    describe();
+    say(exporter?'':'Preview is available, but the export module did not load.');
+    setOutputs(true);schedule();
+  }catch(error){
+    model=null;previewAtoms=[];changed=false;clearSiteResult(true);$('count').textContent='';
+    $('preview-title').textContent=preset.title;panel.replaceChildren();note.textContent='';
+    canvas.setAttribute('aria-label','No valid bicrystal to preview');
+    schedule();say(error.message||'The bicrystal could not be generated.');
+  }
+}
+function setView(key,resetZoom=false){
+  view=key;angles=views[key].slice();
+  for(const button of viewButtons)button.setAttribute('aria-pressed',String(button.dataset.view===key));
+  if(resetZoom)zoom=1;
+  schedule();
+}
+function changeZoom(factor){zoom=Math.min(3,Math.max(.55,zoom*factor));schedule();}
+function schedule(){if(frame)cancelAnimationFrame(frame);frame=requestAnimationFrame(draw);}
+function draw(){
+  frame=0;
+  const ctx=canvas.getContext('2d');
+  if(!ctx)return;
+  const r=canvas.getBoundingClientRect(), w=r.width, h=r.height;
+  if(w<1||h<1)return;
+  const dpr=Math.min(devicePixelRatio||1,2);
+  const bw=Math.round(w*dpr), bh=Math.round(h*dpr);
+  if(canvas.width!==bw||canvas.height!==bh){canvas.width=bw;canvas.height=bh;}
+  ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
+  if(!model)return;
+  const display=siteSnapshot&&$('site-overlay').checked?siteSnapshot:model;
+  const lo=display.bounds.lo, hi=display.bounds.hi;
+  const cx=(lo[0]+hi[0])/2, cy=(lo[1]+hi[1])/2, cz=(lo[2]+hi[2])/2;
+  const a=angles[0], b=angles[1], sa=Math.sin(a), ca=Math.cos(a), sb=Math.sin(b), cb=Math.cos(b);
+  const raw=(x,y,z)=>{
+    x-=cx;y-=cy;z-=cz;
+    const q=-x*sa+y*ca;
+    return [x*ca+y*sa,q*sb+z*cb,q*cb-z*sb];
+  };
+  const corners=[];
+  for(const x of [lo[0],hi[0]])for(const y of [lo[1],hi[1]])for(const z of [lo[2],hi[2]])corners.push(raw(x,y,z));
+  const extent=j=>Math.max(...corners.map(p=>Math.abs(p[j])));
+  const scale=zoom*Math.min((w-54)/(2*extent(0)),(h-58)/(2*extent(1)));
+  const px=p=>[w/2+p[0]*scale,h/2-p[1]*scale];
+  const path=(points,close=false)=>{
+    ctx.beginPath();
+    points.map(px).forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));
+    if(close)ctx.closePath();
+  };
+  const plane=y=>[raw(lo[0],y,lo[2]),raw(hi[0],y,lo[2]),raw(hi[0],y,hi[2]),raw(lo[0],y,hi[2])];
+  const half=display.boundaryPositions.at(-1);
+  const faceOn=view==='xz';
+  if(!faceOn){
+    path(plane(half),true);
+    ctx.fillStyle='rgba(39,115,91,.11)';ctx.fill();
+  }
+  ctx.lineWidth=1;ctx.strokeStyle='#a1adbf';
+  for(let i=0;i<8;i++)for(const bit of [1,2,4]){
+    const j=i^bit;if(i<j){path([corners[i],corners[j]]);ctx.stroke();}
+  }
+  const projected=(display===model?previewAtoms:sourceAtoms(display)).map(({x,y,z,grain})=>({p:raw(x,y,z),grain}));
+  projected.sort((a,b)=>b.p[2]-a.p[2]);
+  const radius=Math.max(1.25,Math.min(4.2,scale*builtA*.17));
+  for(const {p,grain} of projected){
+    const [x,y]=px(p);
+    if(x< -radius||y< -radius||x>w+radius||y>h+radius)continue;
+    ctx.fillStyle=colors[grain-1]||colors[0];ctx.globalAlpha=.82;
+    ctx.beginPath();ctx.arc(x,y,radius,0,2*Math.PI);ctx.fill();
+  }
+  ctx.globalAlpha=1;
+  if(!faceOn){
+    ctx.strokeStyle='#27735b';ctx.lineWidth=1.6;path(plane(half),true);ctx.stroke();
+    if(display.boundaryPositions.length===2){
+      ctx.setLineDash([5,4]);ctx.strokeStyle='#69768a';ctx.lineWidth=1.25;
+      for(const y of [display.boundaryPositions[0],hi[1]]){path(plane(y),true);ctx.stroke();}
+      ctx.setLineDash([]);
+    }
+  }
+  if(siteResult&&$('site-overlay').checked){
+    const boundaries=siteResult.sites.filter(p=>p.region==='grain-boundary').slice(0,550);
+    const interior=siteResult.sites.filter(p=>p.region==='grain-interior').slice(0,300);
+    for(const q of [...interior,...boundaries]){
+      const [x,y]=px(raw(...q.position_A));
+      ctx.beginPath();ctx.arc(x,y,q.region==='grain-boundary'?3.6:2.5,0,2*Math.PI);
+      ctx.fillStyle=q.region==='grain-boundary'?'#ae245b':'#317766';ctx.fill();
+      ctx.lineWidth=0.9;ctx.strokeStyle='#fff';ctx.stroke();
+    }
+  }
+  if(faceOn){
+    ctx.fillStyle='#526477';ctx.font='12px system-ui';ctx.fillText(model.boundaryPositions.length===2?'Looking along y: the two interfaces overlap in projection.':'Looking along y, perpendicular to the interior interface.',12,18);
+  }
+}
+function clearSiteResult(clearSnapshot=false){
+  siteEpoch++;siteWorker?.terminate();siteWorker=null;siteResult=null;
+  if(clearSnapshot){
+    siteSnapshot=null;$('site-dump').value='';$('site-clear').hidden=true;
+    $('site-source').textContent='Using the unrelaxed seed. A snapshot is used only for site finding; it does not replace the structure export.';
+  }
+  $('site-find').disabled=!model||changed||!interstitial;
+  $('site-download').disabled=true;$('site-results').hidden=true;
+  $('site-results').replaceChildren();$('site-status').textContent='';
+  schedule();
+}
+function finishScan(result){
+  siteResult=result;
+  const byRegion=key=>result.sites.filter(s=>s.region===key);
+  const gb=byRegion('grain-boundary'),bulk=byRegion('grain-interior');
+  const panel=$('site-results');panel.hidden=false;
+  $('site-status').textContent=`${gb.length} grain boundary · ${bulk.length} grain interior · no occupied sites.`;
+  panel.append(E('p','Pink: grain boundary. Green: grain interior. Only the highest-clearance markers are shown for large sets.'));
+  panel.append(E('p','Ideal bulk nearest-host distances: '+result.bulk_references.map(r=>r.name+' '+r.radius_A.toFixed(3)+' Å').join(' · ')));
+  if($('site-bulk').checked&&!bulk.length)panel.append(E('p','No interior comparison sites were found. Increase the normal cell thickness or narrow the boundary search band.'));
+  for(const [title,sites] of [['Boundary candidates',gb],['Grain-interior candidates',bulk]]){
+    if(!sites.length)continue;
+    const head=E('h3',title+' · largest clearances'), list=E('ul');list.className='site-list';
+    for(const s of sites.slice(0,5)){
+      let label=`${s.id}: ${s.clearance_A.toFixed(3)} Å at (${s.position_A.map(x=>x.toFixed(2)).join(', ')})`;
+      if(s.bulk_geometry_match)label+=' · '+s.bulk_geometry_match+'-like';
+      if(s.neighbor_grains.length>1)label+=' · both grains in first shell';
+      list.append(E('li',label));
+    }
+    panel.append(head,list);
+  }
+  $('site-download').disabled=!result.sites.length;schedule();
+}
+$('site-form').onsubmit=event=>{
+  event.preventDefault();
+  if(!model||changed||!interstitial)return;
+  clearSiteResult();
+  const token=siteEpoch, source={...(siteSnapshot??model),hostElement:builtElement};
+  const options={halfWidth:$('site-width').valueAsNumber,spacing:$('site-spacing').valueAsNumber,bulk:$('site-bulk').checked};
+  $('site-find').disabled=true;$('site-status').textContent='Searching for empty pockets…';
+  const settle=(payload)=>{
+    if(siteEpoch!==token)return;
+    siteWorker?.terminate();siteWorker=null;$('site-find').disabled=false;
+    if(payload.error){$('site-status').textContent=payload.error;return;}
+    finishScan(payload.result);
+  };
+  const fallback=()=>setTimeout(()=>{
+    if(siteEpoch!==token)return;
+    try { settle({result:interstitial.scan(source,options)}); }
+    catch(error){ settle({error:error.message}); }
+  },0);
+  try{
+    siteWorker=new Worker('interstitial-worker.js');
+    siteWorker.onmessage=e=>settle(e.data);
+    siteWorker.onerror=e=>{e.preventDefault();if(siteEpoch!==token)return;siteWorker?.terminate();siteWorker=null;fallback();};
+    siteWorker.postMessage({model:source,options});
+  }catch{fallback();}
+};
+for(const key of ['site-width','site-spacing','site-bulk'])$(key).oninput=()=>clearSiteResult();
+$('site-overlay').onchange=schedule;
+$('site-clear').onclick=()=>clearSiteResult(true);
+$('site-dump').onchange=async()=>{
+  const file=$('site-dump').files[0],base=model;
+  if(!file||!base||changed||!interstitial)return;
+  clearSiteResult(true);
+  const token=siteEpoch;
+  try{
+    if(file.size>20*1024*1024)throw Error('Use a single dump frame under 20 MiB.');
+    const contents=await file.text();
+    if(token!==siteEpoch)return;
+    siteSnapshot=interstitial.readDump(base,contents,file.name);
+    $('site-source').textContent='Site search uses '+file.name+' (step '+siteSnapshot.source.timestep+'). Verify the nominal interface positions after relaxation.';
+    $('site-clear').hidden=false;schedule();
+  }catch(error){if(token===siteEpoch)$('site-status').textContent=error.message;}
+};
+$('site-download').onclick=()=>{
+  if(!siteResult)return;
+  const a=E('a');a.download='polylab-interstitial-sites.json';
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(siteResult,null,2)+'\n'],{type:'application/json'}));a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+for(const button of parentButtons)button.onclick=()=>setParent(button.dataset.parent);
+for(const button of modeButtons)button.onclick=()=>setMode(button.dataset.mode);
+for(const name of orientationKeys)form.elements.namedItem(name).disabled=true;
+$('custom-controls').addEventListener('input',markDraft);
+form.addEventListener('input',markDraft);
+form.onsubmit=e=>{e.preventDefault();build();};
+el.onchange=()=>{setNumber('a',defaultA());if(activeParent==='HCP')setNumber('cOverA',defaultAxial());build();};
+seed.onchange=()=>build();
+$('reset-cell').onclick=()=>{seed.value='benchmark';setDimensions();build();};
+for(const b of viewButtons)b.onclick=()=>setView(b.dataset.view);
+$('zoom-in').onclick=()=>changeZoom(1.18);
+$('zoom-out').onclick=()=>changeZoom(1/1.18);
+$('reset-view').onclick=()=>setView('iso',true);
+canvas.addEventListener('pointerdown',e=>{
+  if(e.button!==0||!e.isPrimary)return;
+  pointer={x:e.clientX,y:e.clientY,id:e.pointerId};
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove',e=>{
+  if(pointer?.id!==e.pointerId)return;
+  view='orbit';
+  for(const v of viewButtons)v.setAttribute('aria-pressed','false');
+  angles=[angles[0]+(e.clientX-pointer.x)*0.012,Math.max(-1.5,Math.min(1.5,angles[1]+(e.clientY-pointer.y)*0.012))];
+  pointer={x:e.clientX,y:e.clientY,id:e.pointerId};schedule();
+});
+for(const type of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(type,()=>{pointer=null;});
+if(window.ResizeObserver)new ResizeObserver(schedule).observe($('preview'));
+else window.addEventListener('resize',schedule);
+async function submit(kind){
+  if(!model||changed||!exporter)return;
+  const stage=++latestStage;
+  try{
+    if(kind==='continue'){
+      setOutputs(false);await exporter.continueToDesigner(model,builtElement);
+    }else if(kind==='diffusion'){
+      setOutputs(false);
+      const out=exporter.serialize(model,builtElement);
+      await window.DLStore.putDiffusion({data:new File([out.data],out.name+'.data',{type:'text/plain'}),metadata:out.metadata,configuration_origin:'PolyLab bicrystal'});
+      location.href=new URL('../diffusion/index.html?handoff=1',location.href).href;
+    }else await exporter.download(kind,model,builtElement);
+  }catch(error){if(stage===latestStage)say(error.message||'Could not export the prepared structure.');}
+  finally{if(stage===latestStage)setOutputs(!!model&&!changed);}
+}
+for(const b of outputButtons)b.onclick=()=>submit(b.dataset.export??'continue');
+setParent('FCC');
+})();
