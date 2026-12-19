@@ -28,7 +28,8 @@ const family=w=>w.parent??'FCC';
 const views={iso:[.35,.25],xz:[0,0],yz:[-Math.PI/2,0],xy:[0,-Math.PI/2]};
 const colors=['#426f9a','#ab6038'];
 const maxPreviewAtoms=6000;
-let preset, model, builtElement, builtA, fitView='iso', view='iso', angles=views.iso.slice(), zoom=1, frame, previewAtoms=[], pointer, changed=false;
+const defaultView='xy';
+let preset, model, builtElement, builtA, fitView=defaultView, view=defaultView, angles=views[defaultView].slice(), zoom=1, frame, previewAtoms=[], pointer, changed=false;
 let latestStage=0;
 let siteResult=null, siteSnapshot=null, siteWorker=null, siteEpoch=0;
 const interstitial=window.PolyLabInterstitial;
@@ -473,7 +474,7 @@ $('reset-cell').onclick=()=>{seed.value='benchmark';setDimensions();build();};
 for(const b of viewButtons)b.onclick=()=>setView(b.dataset.view);
 $('zoom-in').onclick=()=>changeZoom(1.18);
 $('zoom-out').onclick=()=>changeZoom(1/1.18);
-$('reset-view').onclick=()=>setView('iso',true);
+$('reset-view').onclick=()=>setView(defaultView,true);
 canvas.addEventListener('pointerdown',e=>{
   if(e.button!==0||!e.isPrimary)return;
   pointer={x:e.clientX,y:e.clientY,id:e.pointerId};

@@ -12,7 +12,7 @@
 <script src="starter.js?v=poly-starter1" defer></script>
 <script src="export.js?v=poly-starter1" defer></script>
 <script src="interstitial.js?v=poly-starter1" defer></script>
-<script src="view.js?v=rotate2" defer></script>
+<script src="view.js?v=defaultxy1" defer></script>
 </head><body>
 <header class="sf-header"><div class="wrap top"><a class="brand" href="../index.html"><span class="mark" aria-hidden="true">⬡</span>simsForge</a><a href="../custom/index.html">Custom Build</a></div></header>
 <main class="wrap">
@@ -92,10 +92,10 @@
       <div class="poly-heading"><div><p class="eyebrow">Atomic preview</p><h2 id="preview-title">Bicrystal</h2></div><p id="count" class="badge" aria-live="polite"></p></div>
       <div class="canvas-frame"><canvas id="preview" role="img" aria-label="Orthographic projection of the atoms in both grains and periodic cell boundaries">Atomic bicrystal preview</canvas><span class="view-hint">Drag to rotate · scroll to zoom</span></div>
       <div class="poly-toolbar" role="group" aria-label="Preview view controls">
-        <button class="secondary" type="button" data-view="iso" aria-pressed="true">3D</button>
+        <button class="secondary" type="button" data-view="iso" aria-pressed="false">3D</button>
         <button class="secondary" type="button" data-view="xz" title="Look along the grain boundary normal (+y)" aria-pressed="false">XZ</button>
         <button class="secondary" type="button" data-view="yz" aria-pressed="false">YZ</button>
-        <button class="secondary" type="button" data-view="xy" title="Look along the in-plane depth (z)" aria-pressed="false">XY</button>
+        <button class="secondary" type="button" data-view="xy" title="Look along the in-plane depth (z)" aria-pressed="true">XY</button>
         <button class="secondary" type="button" id="zoom-out" aria-label="Zoom out">−</button>
         <button class="secondary" type="button" id="zoom-in" aria-label="Zoom in">+</button>
         <button class="secondary" type="button" id="reset-view">Reset view</button>
