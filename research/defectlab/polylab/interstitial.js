@@ -14,6 +14,17 @@ function references(parent,a,ca){
  if(parent==='HCP'&&Number.isFinite(ca)&&ca>0)return [{name:'octahedral',radius_A:a*Math.sqrt(1/3+ca*ca/16),coordination:6},{name:'tetrahedral',radius_A:a*(ca/4+1/(3*ca)),coordination:4}];
  throw Error('Expected a supported parent lattice and valid reference parameters.');
 }
+function boundaryRoles(model){
+ const lo=model?.bounds?.lo?.[1],hi=model?.bounds?.hi?.[1],planes=model?.boundaryPositions;
+ if(model?.metadata?.polylab?.boundary_normal_lab!=='y'||!Number.isFinite(lo)||!Number.isFinite(hi)||
+    hi<=lo||!Array.isArray(planes))return [];
+ const near=(a,b)=>Number.isFinite(a)&&Math.abs(a-b)<=1e-9*Math.max(1,hi-lo),middle=lo+(hi-lo)/2;
+ if(model.metadata.pbc?.[1]&&planes.length===2&&near(planes[0],lo)&&near(planes[1],middle))
+  return ['periodic-seam','central'];
+ if(!model.metadata.pbc?.[1]&&planes.length===1&&near(planes[0],middle))return ['central'];
+ return [];
+}
+function supportsIgnorePbcGb(model){return boundaryRoles(model)[0]==='periodic-seam';}
 function scan(model,options={}){
  const md=model?.metadata,pbc=md?.pbc,lo=model?.bounds?.lo,hi=model?.bounds?.hi;
  const a=md?.lattice_parameter;
@@ -22,7 +33,10 @@ function scan(model,options={}){
  const L=hi.map((q,i)=>q-lo[i]),planes=model.boundaryPositions.map(v=>v-lo[1]);
  const halfWidth=options.halfWidth??a,spacing=options.spacing??0.16*a;
  const merge=options.merge??0.22*a,minRadius=options.minRadius??0.29*a;
- const surface=options.surfaceMargin??1.25*a, controls=options.bulk??true;
+ const roles=boundaryRoles(model), central=roles.indexOf('central');
+ const ignore=options.ignorePbcGb===true;
+ if(ignore&&!supportsIgnorePbcGb(model))throw Error('Ignore PBC GB is only available for a y-periodic bicrystal with a central boundary and a periodic seam.');
+ const surface=options.surfaceMargin??1.25*a, controls=!ignore&&(options.bulk??true);
  if(![halfWidth,spacing,merge,minRadius,surface].every(Number.isFinite)||halfWidth<=0||
     spacing<0.07*a||spacing>0.35*a||merge<=0||minRadius<=0||minRadius>=0.9*a||surface<0.9*a)
    throw Error('Use positive search settings, grid spacing 0.07–0.35 × a, and a free-surface guard ≥ 0.9 × a.');
@@ -79,7 +93,12 @@ function scan(model,options={}){
  const step=counts.map((q,i)=>(to[i]-from[i])/q);
  const total=nx*ny*nz;
  if(total>4*MAX_GRID)throw Error('The cell/grid combination is too large. Increase spacing or use a smaller cell.');
- const active=Array.from({length:ny},(_,j)=>controls||nearestPlane(from[1]+(j+0.5)*step[1]).d<=halfWidth+4*spacing);
+ // Keep padding around the central search slab for the peak and refinement
+ // stencils. Clearance must still see the full periodic host on every axis.
+ const active=Array.from({length:ny},(_,j)=>{
+  const y=from[1]+(j+0.5)*step[1];
+  return controls||(ignore?Math.abs(y-planes[central]):nearestPlane(y).d)<=halfWidth+4*spacing;
+ });
  const evaluated=nx*nz*active.filter(Boolean).length;
  if(evaluated>MAX_GRID)throw Error('Search exceeds 500,000 samples. Increase grid spacing, turn off grain-interior candidates, or use a smaller cell.');
  const field=new Float64Array(total);field.fill(NaN);
@@ -121,6 +140,7 @@ function scan(model,options={}){
    // Reject obvious saddles / truncated climbs at the final point.
    if(directions.some(u=>clearance2(local(p.map((q,i)=>q+0.012*a*u[i])))>v+(0.006*a)**2))continue;
    const plane=nearestPlane(p[1]);
+   if(ignore&&plane.index!==central)continue;
    const region=plane.d<=halfWidth?'grain-boundary':controls&&plane.d>=halfWidth+0.35*a?'grain-interior':null;
    if(!region)continue;
    refined.push({p,region,r:Math.sqrt(v),plane});
@@ -151,10 +171,12 @@ function scan(model,options={}){
  return {schema:'simsforge.interstitial-sites.v1',frame:'gb-normal-y-depth-z',geometry_source:model.source??(md.polylab.starting_geometry?.kind==='benchmark-derived'?'benchmark-derived-polylab-starter':'unrelaxed-polylab-seed'),
    preset_id:input.preset_id,parent:md.parent,element:model.hostElement??null,host_geometry:input,
    host_atom_count:atoms.length,host_id_max:atoms.reduce((m,p)=>Math.max(m,p.id),0),bounds:{lo:[...lo],hi:[...hi]},pbc:[...pbc],
-   nominal_boundary_y_A:[...model.boundaryPositions],lattice_parameter_A:a,c_over_a:md.c_over_a??null,
+   nominal_boundary_y_A:[...model.boundaryPositions],...(roles.length?{nominal_boundary_roles:roles}:{}),
+   lattice_parameter_A:a,c_over_a:md.c_over_a??null,
    method:'Grid-seeded maxima of nearest-host-atom distance with PBC and free-surface guard; geometry only.',
    search:{half_width_A:halfWidth,requested_grid_spacing_A:spacing,actual_grid_spacing_A:step,merge_distance_A:merge,
-    min_clearance_A:minRadius,free_surface_guard_A:surface,include_grain_interior:controls,grid_points:evaluated},
+    min_clearance_A:minRadius,free_surface_guard_A:surface,include_grain_interior:controls,
+    ignore_pbc_gb:ignore,excluded_periodic_boundary_indices:ignore?[roles.indexOf('periodic-seam')]:[],grid_points:evaluated},
    host_reference:atoms.map(({id,r})=>[id,...r.map((v,i)=>v+lo[i])]),
    bulk_references:bulkRefs,sites,...state,
    occupancy_convention:'No interstitials are present in this host-only scan. Track actual interstitial atom IDs separately before proposing deletions.'};
@@ -213,7 +235,7 @@ function readDump(base,text,name='LAMMPS dump'){
  return {...base,atoms,bounds,boundaryPositions,source:{kind:'user-supplied-host-dump',name:String(name).slice(0,220),timestep:frame,
    nominal_plane_rule:'Original nominal fractional y positions remapped to the dump box; verify migrated interfaces and adjust the search width.'}};
 }
-const api=Object.freeze({scan,references,moves,readDump});
+const api=Object.freeze({scan,references,moves,readDump,boundaryRoles,supportsIgnorePbcGb});
 root.PolyLabInterstitial=api;
 if(typeof module==='object'&&module.exports)module.exports=api;
 })(globalThis);

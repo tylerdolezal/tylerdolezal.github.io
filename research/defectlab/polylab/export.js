@@ -18,7 +18,7 @@ function getPreset(model,parent){
   const preset=md?.polylab?.preset_id??md?.polylab?.presetId??md?.preset_id??md?.presetId??md?.preset;
   return typeof preset==='string'&&presetPatterns[parent].test(preset)?preset:null;
 }
-function serialize(model,element){
+function serialize(model,element,options={}){
   const {atoms,bounds,metadata,boundaryPositions}=frames.toYNormal(model)??{};
   const parent=metadata?.parent;
   if(!Object.hasOwn(presetPatterns,parent))throw Error('Generate an FCC, BCC or HCP bicrystal before exporting.');
@@ -49,6 +49,12 @@ function serialize(model,element){
     throw Error(custom?'The custom bicrystal must include exactly one nominal midpoint interface.':
       'The bicrystal must include the periodic seam and midpoint interfaces.');
   }
+  const ignorePbcGb=options.ignorePbcGb===true;
+  if(ignorePbcGb&&custom)throw Error('A nonperiodic custom bicrystal has no periodic seam to ignore.');
+  const halfWidth=options.voidSearchHalfWidthA;
+  if(ignorePbcGb&&halfWidth!==undefined&&!(Number.isFinite(halfWidth)&&halfWidth>0))
+    throw Error('Enter a positive GB half-width before exporting with Ignore PBC GB.');
+
   const groups=[[],[]];
   for(const atom of atoms){
     if(![1,2].includes(atom?.grain)||!axis.every((key,i)=>Number.isFinite(atom[key])&&atom[key]>=bounds.lo[i]&&atom[key]<bounds.hi[i])){
@@ -76,6 +82,8 @@ function serialize(model,element){
   }
   const md={
     ...metadata,
+    ...(ignorePbcGb?{polylab:{...metadata.polylab,ignore_pbc_gb:true,
+      ...(halfWidth!==undefined?{void_search_half_width_A:halfWidth}:{})}}:{}),
     geometry:'bicrystal',parent,count:atoms.length,pbc:[...pbc],units:'angstrom',
     reference_bounds:{lo:[...bounds.lo],hi:[...bounds.hi]},
     composition:{[element]:atoms.length},atom_types:{1:element},defect_inserted:false,frozen_atom_ids:[],
@@ -99,8 +107,8 @@ function serialize(model,element){
   };
   return {name,data:lmp.join('\n')+'\n',metadata:md,extxyz:ext.join('\n')+'\n'};
 }
-function download(kind,model,element){
-  const out=serialize(model,element);
+function download(kind,model,element,options){
+  const out=serialize(model,element,options);
   const suffix={data:'.data',metadata:'.json',extxyz:'.extxyz'};
   if(!Object.hasOwn(suffix,kind))throw Error('Unknown PolyLab file type.');
   const payload=kind==='metadata'?JSON.stringify(out.metadata,null,2)+'\n':out[kind];
@@ -110,10 +118,10 @@ function download(kind,model,element){
   a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
-async function continueToDesigner(model,element){
+async function continueToDesigner(model,element,options){
   if(new URLSearchParams(location.search).has('qs'))throw Error('Open PolyLab from Custom Build, not a guided Quick Start project.');
   if(!root.DLStore)throw Error('Shared project storage is unavailable. Download the data and JSON and import them in Simulation Designer.');
-  const out=serialize(model,element);
+  const out=serialize(model,element,options);
   const current=await root.DLStore.get();
   if(current&&!root.confirm('Replace the active Custom Build project with this PolyLab bicrystal? The prior configuration, protocol, potential files and compiled inputs will be removed from this workspace. Downloaded files are unaffected.')){
     return false;
@@ -125,6 +133,7 @@ async function continueToDesigner(model,element){
   const newId=root.crypto?.randomUUID?.()??('polylab-'+Date.now()+'-'+Math.random().toString(36).slice(2));
   await root.DLStore.put({schema_version:1,id:newId,
     data:new File([out.data],out.name+'.data',{type:'text/plain'}),metadata:out.metadata,
+    ...(options?.mcSiteManifest?{mcSiteManifest:options.mcSiteManifest,mcSiteManifestName:'polylab-interstitial-sites.json'}:{}),
     configuration_origin:'PolyLab '+out.metadata.parent+(out.metadata.pbc.every(x=>!x)?' custom grain boundary':' bicrystal'),compiled:null,geometryChanged:true});
   localStorage.setItem(key+':lab',JSON.stringify('polylab'));
   localStorage.setItem(key+':pendingGeometry','false');

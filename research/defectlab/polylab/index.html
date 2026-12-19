@@ -13,9 +13,9 @@
 <script src="starter.js?v=poly-starter1" defer></script>
 <script src="elements.js?v=material1" defer></script>
 <script src="../periodic-table.js?v=lab1" defer></script>
-<script src="export.js?v=material1" defer></script>
-<script src="interstitial.js?v=poly-starter1" defer></script>
-<script src="view.js?v=lab1" defer></script>
+<script src="export.js?v=poly-pbc-gb1" defer></script>
+<script src="interstitial.js?v=poly-pbc-gb1" defer></script>
+<script src="view.js?v=poly-pbc-gb1" defer></script>
 </head><body>
 <header class="sf-header"><div class="wrap top"><a class="brand" href="../index.html"><span class="mark" aria-hidden="true">⬡</span>simsForge</a><a href="../custom/index.html">Custom Build</a></div></header>
 <main class="wrap">
@@ -127,9 +127,11 @@
           <label>Grid spacing (Å)<input id="site-spacing" type="number" min="0.1" step="any" required></label>
         </div>
         <div class="site-controls">
+          <label><input id="site-ignore-pbc-gb" type="checkbox" aria-describedby="site-scope-help" disabled> Ignore PBC GB</label>
           <label><input id="site-bulk" type="checkbox" checked> Include grain-interior candidates</label>
           <label><input id="site-overlay" type="checkbox" checked> Show candidates in the atomic preview</label>
         </div>
+        <p id="site-scope-help" class="site-source">Limit voids and diffusion paths to the central grain boundary. The cell stays periodic.</p>
         <label class="site-file">Optional relaxed host snapshot (single LAMMPS dump frame)
           <input type="file" id="site-dump" accept=".lammpstrj,.dump,.txt"></label>
         <p id="site-source" class="site-source">Using the current starting geometry. A snapshot is used only for site finding; it does not replace the structure export.</p>

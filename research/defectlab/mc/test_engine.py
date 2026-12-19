@@ -223,6 +223,32 @@ thermo 0
         self.assertEqual([(q['site_id'],q['reserved_atom_id']) for q in audit],[('I0','3'),('I1','4')])
         self.assertEqual(sum(int(q['insert_attempts'])+int(q['delete_attempts']) for q in audit),45)
 
+    def test_gcmc_central_scope_rejects_seam_and_keeps_immutable_central_ids(self):
+        path=Path(self.manifest([[5,6,7],[6,6.1,8]]))
+        spec=self.spec('fixed_site_gcmc',interstitial_type=2,site_manifest=str(path),mu_eV=0,
+                       attempts=100,ignore_pbc_gb=True)
+        with self.assertRaisesRegex(StageError,'Ignore PBC GB enabled'):
+            run_stage(self.lmp,spec,'unscoped')
+        m=json.loads(path.read_text())
+        m.update(nominal_boundary_y_A=[0,6],nominal_boundary_roles=['periodic-seam','central'],
+                 search={'ignore_pbc_gb':True,'excluded_periodic_boundary_indices':[0],
+                         'include_grain_interior':False,'half_width_A':2})
+        for site in m['sites']:
+            site.update(region='grain-boundary',nominal_boundary_index=1)
+        m['sites'][0]['position_A'][1]=.1
+        path.write_text(json.dumps(m))
+        with self.assertRaisesRegex(StageError,'outside the central grain boundary'):
+            run_stage(self.lmp,spec,'bad-scope')
+        m['sites'][0]['position_A'][1]=6
+        path.write_text(json.dumps(m))
+        summary=run_stage(self.lmp,spec,'central')
+        with Path('central/moves.csv').open() as handle:
+            rows=list(csv.DictReader(handle))
+        self.assertEqual({r['site_id'] for r in rows},{'I0','I1'})
+        self.assertEqual({r['proposal'] for r in rows},{'insert','delete'})
+        self.assertTrue(summary['ignore_pbc_gb'])
+        self.assertEqual(summary['initial_catalog_sites'],summary['final_catalog_sites'])
+
     def test_metropolis_rejected_deletion_restores_identity_position_and_velocity(self):
         self.assertEqual(self.lmp.create_atoms(1,[3],[2],[5,6,7],v=[.1,.2,.3]),1)
         path=self.manifest([[5,6,7]])

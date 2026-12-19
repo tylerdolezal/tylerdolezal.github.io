@@ -137,12 +137,26 @@ function interpolate(points,count){
  }
  return out;
 }
+const EPS=1e-7;
+function verifyCentralScope(scope,points,bounds,pbc){
+ if(!scope)return;
+ const low=bounds?.lo?.[1],high=bounds?.hi?.[1],c=scope.central_A,s=scope.seam_A,r=scope.y_range_A;
+ if(scope.mode!=='central-only'||scope.axis!=='y'||!pbc?.[1]||![low,high,c,s].every(finite)||
+    !(low<c&&c<high)||Math.abs(s-low)>EPS||!Array.isArray(r)||r.length!==2||!r.every(finite)||
+    r[0]<(low+c)/2-EPS||r[1]>(high+c)/2+EPS||r[0]>c||r[1]<c||
+    !Array.isArray(points)||points.some(p=>!finite(p?.[1])||p[1]<r[0]-EPS||p[1]>r[1]+EPS))
+   fail('The path leaves the central grain boundary corridor or crosses the periodic y seam. Regenerate the paths from the matching PolyLab host.');
+}
 function seedManifest(model,path,opts={}){
  const el=opts.element??'H',images=opts.images??7;
  if(!own(probes,el))fail('Choose H, B, C, N, or O as the trial probe.');
  if(!path||path.mechanism==='vacancy'||path.vacancy_atom_id!=null)fail('This preview exports interstitial trial paths only.');
  const r=interpolate(path.waypoints_A,images);
  const {lo,hi}=model.bounds,L=width(lo,hi),pbc=model.pbc;
+ const pol=model.metadata?.polylab,scope=path.grain_boundary_scope;
+ if(pol?.ignore_pbc_gb===true&&(!scope||scope.central_A!==pol.boundary_positions_A?.[1]||pol.boundary_normal_lab!=='y'))
+  fail('This path was not generated for the central-only grain boundary selection. Regenerate the candidate paths.');
+ verifyCentralScope(scope,r,model.bounds,pbc);
  const positions=r.map(p=>p.map((q,i)=>{
    if(pbc[i])return wrap(q,lo[i],L[i]);
    if(q<lo[i]||q>=hi[i])fail('A trial image crosses a free cell face.');
@@ -159,6 +173,7 @@ function seedManifest(model,path,opts={}){
   bounds:{lo:[...lo],hi:[...hi]},units:'angstrom',number_of_host_atoms:host.length,number_of_images:positions.length,
   atom_types:[...Object.entries(model.masses).map(([i,s])=>({type:Number(i),...s})),{type,mass:probes[el],element:el}],
   path_id:path.id,family:path.family,region:path.region,note:path.note??null,probe:{id,type,element:el},
+  ...(scope?{grain_boundary_scope:structuredClone(scope)}:{}),
   waypoints_unwrapped_A:path.waypoints_A,site_sequence:path.siteSequence??null,
   image_positions_unwrapped_A:r,image_positions_wrapped_A:positions,
   geometric_clearance_A:finite(path.clearance_A)?path.clearance_A:null,
@@ -200,6 +215,7 @@ function encode(model,path,opts={}){
   'neb 0.0 1.0e-5 1000 1000 20 each seeds/image_'+String.fromCharCode(36)+'{seedImage}.coords',''].join('\n');
  const text=['# DiffusionLab trial diffusion seeds','','Family: '+String(path.family),'Probe: '+el,
   'Status: unrelaxed coordinates only, not a minimum-energy path and not a migration barrier.','',
+  ...(manifest.grain_boundary_scope?['Central interface seeds only; paths do not cross the periodic y seam. This is not a constraint on subsequent relaxation.','']:[]),
   'configuration/start.data is the common host and first probe position (stable probe atom ID '+id+').',
   'seeds/image_N.coords uses the LAMMPS neb each coordinate format, one probe coordinate per replica; the host is unchanged.',
   'path.json records the units, atom types, periodic flags, exact waypoints, and both continuous and wrapped probe positions.','',
@@ -216,7 +232,7 @@ async function bundle(model,path,opts){
  if(!pkg?.zip)fail('The export packager did not load.');
  return pkg.zip(encode(model,path,opts));
 }
-const api=Object.freeze({parse,readProject,generate,interpolate,encode,bundle,makeNEBProject,probes});
+const api=Object.freeze({parse,readProject,generate,interpolate,verifyCentralScope,encode,bundle,makeNEBProject,probes});
 root.DiffusionIO=api;
 if(node)module.exports=api;
 })(globalThis);

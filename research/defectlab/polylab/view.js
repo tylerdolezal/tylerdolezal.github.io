@@ -33,6 +33,16 @@ let preset, model, builtElement, builtA, fitView=defaultView, view=defaultView, 
 let latestStage=0;
 let siteResult=null, siteSnapshot=null, siteWorker=null, siteEpoch=0;
 const interstitial=window.PolyLabInterstitial;
+const ignoresPbcGb=()=>!!interstitial?.supportsIgnorePbcGb(model)&&$('site-ignore-pbc-gb').checked;
+function refreshSiteScope(){
+  const supported=!!interstitial?.supportsIgnorePbcGb(model)&&!changed;
+  $('site-ignore-pbc-gb').disabled=!supported;
+  $('site-bulk').disabled=supported&&ignoresPbcGb();
+  $('site-scope-help').textContent=supported
+    ?ignoresPbcGb()?'Only central grain boundary candidates and routes. Seam and grain-interior candidates are excluded; periodic boundaries stay on.'
+      :'Limit voids and diffusion paths to the central grain boundary. The cell stays periodic.'
+    :'Available on periodic two-boundary bicrystals. A nonperiodic custom cell already has only one interface.';
+}
 const sourceAtoms=source=>source.atoms.length<=maxPreviewAtoms?source.atoms:source.atoms.filter((_,i)=>Math.floor((i+1)*maxPreviewAtoms/source.atoms.length)!==Math.floor(i*maxPreviewAtoms/source.atoms.length));
 const say=message=>{status.hidden=!message;status.textContent=message||'';};
 if(!engine||!frames||!Array.isArray(engine.catalog)||!engine.catalog.length){say('The bicrystal generator is unavailable. Reload this page to try again.');return;}
@@ -382,6 +392,7 @@ function clearSiteResult(clearSnapshot=false){
     siteSnapshot=null;$('site-dump').value='';$('site-clear').hidden=true;
     $('site-source').textContent='Using the current starting geometry. A snapshot is used only for site finding; it does not replace the structure export.';
   }
+  refreshSiteScope();
   $('site-find').disabled=!model||changed||!interstitial;
   $('site-download').disabled=true;$('site-results').hidden=true;
   $('site-results').replaceChildren();$('site-status').textContent='';
@@ -392,10 +403,12 @@ function finishScan(result){
   const byRegion=key=>result.sites.filter(s=>s.region===key);
   const gb=byRegion('grain-boundary'),bulk=byRegion('grain-interior');
   const panel=$('site-results');panel.hidden=false;
-  $('site-status').textContent=`${gb.length} grain boundary · ${bulk.length} grain interior · no occupied sites.`;
+  $('site-status').textContent=result.search.ignore_pbc_gb
+    ? gb.length+' central grain boundary · periodic seam and grain interior excluded · no occupied sites.'
+    : `${gb.length} grain boundary · ${bulk.length} grain interior · no occupied sites.`;
   panel.append(E('p','Pink: grain boundary. Green: grain interior. Only the highest-clearance markers are shown for large sets.'));
   panel.append(E('p','Ideal bulk nearest-host distances: '+result.bulk_references.map(r=>r.name+' '+r.radius_A.toFixed(3)+' Å').join(' · ')));
-  if($('site-bulk').checked&&!bulk.length)panel.append(E('p','No interior comparison sites were found. Increase the normal cell thickness or narrow the boundary search band.'));
+  if(result.search.include_grain_interior&&!bulk.length)panel.append(E('p','No interior comparison sites were found. Increase the normal cell thickness or narrow the boundary search band.'));
   for(const [title,sites] of [['Boundary candidates',gb],['Grain-interior candidates',bulk]]){
     if(!sites.length)continue;
     const head=E('h3',title+' · largest clearances'), list=E('ul');list.className='site-list';
@@ -414,7 +427,7 @@ $('site-form').onsubmit=event=>{
   if(!model||changed||!interstitial)return;
   clearSiteResult();
   const token=siteEpoch, source={...(siteSnapshot??model),hostElement:builtElement};
-  const options={halfWidth:$('site-width').valueAsNumber,spacing:$('site-spacing').valueAsNumber,bulk:$('site-bulk').checked};
+  const options={halfWidth:$('site-width').valueAsNumber,spacing:$('site-spacing').valueAsNumber,bulk:$('site-bulk').checked,ignorePbcGb:ignoresPbcGb()};
   $('site-find').disabled=true;$('site-status').textContent='Searching for empty pockets…';
   const settle=(payload)=>{
     if(siteEpoch!==token)return;
@@ -428,13 +441,13 @@ $('site-form').onsubmit=event=>{
     catch(error){ settle({error:error.message}); }
   },0);
   try{
-    siteWorker=new Worker('interstitial-worker.js?v=poly-starter1');
+    siteWorker=new Worker('interstitial-worker.js?v=poly-pbc-gb1');
     siteWorker.onmessage=e=>settle(e.data);
     siteWorker.onerror=e=>{e.preventDefault();if(siteEpoch!==token)return;siteWorker?.terminate();siteWorker=null;fallback();};
     siteWorker.postMessage({model:source,options});
   }catch{fallback();}
 };
-for(const key of ['site-width','site-spacing','site-bulk'])$(key).oninput=()=>clearSiteResult();
+for(const key of ['site-width','site-spacing','site-bulk','site-ignore-pbc-gb'])$(key).oninput=()=>clearSiteResult();
 $('site-overlay').onchange=schedule;
 $('site-clear').onclick=()=>clearSiteResult(true);
 $('site-dump').onchange=async()=>{
@@ -447,7 +460,7 @@ $('site-dump').onchange=async()=>{
     const contents=await file.text();
     if(token!==siteEpoch)return;
     siteSnapshot=interstitial.readDump(base,contents,file.name);
-    $('site-source').textContent='Site search uses '+file.name+' (step '+siteSnapshot.source.timestep+'). Verify the nominal interface positions after relaxation.';
+    $('site-source').textContent='Site search uses '+file.name+' (step '+siteSnapshot.source.timestep+'). Verify the nominal interface positions after relaxation. Import the exact relaxed host separately in downstream tools before using this site catalog.';
     $('site-clear').hidden=false;schedule();
   }catch(error){if(token===siteEpoch)$('site-status').textContent=error.message;}
 };
@@ -510,15 +523,19 @@ else window.addEventListener('resize',schedule);
 async function submit(kind){
   if(!model||changed||!exporter)return;
   const stage=++latestStage;
+  const options={ignorePbcGb:ignoresPbcGb(),voidSearchHalfWidthA:$('site-width').valueAsNumber};
+  // A separately imported relaxed snapshot is not the exported structure.
+  // Do not attach its catalog to a different host, even at the same size.
+  if(kind==='continue'&&!siteSnapshot&&siteResult?.sites.length)options.mcSiteManifest=siteResult;
   try{
     if(kind==='continue'){
-      setOutputs(false);await exporter.continueToDesigner(model,builtElement);
+      setOutputs(false);await exporter.continueToDesigner(model,builtElement,options);
     }else if(kind==='diffusion'){
       setOutputs(false);
-      const out=exporter.serialize(model,builtElement);
+      const out=exporter.serialize(model,builtElement,options);
       await window.DLStore.putDiffusion({data:new File([out.data],out.name+'.data',{type:'text/plain'}),metadata:out.metadata,configuration_origin:'PolyLab bicrystal'});
       location.href=new URL('../diffusion/index.html?handoff=1',location.href).href;
-    }else await exporter.download(kind,model,builtElement);
+    }else await exporter.download(kind,model,builtElement,options);
   }catch(error){if(stage===latestStage)say(error.message||'Could not export the prepared structure.');}
   finally{if(stage===latestStage)setOutputs(!!model&&!changed);}
 }

@@ -43,7 +43,7 @@ function mcAtoms(text){
  requireThat(Number.isSafeInteger(n)&&atoms.size===n&&pressureAxes.every(k=>bounds[k]?.every(Number.isFinite)&&bounds[k][1]>bounds[k][0]),'MC requires a valid orthogonal atomic structure.');
  return {atoms,atomTypes,lo:pressureAxes.map(k=>bounds[k][0]),hi:pressureAxes.map(k=>bounds[k][1])};
 }
-function mcCatalog(m,input,ix){
+function mcCatalog(m,input,ix,metadata){
  const prefix='Stage '+(ix+1)+': ';
  requireThat(m?.schema==='simsforge.interstitial-sites.v1'&&m.frame==='gb-normal-y-depth-z'&&m.pbc?.length===3&&m.pbc.every(x=>x===true),prefix+'upload a fully periodic PolyLab y-normal site catalog.');
  const {atoms,lo,hi}=input;const near=(a,b)=>Number.isFinite(a)&&Math.abs(a-b)<=1e-7;
@@ -62,6 +62,11 @@ function mcCatalog(m,input,ix){
     let delta=v-row[i+1],len=hi[i]-lo[i];delta-=len*Math.round(delta/len);return near(0,delta);
    });
   }),prefix+'catalog host positions do not match the imported structure; rescan that exact snapshot.');
+ }
+ const scope=root.SimsForgeGBScope??(typeof module==='object'&&module.exports?require('./gb-scope.js'):null);
+ if(m?.search?.ignore_pbc_gb===true||metadata?.polylab?.ignore_pbc_gb===true){
+  requireThat(scope,prefix+'reload Simulation Designer before using a scoped catalog.');
+  const error=scope.catalogError(m,metadata);requireThat(!error,prefix+error);
  }
  return m;
 }
@@ -109,7 +114,7 @@ async function buildMC(p,d,b,dataText){
     requireThat(i===0&&!catalog,label+'fixed-site GCMC must be first and can appear only once; import the host snapshot used to find sites.');
     requireThat(Number.isSafeInteger(s.interstitial_type)&&s.interstitial_type>0&&s.interstitial_type<=input.atomTypes&&!occupied.has(s.interstitial_type),label+'reserve an unused atom type in the structure and map it to the interstitial element.');
     requireThat(typeof s.mu_eV==='number'&&Number.isFinite(s.mu_eV),label+'effective chemical potential must be numeric (eV).');
-    const manifest=mcCatalog(p.mcSiteManifest,input,i);
+    const manifest=mcCatalog(p.mcSiteManifest,input,i,p.metadata);
     requireThat(/^[A-Z][a-z]?$/.test(labelOf(s.interstitial_type)??''),label+'map the reserved type to an element in the potential.');
     if(manifest.element&&occupied.size===1){
       const hostType=[...occupied][0];
@@ -117,6 +122,7 @@ async function buildMC(p,d,b,dataText){
     }
     catalog=manifest;reservedInterstitial=s.interstitial_type;
     Object.assign(spec,{interstitial_type:s.interstitial_type,mu_eV:s.mu_eV,site_manifest:'sims_file/mc_sites.json'});
+    if(manifest.search?.ignore_pbc_gb===true)spec.ignore_pbc_gb=true;
     if(s.exclusion_A!=null)spec.exclusion_A=numeric(s.exclusion_A,label+'site exclusion distance');
    }
    specs.set(i,spec);

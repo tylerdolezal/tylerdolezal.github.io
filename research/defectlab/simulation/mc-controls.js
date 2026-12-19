@@ -11,8 +11,9 @@ const defaults=Object.freeze({
 });
 const isMC=kind=>Object.hasOwn(names,kind);
 const inRange=(a,min,max)=>Number.isSafeInteger(a)&&a>=min&&a<=max;
-function catalogErrors(catalog,structure){
-  if(!catalog)return ['Choose a PolyLab interstitial site catalog JSON.'];
+function catalogErrors(catalog,structure,metadata){
+  const policy=root.SimsForgeGBScope??(typeof module==='object'&&module.exports?require('../src/gb-scope.js'):null);
+  if(!catalog)return [policy?.catalogError(null,metadata)||'Choose a PolyLab interstitial site catalog JSON.'];
   if(typeof catalog!=='object'||catalog.schema!=='simsforge.interstitial-sites.v1'||catalog.frame!=='gb-normal-y-depth-z'){
     return ['Use an original PolyLab interstitial site catalog (simsforge.interstitial-sites.v1).'];
   }
@@ -32,6 +33,7 @@ function catalogErrors(catalog,structure){
     }
     ids.add(site.id);
   }
+  const scoped=policy?.catalogError(catalog,metadata);if(scoped)return [scoped];
   if(!structure)return [];
   if(catalog.host_atom_count!==structure.n||catalog.host_id_max!==structure.maxId)return ['The catalog host atom count or maximum atom ID does not match the imported geometry.'];
   if(['x','y','z'].some((x,i)=>Math.abs(b.lo[i]-structure.b[x][0])>1e-7||Math.abs(b.hi[i]-structure.b[x][1])>1e-7))return ['The catalog box does not match the imported geometry.'];
@@ -90,7 +92,7 @@ function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,guided,metada
     if(index!==0||totalGCMC!==1)messages.push('add exactly one fixed-site GCMC stage and put it first. Start from an already relaxed, empty-site host.');
     if(!validType(s.interstitial_type)||structure&&structure.counts[s.interstitial_type]>0)messages.push('choose a declared but initially unoccupied interstitial type.');
     if(!Number.isFinite(s.mu_eV))messages.push('enter a finite effective chemical potential in eV.');
-    messages.push(...catalogErrors(catalog,structure,boundary));
+    messages.push(...catalogErrors(catalog,structure,metadata));
   }
   return messages;
 }

@@ -424,6 +424,31 @@ def _neighbors(coords, lo, hi, periodic, cutoff):
     return tuple(frozenset(x) for x in graph)
 
 
+def _central_scope_geometry(manifest, lo, hi, sites, positions, required=False):
+    search = manifest.get('search')
+    ignored = isinstance(search,dict) and search.get('ignore_pbc_gb') is True
+    require(ignored or not required,
+            'Fixed-site job requires the catalog with Ignore PBC GB enabled')
+    if not ignored:
+        return False
+    planes = manifest.get('nominal_boundary_y_A')
+    width = number(search.get('half_width_A'),'central search band half-width',0)
+    require(manifest['pbc'][1] is True and width>0
+            and manifest.get('nominal_boundary_roles')==['periodic-seam','central']
+            and search.get('excluded_periodic_boundary_indices')==[0]
+            and search.get('include_grain_interior') is False
+            and isinstance(planes,list) and len(planes)==2
+            and abs(number(planes[0],'seam plane')-lo[1])<=1e-7
+            and abs(number(planes[1],'central plane')-(lo[1]+hi[1])/2)<=1e-7,
+            'Invalid central grain boundary site catalog scope')
+    y=positions[:,1]
+    d=np.abs(y-planes[1])
+    require(all(s.get('region')=='grain-boundary' and s.get('nominal_boundary_index')==1 for s in sites)
+            and np.all(d<=width+1e-7) and np.all(d<np.minimum(y-lo[1],hi[1]-y)),
+            'Ignore PBC GB catalog contains a site outside the central grain boundary')
+    return True
+
+
 class FixedSites:
     header = ['attempt','site_id','reserved_atom_id','proposal','decision','N_before','N_after',
               'delta_E_eV','log_alpha','ln_u','state_E_eV','catalog_size']
@@ -466,6 +491,7 @@ class FixedSites:
         require(all(isinstance(q,list) and len(q)==3 for q in positions),'Each site requires three position_A coordinates')
         self.xyz = np.asarray([[number(v,'fixed site coordinate') for v in q] for q in positions],dtype=float)
         require(np.all(self.xyz >= lo) and np.all(self.xyz < hi),'Fixed site positions must be inside the half-open LAMMPS box')
+        self.ignore_pbc_gb = _central_scope_geometry(manifest,lo,hi,sites,self.xyz,spec.get('ignore_pbc_gb') is True)
         self.conflicts = _neighbors(self.xyz,lo,hi,periodic,self.cutoff)
         self.host_max = integer(manifest.get('host_id_max'),'catalog maximum host ID')
         self.n_host = integer(manifest.get('host_atom_count'),'catalog host atom count')
@@ -567,7 +593,8 @@ class FixedSites:
                 'rejected_hard_conflicts':sum(q['hard_exclusions'] for q in self.tallies),
                 'accepted_reinsertions':sum(q['reinsertions'] for q in self.tallies),
                 'final_occupancy':occupied,'occupancy_range':[self.min_n,self.max_n],
-                'mean_post_attempt_occupancy':self.sum_n/self.proposals}
+                'mean_post_attempt_occupancy':self.sum_n/self.proposals,
+                **({'ignore_pbc_gb':True} if self.ignore_pbc_gb else {})}
 
 
 def run_stage(lmp, spec, output_dir):

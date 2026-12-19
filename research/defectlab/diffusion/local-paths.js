@@ -42,7 +42,11 @@ function normalize(model,options){
   };
   const maxPaths=opt('maxPaths',30,1,MAX_PATHS);
   if(!Number.isInteger(maxPaths))throw Error('maxPaths must be an integer.');
-  const zoneRadius=opt('zoneRadius_A',1.35*a,.35*a,12*a);
+  const pol=md.polylab||{};
+  const rawWidth=pol.ignore_pbc_gb===true?pol.void_search_half_width_A:undefined;
+  if(rawWidth!==undefined&&(!Number.isFinite(rawWidth)||rawWidth<=0))
+    throw Error('The recorded PolyLab grain boundary search width must be positive.');
+  const zoneRadius=rawWidth??opt('zoneRadius_A',1.35*a,.35*a,12*a);
   const surfaceMargin=opt('surfaceMargin_A',.9*a,.35*a,5*a);
   const gridSpacing=opt('gridSpacing_A',.22*a,.12*a,.45*a);
   const siteClearance=opt('siteClearance_A',.31*a,.15*a,.8*a);
@@ -54,12 +58,24 @@ function normalize(model,options){
   const guard=(p,x=surfaceMargin)=>p.every((v,i)=>pbc[i]||between(v,dmin[i]+x,dmax[i]-x));
   const warnings=['Geometric path seeds only. Void maxima and clearances do not establish relaxed sites, equivalent orientations, barriers or diffusivity.'];
   const center=options.center_A;
-  let region,axisMarks,zone,directionAxis;
-  if(center!==undefined){
+  let region,axisMarks,zone,directionAxis,centralScope;
+  if(pol.ignore_pbc_gb===true){
+    const planes=pol.boundary_positions_A;
+    if(pol.boundary_normal_lab!=='y'||!pbc[1]||!Array.isArray(planes)||planes.length!==2||
+       !Number.isFinite(planes[0])||Math.abs(planes[0]-lo[1])>1e-7||
+       !Number.isFinite(planes[1])||planes[1]<=lo[1]+EPS||planes[1]>=hi[1]-EPS)
+      throw Error('Central-only paths require verified PolyLab central/seam planes in the periodic y cell. Transfer the matching host and metadata again.');
+    const central=planes[1], ymin=Math.max(central-zoneRadius,(lo[1]+central)/2+EPS),
+      ymax=Math.min(central+zoneRadius,(hi[1]+central)/2-EPS);
+    centralScope={mode:'central-only',axis:'y',central_A:central,seam_A:lo[1],y_range_A:[ymin,ymax]};
+    region='grain-boundary';directionAxis=1;axisMarks=[[],[central],[]];
+    zone=p=>Math.abs(p[1]-central);
+    warnings.push('Central grain boundary only: y-seam candidates and hops are excluded from diffusion seeds. The host remains periodic in y; this does not constrain NEB relaxation.');
+  }else if(center!==undefined){
     if(!vector(center)||!center.every((x,i)=>between(x,lo[i],hi[i])))throw Error('center_A must be an [x,y,z] point inside the host box.');
     region='user-region';axisMarks=center.map(x=>[x]);zone=p=>norm(delta(p,center));
   }else if(model.source==='poly'||md.polylab){
-    const pol=md.polylab||{}, axis=dims.indexOf(pol.boundary_normal_lab);
+    const axis=dims.indexOf(pol.boundary_normal_lab);
     const planes=model.boundaryPositions??pol.boundary_positions_A;
     if(axis>=0&&Array.isArray(planes)&&planes.length&&planes.every(p=>Number.isFinite(p)&&between(p,lo[axis],hi[axis]))){
       region='grain-boundary';directionAxis=axis;axisMarks=dims.map((_,i)=>i===axis?planes:[]);
@@ -83,7 +99,9 @@ function normalize(model,options){
     region='central-region';axisMarks=c.map(v=>[v]);zone=p=>norm(delta(p,c));
     warnings.push('No recognized interface or straight dislocation core metadata. Searching around the box center, not an identified defect; set center_A to override.');
   }
+  const centralPoint=p=>!centralScope||between(p[1],...centralScope.y_range_A);
   function chordInZone(start,step){
+    if(centralScope)return centralPoint(start)&&centralPoint(start.map((v,i)=>v+step[i]));
     // The minimum-image squared distance is convex on each interval between
     // changes to the nearest plane or reference image. Its maximum is thus
     // attained at the ends of one of these intervals.
@@ -106,7 +124,7 @@ function normalize(model,options){
     }
     return cuts.every(t=>zone(start.map((x,i)=>x+t*step[i]))<=cfg.zoneRadius+EPS);
   }
-  return {lo,hi,L,pbc,a,atoms,dmin,dmax,wrap,delta,guard,cfg,region,axisMarks,zone,chordInZone,directionAxis,warnings};
+  return {lo,hi,L,pbc,a,atoms,dmin,dmax,wrap,delta,guard,cfg,region,axisMarks,zone,chordInZone,directionAxis,warnings,centralScope,centralPoint};
 }
 function atomIndex(m){
   const n=m.L.map(L=>Math.max(1,Math.floor(L/(.74*m.a))));
@@ -177,7 +195,9 @@ function buildSites(m,index){
     const coords=from.map((x,i)=>Array.from({length:n[i]},(_,j)=>x+(j+.5)*step[i]));
     const active=coords.map((vs,i)=>vs.flatMap((v,j)=>{
       const marks=m.axisMarks[i];
-      const near=marks.some(x=>{let d=v-x;if(m.pbc[i])d-=m.L[i]*Math.round(d/m.L[i]);return Math.abs(d)<=cfg.zoneRadius+pad;});
+      const near=m.centralScope&&i===1?between(v,m.centralScope.y_range_A[0]-pad,m.centralScope.y_range_A[1]+pad):marks.some(x=>{
+        let d=v-x;if(m.pbc[i])d-=m.L[i]*Math.round(d/m.L[i]);return Math.abs(d)<=cfg.zoneRadius+pad;
+      });
       return !marks.length||near?[j]:[];
     }));
     const total=active.reduce((p,c)=>p*c.length,1);
@@ -219,7 +239,7 @@ function buildSites(m,index){
         if(!target)break;p=target;v=best;
       }
     }
-    if(v<threshold||!m.guard(p)||m.zone(p)>cfg.zoneRadius)continue;
+    if(v<threshold||!m.guard(p)||!m.centralPoint(p)||m.zone(p)>cfg.zoneRadius)continue;
     if(shell.some(d=>{
       const q=m.wrap(p.map((x,i)=>x+.012*m.a*d[i]));
       return index.point2(q)>v+.0007*m.a*m.a;
@@ -260,10 +280,12 @@ function paths(model,options={}){
       endpoint_clearances_A:[Math.sqrt(p.start.v),Math.sqrt(p.end.v)],
       enters_periodic_image:p.unwrapped.some((x,k)=>m.pbc[k]&&Math.abs(x-p.end.p[k])>EPS),
       ...(m.region==='grain-boundary'?{angle_to_interface_normal_deg:refAngle}:{}),
+      ...(m.centralScope?{grain_boundary_scope:structuredClone(m.centralScope)}:{}),
       ...(m.region==='dislocation-core'?{angle_to_dislocation_line_deg:refAngle}:{}),
       method:'straight minimum-image chord between two geometry-only void maxima'});
   }
-  if(!paths.length)m.warnings.push(sites.length<2?
+  if(!paths.length&&m.centralScope)m.warnings.push('No central grain boundary hop met the screens. Revisit the box or search band in PolyLab; no periodic seam paths were substituted.');
+  else if(!paths.length)m.warnings.push(sites.length<2?
     'Fewer than two eligible local voids were found. Try a larger region, different center, finer grid, or a better-relaxed structure.':
     'Local voids were found, but no direct route passed the length, region and host-clearance screens. No path was invented; try another region or inspect the structure.');
   if(pool.length>paths.length)m.warnings.push('Showing '+paths.length+' ranked routes out of '+pool.length+' eligible pairs.');

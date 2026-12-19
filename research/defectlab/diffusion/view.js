@@ -88,6 +88,7 @@ function showHost(){
  if(label)detail(hostSummary,'Crystal',String(label));
  detail(hostSummary,'Host atoms',model.atoms.length.toLocaleString());
  detail(hostSummary,'Box lengths',model.bounds.hi.map((n,i)=>format(n-model.bounds.lo[i])).join(' × ')+' Å');
+ if(info.polylab?.ignore_pbc_gb===true)detail(hostSummary,'Grain boundary search','Central only; periodic seam excluded');
  detail(hostSummary,'Periodic axes',(model.pbc??[]).map((yes,i)=>yes?['x','y','z'][i]:'').filter(Boolean).join(', ')||'None');
 }
 async function take(load,selectedSource){
