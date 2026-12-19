@@ -31,3 +31,9 @@
 .batch-path-controls select{max-width:100%;padding:7px;border:1px solid #b3c7d3;border-radius:5px;background:#f9fbfc;color:inherit;font:inherit}
 
 .batch-table tbody th{font-weight:600}
+
+.study-meta summary{cursor:pointer;font-weight:650;color:var(--accent)}
+.study-meta pre{overflow:auto;max-height:320px;background:#eef3f7;padding:12px;border-radius:7px;font-size:13px}
+#studyOutput td small{display:block;font-size:12px;overflow-wrap:anywhere}
+.study-plot text{font-size:15px}
+#studyOutput figure p{font-size:13px;margin:7px 0 0}

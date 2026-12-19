@@ -9,18 +9,50 @@ function newExportId(){
  if(typeof module!=='undefined')return require('node:crypto').randomUUID();
  throw Error('Secure export ID generation is unavailable.');
 }
-async function build(p,c,submit,execute,exportId,nebRunner){if(!p?.data||!p.design||!p.compiled?.files?.['main.in']||!p.compiled?.files?.['postprocess.in']||p.compiled.schema_version!==5)throw Error('Return to Simulation Designer and regenerate inputs for this version.');const files=p.compiled.files, names=p.design.potential.manual.files, usesMC=typeof files['mc_plan.json']==='string'; if(!names.every(n=>p.potentialFiles.some(f=>f.name===n&&f.size)))throw Error('Missing potential files');const entries=[],add=(n,v)=>entries.push([c.job_name+'/'+n,v]),json=v=>JSON.stringify(v,null,2)+'\n';add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.15.5.0",job:c,design:p.design}));if(usesMC){
+const pythonKinds=new Set(['canonical_swap','fixed_site_gcmc','sgc_transmute']);
+function replicaEligible(p){
+ const protocol=p?.design?.protocol;
+ return !p?.quickStart&&typeof p?.compiled?.files?.['mc_plan.json']==='string'&&
+  Array.isArray(protocol)&&protocol.some(s=>pythonKinds.has(s.kind))&&
+  protocol.every(s=>s.kind==='minimization'||pythonKinds.has(s.kind));
+}
+function studyError(p){
+ if(!p?.studySettings)return '';
+ const {replicas,intent}=p.studySettings;
+ if(!Number.isSafeInteger(replicas)||replicas<1||replicas>20)return 'Set independent replicas to a whole number from 1 to 20.';
+ if(p.quickStart)return 'Independent research study settings are available in Custom Build only.';
+ if(replicas>1&&!replicaEligible(p))return 'Independent replicas currently support Python Monte Carlo stages and deterministic minimization only. Use one replica for a protocol with MD or NEB.';
+ if(intent==='csro'&&!replicaEligible(p))return 'CSRO sampling requires a supported canonical Monte Carlo research protocol.';
+ const rs=root.SFResearchStudy??(typeof module!=='undefined'?require('./research-study.js'):null);
+ return rs?.validate?.(p)?.join(' ')??'';
+}
+async function build(p,c,submit,execute,exportId,nebRunner){if(!p?.data||!p.design||!p.compiled?.files?.['main.in']||!p.compiled?.files?.['postprocess.in']||p.compiled.schema_version!==5)throw Error('Return to Simulation Designer and regenerate inputs for this version.');const files=p.compiled.files, names=p.design.potential.manual.files, usesMC=typeof files['mc_plan.json']==='string'; if(!names.every(n=>p.potentialFiles.some(f=>f.name===n&&f.size)))throw Error('Missing potential files');const entries=[],add=(n,v)=>entries.push([c.job_name+'/'+n,v]),json=v=>JSON.stringify(v,null,2)+'\n';
+ const studyProblem=studyError(p);
+ if(studyProblem)throw Error(studyProblem);
+ const plannedReplicas=!!p.studySettings&&replicaEligible(p);
+ if(p.studySettings){
+  const rs=root.SFResearchStudy??(typeof module!=='undefined'?require('./research-study.js'):null);
+  if(!rs?.create)throw Error('Research study metadata is missing. Reload Job Builder.');
+  const metadata=json(rs.create(p,exportId??newExportId()));
+  add('configuration/research-study.json',metadata);
+  add('results/research-study.json',metadata);
+ }
+ add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.15.5.0",job:c,design:p.design}));if(usesMC){
  if(p.quickStart)throw Error('Python Monte Carlo export is available in Custom Build only.');
  if((c.nodes??1)*(c.mpi_processes_per_node??1)!==1)throw Error('Python Monte Carlo jobs require one MPI process.');
  const pure=root.SimsForgeMCPython??(typeof module!=='undefined'?require('./mc-python-assets.js'):null);
  if(!pure?.['engine.py']||!pure?.['execute_plan.py'])throw Error('Python Monte Carlo runner is missing. Reload Job Builder.');
  for(const [n,v] of Object.entries(pure)){
+  if(n==='replica_runner.py'&&!plannedReplicas)continue;
   if(!/^[a-z_][a-z_0-9]*\.py$/.test(n)||typeof v!=='string')throw Error('Unsafe Python module.');
   add('mc/'+n,v);
  }
  if(pure['calibration.py']&&pure['calibration_runner.py'])add('calibrate_sgc.py','from mc.calibration_runner import cli\n\nif __name__ == "__main__":\n    raise SystemExit(cli())\n');
- add('execute.py','from mc.execute_plan import cli\n\nif __name__ == "__main__":\n    raise SystemExit(cli())\n');
-}else add('execute.py',execute);if(c.environment==='hpc')add('submit.sh',submit);add('results/','');let guidedNote=usesMC?'\nThis is a Python-orchestrated single-rank job. Install NumPy and a working LAMMPS Python module with its shared library (the command-line lmp binary alone is not enough). Launch execute.py, not main.in. MC steps share the live LAMMPS state with native steps. MC attempts do not advance MD time; velocities are reinitialized at the first MD step after MC. For each stage, see results/mc_NNN for trial logs, summary and an end-of-stage data/restart snapshot. Fixed-site GCMC retains an immutable catalog, and the imported host must be the exact host used to find those sites. This preview has no in-place restart for mixed protocols. A separate calibrate_sgc.py command can calibrate coupled chemical potentials from a bulk snapshot and JSON settings; it is not automatically executed as part of the simulation protocol.\n':'';if(typeof files['neb_plan.json']==='string'){
+ if(plannedReplicas&&!pure['replica_runner.py'])throw Error('The independent-replica runner is missing. Reload Job Builder.');
+ add('execute.py','from mc.'+(plannedReplicas?'replica_runner':'execute_plan')+' import cli\n\nif __name__ == "__main__":\n    raise SystemExit(cli())\n');
+}else add('execute.py',execute);if(c.environment==='hpc')add('submit.sh',submit);add('results/','');let guidedNote=usesMC?'\nThis is a Python-orchestrated single-rank job. Install NumPy and a working LAMMPS Python module with its shared library (the command-line lmp binary alone is not enough). Launch execute.py, not main.in. MC steps share the live LAMMPS state with native steps. MC attempts do not advance MD time; velocities are reinitialized at the first MD step after MC. For each stage, see results/mc_NNN for trial logs, summary and an end-of-stage data/restart snapshot. Fixed-site GCMC retains an immutable catalog, and the imported host must be the exact host used to find those sites. This preview has no in-place restart for mixed protocols. A separate calibrate_sgc.py command can calibrate coupled chemical potentials from a bulk snapshot and JSON settings; it is not automatically executed as part of the simulation protocol.\n':'';
+ if(plannedReplicas)guidedNote+='\nThis study runs '+p.studySettings.replicas+' independent replica(s) sequentially on one MPI rank. Every replica reloads the original structure and uses its own recorded seed. Its output is under results/replicas/RNN/. Open the outer results/ folder once to compare the whole study. replica-status.json records progress and failures; a failed replica is not part of completed-run statistics. Allow wall time for all replicas and use a fresh extraction to rerun.\n';
+ if(typeof files['neb_plan.json']==='string'){
  const n=p.design.protocol[0]?.images;
  if(!Number.isSafeInteger(n)||n<3||n>33||p.design.protocol.length!==1||p.quickStart||usesMC||
     (c.nodes??1)*(c.mpi_processes_per_node??1)!==n||!c.launch_command.endsWith(' -partition '+n+'x1 -in sims_file/main.in')||
@@ -91,5 +123,5 @@ All output is written to \`results/\`.${guidedNote}
 LAMMPS units metal are used. In atom-resolved output, c_dl_stress[1..6] denotes signed stress times volume in bar·Å³, with components xx, yy, zz, xy, xz, yz; kinetic and virial terms are included. Divide by an explicitly chosen atomic volume before interpreting local stress (and divide by 10000 to convert bar to GPa). Atomic volume is not uniquely defined. Global stress is normalized by the entire simulation box volume, which may include empty space for nonperiodic boundaries. Thermodynamic outputs are instantaneous, not time averages. To map atom types to elements, use configuration/metadata.json and config.json.
 
 Final outputs are generated only if all stages complete successfully. Use a fresh directory or archive the existing results before rerunning; result files with the same names will be overwritten.\n`);return zip(entries);}
-root.DLPackage={zip,build,newExportId};if(typeof module!=='undefined')module.exports=root.DLPackage;
+root.DLPackage={zip,build,newExportId,replicaEligible,studyError};if(typeof module!=='undefined')module.exports=root.DLPackage;
 })(globalThis);

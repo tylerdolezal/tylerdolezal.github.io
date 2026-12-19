@@ -1,5 +1,6 @@
 """Metropolis sampling on a preinitialized one-rank LAMMPS system."""
 import csv
+from contextlib import ExitStack
 import hashlib
 import itertools
 import json
@@ -597,7 +598,15 @@ def run_stage(lmp, spec, output_dir):
         energy=state.score()
         initial_energy=energy
         handler.audit(handler.occupied if kind=='fixed_site_gcmc' else handler.labels)
-        with (out/'moves.csv').open('x',newline='',encoding='utf-8') as f:
+        trace=None
+        if spec.get('csro') is not None:
+            require(kind=='canonical_swap','CSRO can only sample canonical swaps.')
+            from .csro import Trace
+            trace=Trace(handler,spec['csro'])
+        with ExitStack() as stack:
+            f=stack.enter_context((out/'moves.csv').open('x',newline='',encoding='utf-8'))
+            if trace is not None:
+                trace.attach(stack)
             w=csv.writer(f)
             w.writerow(handler.header)
             for attempt in range(1,attempts+1):
@@ -605,8 +614,12 @@ def run_stage(lmp, spec, output_dir):
                 ln_u=math.log(u) if u else -math.inf
                 energy,row=handler.trial(attempt,energy,ln_u,rng,temperature)
                 w.writerow(row)
+                if trace is not None:
+                    trace.sample(attempt,handler.labels)
                 completed=attempt
         extra=handler.finish(out)
+        if trace is not None:
+            trace.finish()
         summary={'schema':'simsforge.mc-stage-summary.v1','id':stage_id,'kind':kind,'attempts':attempts,
                  'temperature_K':temperature,'seed':seed,'lammps_version':lmp.version(),
                  'initial_energy_eV':initial_energy,'final_energy_eV':energy,'state_audits':state.audits,

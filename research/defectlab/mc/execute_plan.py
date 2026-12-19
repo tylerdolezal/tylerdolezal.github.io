@@ -43,6 +43,15 @@ def main():
         if os.environ.get(name, '').isdigit() and int(os.environ[name]) > 1:
             raise RuntimeError('Launch this runner with one process, not under a multi-rank MPI launcher.')
     stages = plan['stages']
+    study_file = Path('configuration/research-study.json')
+    study = json.loads(study_file.read_text(encoding='utf-8')) if study_file.is_file() else {}
+    objective = study.get('objective') or {}
+    if objective.get('id') == 'csro':
+        if (study.get('schema') != 'simsforge.research-study.v1'
+                or stages[-1].get('id') != objective.get('stageId')
+                or stages[-1].get('kind') != 'canonical_swap'
+                or any(s.get('kind') != 'lammps_input' or not s.get('file','').endswith('_minimize.in') for s in stages[:-1])):
+            raise RuntimeError('CSRO study does not match the supported frozen-bulk canonical protocol.')
     if not all(re.fullmatch(r'[0-9]{3,}', s.get('id','')) for s in stages):
         raise RuntimeError('Unsafe stage ID.')
     if not any(s.get('kind') in KINDS for s in stages):
@@ -79,6 +88,10 @@ def main():
                 spec = stage
                 if kind == 'sgc_transmute':
                     spec = {**stage, **sgc_element_metadata(stage, config.get('design') or {})}
+                if objective.get('id') == 'csro' and objective.get('stageId') == id_:
+                    system=study.get('system') or {}
+                    spec={**spec,'csro':{**objective,'parent':system.get('parent'),
+                          'latticeParameterA':system.get('latticeParameterA'),'output':str(results/'csro.csv')}}
                 run_stage(lmp,spec,dest)
                 lmp.file('sims_file/mc_checkpoint_'+id_+'.in')
                 lmp.command(THERMO)
