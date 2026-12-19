@@ -12,11 +12,29 @@ FORMAT = 'thermo_modify norm no flush yes lost error format float %.12g'
 KINDS = {'canonical_swap', 'fixed_site_gcmc', 'sgc_transmute'}
 
 
+def sgc_element_metadata(stage, design):
+    """Recover chemical labels from the same mapping used to export the potential."""
+    manual = (design.get('potential') or {}).get('manual') or {}
+    mapping = manual.get('atom_type_mapping')
+    active = stage.get('active_types')
+    if not isinstance(mapping, list) or not isinstance(active, list) or not active:
+        return {}
+    if any(type(t) is not int or not 1 <= t <= len(mapping) for t in active):
+        return {}
+    labels = [mapping[t - 1] for t in active]
+    if any(not isinstance(e, str) or not re.fullmatch(r'[A-Z][a-z]?', e) for e in labels):
+        return {}
+    if len(set(labels)) != len(active):
+        return {}
+    return {'element_by_type': dict(zip(map(str, active), labels))}
+
+
 def main():
     root = Path(__file__).resolve().parents[1]  # mc/execute_plan.py
     os.chdir(root)
     plan = json.loads(Path('sims_file/mc_plan.json').read_text(encoding='utf-8'))
-    job = json.loads(Path('config.json').read_text(encoding='utf-8'))['job']
+    config = json.loads(Path('config.json').read_text(encoding='utf-8'))
+    job = config['job']
     if plan.get('schema') != 'simsforge.mc-plan.v1' or not plan.get('stages'):
         raise RuntimeError('Invalid compiled Monte Carlo plan.')
     if int(job.get('nodes', 1)) * int(job.get('mpi_processes_per_node', 1)) != 1:
@@ -58,7 +76,10 @@ def main():
             elif kind in KINDS:
                 dest = results/('mc_'+id_)
                 lmp.command('log results/mc_engine_'+id_+'.log')
-                run_stage(lmp,stage,dest)
+                spec = stage
+                if kind == 'sgc_transmute':
+                    spec = {**stage, **sgc_element_metadata(stage, config.get('design') or {})}
+                run_stage(lmp,spec,dest)
                 lmp.file('sims_file/mc_checkpoint_'+id_+'.in')
                 lmp.command(THERMO)
                 lmp.command(FORMAT)

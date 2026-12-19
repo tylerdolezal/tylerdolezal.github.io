@@ -18,7 +18,7 @@ async function importFiles(files) {
       await SFCustomView.display(sets);
       return;
     }
-    if (!files.some(f => f.name === QuickStart.MANIFEST_NAME)) throw Error('No supported results found. Choose a guided results folder, an MC moves.csv and summary.json, a NEB batch results folder, or a NEB profile and summary.');
+    if (!files.some(f => f.name === QuickStart.MANIFEST_NAME)) throw Error('No supported results found. Choose a guided results folder, an MC moves.csv and summary.json, an SGC-MC calibration.json, a NEB batch results folder, or a NEB profile and summary.');
     const result = await SFResults.importFolder(files);
     if (request !== turn) return;
     render(result);

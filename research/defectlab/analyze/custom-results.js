@@ -6,6 +6,7 @@ const fail=m=>{throw Error(m)};
 const number=s=>/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(String(s))&&Number.isFinite(+s)&&Math.abs(+s)<1e90 ? +s : fail('A required result value is not a finite number.');
 const int=(s,min=0)=>{const n=number(s);return Number.isSafeInteger(n)&&n>=min?n:fail('Invalid step, population, or image number.');};
 const own=(x,k)=>Object.hasOwn(x??{},k);
+const speciesName=(m,t)=>typeof m?.[t]==='string'&&/^[A-Z][a-z]{0,2}$/.test(m[t])?m[t]:'Type '+t;
 const near=(a,b)=>Math.abs(a-b)<=Math.max(1e-7,Math.abs(a)*1e-11,Math.abs(b)*1e-11);
 function csv(text,required=[]){
  const lines=text.trim().split(/\r?\n/);
@@ -46,7 +47,7 @@ function mc(text, summary=null, sampled=false){
  if(type==='canonical_swap'&&!cs.has('atom_id_1'))fail('The CSV does not look like a simsForge canonical move log.');
  const mu=type==='fixed_site_gcmc'?number(summary.mu_eV):null;
  const isSgc=type==='sgc_transmute';
- let pop,chem=0;
+ let pop,composition=null,chem=0;
  if(isSgc){
   const active=summary.active_types,dm=summary.delta_mu_eV,counts=summary.type_populations_initial;
   if(!Array.isArray(active)||active.length<2||active.length>256||new Set(active).size!==active.length||
@@ -54,9 +55,12 @@ function mc(text, summary=null, sampled=false){
     !active.every(t=>Number.isSafeInteger(t)&&t>0&&own(dm,t)&&typeof dm[t]==='number'&&own(counts,t)))
    fail('Invalid semi-grand chemical potentials or active populations.');
   pop=new Map(active.map(t=>[t,int(counts[t])]));
-  if([...pop.values()].reduce((a,b)=>a+b,0)!==summary.active_atom_count)fail('Active populations do not match the stage summary.');
+  const activeCount=int(summary.active_atom_count,1);
+  if([...pop.values()].reduce((a,b)=>a+b,0)!==activeCount)fail('Active populations do not match the stage summary.');
+  composition={activeCount,reference:summary.reference_type,species:active.map(t=>({type:t,label:speciesName(summary.element_by_type,t),deltaMu:dm[t],initial:pop.get(t),changes:[{x:0,count:pop.get(t)}]}))};
   chem=[...pop].reduce((u,[t,n])=>u+number(dm[t])*n,0);
  }
+ const speciesByType=new Map((composition?.species??[]).map(sp=>[sp.type,sp]));
  const points=[],logged=cs.rows.length;
  let prior=null,priorU=null,priorN=null,accepted=0,excluded=0;
  for(const r of cs.rows){
@@ -80,7 +84,10 @@ function mc(text, summary=null, sampled=false){
    const dm=summary.delta_mu_eV, delta=number(dm[next])-number(dm[old]);
    if(!near(delta,number(r('delta_mu_new_minus_old_eV'))))fail('The move chemical potentials do not match the stage summary.');
    initSub=chem;
-   if(ok){pop.set(old,pop.get(old)-1);pop.set(next,pop.get(next)+1);chem+=delta;}
+   if(ok){
+    pop.set(old,pop.get(old)-1);pop.set(next,pop.get(next)+1);chem+=delta;
+    for(const t of [old,next])speciesByType.get(t).changes.push({x,count:pop.get(t)});
+   }
    if(pop.get(old)!==int(r('old_type_count_after'))||pop.get(next)!==int(r('proposed_type_count_after')))
     fail('Reconstructed populations do not match the logged post-move counts.');
    subtraction=chem;
@@ -107,7 +114,78 @@ function mc(text, summary=null, sampled=false){
  'The trace uses the state after each attempted move, including rejections'+(type==='fixed_site_gcmc'?' and site exclusions. N counts only the tracked interstitials.':'.')+
  (isSgc?' Relative chemical potentials use the reference type in the stage summary; compare separate runs only with a consistent reference.':'');
  return {type:'mc',label:kinds[type][0],symbol:kinds[type][1],yLabel:kinds[type][2],points,attempts:prior,accepted,excluded,
-  logged,confirmed,note,stage:summary?.id??null,temperature:summary?.temperature_K??null,statusSummary:confirmed?'Stage completed as recorded.':''};
+  logged,confirmed,note,composition,stage:summary?.id??null,temperature:summary?.temperature_K??null,statusSummary:confirmed?'Stage completed as recorded.':''};
+}
+function compositionPoints(composition,type,lastAttempt){
+ const species=composition.species.find(sp=>sp.type===type);
+ if(!species)fail('The requested species is not active in this MC result.');
+ const points=[],y=count=>100*count/composition.activeCount;
+ let prev;
+ for(const item of species.changes){
+  if(prev&&prev.x<item.x-1)points.push({x:item.x-1,y:y(prev.count)});
+  points.push({x:item.x,y:y(item.count)});prev=item;
+ }
+ if(prev.x<lastAttempt)points.push({x:lastAttempt,y:y(prev.count)});
+ return points;
+}
+const calibrationStatuses=['converged','budget_exhausted','insufficient_sampling','sampling_failed','stalled'];
+function calibration(report){
+ if(report?.schema!=='simsforge.sgc-calibration.v1')fail('Unsupported SGC calibration report schema.');
+ const active=report.active_types,ref=report.reference_type;
+ if(!Array.isArray(active)||active.length<2||active.length>256||new Set(active).size!==active.length||
+    active.some(t=>!Number.isSafeInteger(t)||t<1)||!active.includes(ref))fail('Invalid calibration species or reference type.');
+ function vector(raw,label,{fraction=false,normalized=false,gauge=false}={}){
+  if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length!==active.length||
+    !active.every(t=>own(raw,t)&&typeof raw[t]==='number'))fail('Invalid calibration '+label+'.');
+  const vals=active.map(t=>number(raw[t]));
+  if(fraction&&vals.some(v=>v<0||v>1)||normalized&&!near(vals.reduce((a,b)=>a+b,0),1)||
+    gauge&&raw[ref]!==0)fail('Invalid calibration '+label+'.');
+  return vals;
+ }
+ const target=vector(report.target_fractions,'target fractions',{fraction:true,normalized:true}),
+   tolerance=number(report.composition_tolerance),temperature=number(report.temperature_K);
+ if(tolerance<=0||tolerance>1||temperature<=0)fail('Invalid calibration temperature or composition tolerance.');
+ if(!calibrationStatuses.includes(report.status)||!Array.isArray(report.records)||report.records.length>1000||
+    report.iterations!==report.records.length||report.records.length===0)fail('Invalid calibration status or iteration history.');
+ const records=report.records.map((record,i)=>{
+  if(record?.iteration!==i+1||!['sampled','sampling_failed','insufficient_sampling'].includes(record.status))
+   fail('Invalid calibration iteration number or outcome.');
+  const dm=vector(record.delta_mu_eV,'relative chemical potentials',{gauge:true});
+  const error=typeof record.error==='string'?record.error.slice(0,450):null;
+  if(record.status!=='sampled')return {iteration:i+1,status:record.status,dm,error};
+  const mean=vector(record.mean_fractions,'sampled mean fractions',{fraction:true,normalized:true});
+  const band=vector(record.uncertainty_half_width,'uncertainty half widths');
+  if(band.some(v=>v<0))fail('Calibration uncertainty cannot be negative.');
+  const signed=vector(record.error_fractions,'signed composition errors');
+  const score=Math.max(...mean.map((v,j)=>Math.abs(v-target[j])+band[j]));
+  if(!signed.every((v,j)=>near(v,mean[j]-target[j]))||!near(score,number(record.max_error_with_uncertainty))||
+     typeof record.qualified!=='boolean'||record.qualified&&score>tolerance+1e-7)fail('Calibration statistics disagree with the reported target or tolerance.');
+  return {iteration:i+1,status:record.status,dm,mean,band,score,qualified:record.qualified,
+    confirmations:int(record.confirmation_count),error};
+ });
+ const bestIndex=report.best_candidate==null?null:int(report.best_candidate.iteration,1)-1;
+ const best=bestIndex==null?null:records[bestIndex];
+ if(bestIndex!=null){
+  if(best?.status!=='sampled')fail('The calibration best candidate does not identify a sampled evaluation.');
+  const bestMean=vector(report.best_candidate.mean_fractions,'best achieved composition',{fraction:true,normalized:true});
+  const bestMu=vector(report.best_candidate.delta_mu_eV,'best chemical potentials',{gauge:true});
+  const rawMu=report.status==='converged'?report.delta_mu_eV:(report.candidate_delta_mu_eV??report.delta_mu_eV);
+  const outputMu=rawMu==null?null:vector(rawMu,'reported chemical potentials',{gauge:true});
+  if(!bestMean.every((v,j)=>near(v,best.mean[j]))||!bestMu.every((v,j)=>near(v,best.dm[j])&&(!outputMu||near(v,outputMu[j])))||
+     report.status==='converged'&&!outputMu)
+   fail('The calibration best candidate does not match the corresponding evaluation.');
+ }else if(report.delta_mu_eV!=null||records.some(r=>r.status==='sampled'))fail('The calibration is missing its sampled best candidate.');
+ const required=int(report.required_confirmations,1);
+ if(report.status==='converged'){
+  if(!best||best!==records.at(-1)||!best.qualified||best.confirmations<required||
+    records.length<required||!records.slice(-required).every(r=>r.qualified&&r.dm.every((v,j)=>v===best.dm[j])))
+   fail('The calibration convergence claim does not match the recorded confirmations.');
+ }
+ return {type:'calibration',label:'SGC-MC composition calibration',status:report.status,
+  reason:typeof report.reason==='string'?report.reason.slice(0,450):null,
+  species:active.map((t,i)=>({type:t,label:speciesName(report.element_by_type,t),target:target[i],reference:t===ref})),
+  activeCount:int(report.active_atom_count,1),temperature,tolerance,records,bestIndex,required,
+  frozenBulk:report.calibration_type==='fixed_volume_frozen_bulk_SGC'};
 }
 function neb(text,summary=null){
  const cs=csv(text,['image','normalized_reaction_coordinate','energy_eV','energy_above_start_eV','climbing_image']);
@@ -164,7 +242,7 @@ function resultGroups(files){
   const path=file.webkitRelativePath||file.resultsRelativePath||file.name;
   if(!path||path.includes('\\')||path.split('/').some(p=>!p||p==='.'||p==='..'))fail('Invalid result file path.');
   const ix=path.lastIndexOf('/'),dir=path.slice(0,ix+1),name=path.slice(ix+1);
-  if(!/^(?:moves\.csv|summary\.json|swap-thermo\.csv|neb_profile\.csv|neb_summary\.json|neb-batch\.json|neb_image_\d+\.data)$/.test(name))continue;
+  if(!/^(?:moves\.csv|summary\.json|calibration\.json|swap-thermo\.csv|neb_profile\.csv|neb_summary\.json|neb-batch\.json|neb_image_\d+\.data)$/.test(name))continue;
   if(seen.has(path))fail('Duplicate result file paths. Select one folder or one matching pair of files.');
   seen.add(path);
   if(!groups.has(dir))groups.set(dir,new Map());
@@ -177,6 +255,7 @@ function buildMenu(groups,claimed=new Set()){
  for(const [dir,g] of groups){
   const folder=dir?dir.slice(0,-1):'Selected files';
   if(!claimed.has(dir)&&(g.has('neb_profile.csv')||g.has('neb_summary.json')))menu.push({kind:'neb',folder,g,title:folder+' · NEB'});
+  if(g.has('calibration.json'))menu.push({kind:'calibration',folder,g,title:folder+' · SGC-MC calibration'});
   if(g.has('moves.csv'))menu.push({kind:'mc',folder,g,title:folder+' · MC moves'});
   if(g.has('swap-thermo.csv'))menu.push({kind:'sampled',folder,g,title:folder+' · canonical thermo'});
  }
@@ -243,10 +322,11 @@ async function readBatchPath(path){
 }
 async function read(dataset){
  const f=dataset.g;
+ if(dataset.kind==='calibration')return calibration(await json(f.get('calibration.json'),'calibration.json'));
  if(dataset.kind==='neb')return neb(await fileText(f.get('neb_profile.csv'),'neb_profile.csv'),await json(f.get('neb_summary.json'),'neb_summary.json'));
  if(dataset.kind==='sampled')return mc(await fileText(f.get('swap-thermo.csv'),'swap-thermo.csv'),null,true);
  return mc(await fileText(f.get('moves.csv'),'moves.csv'),await json(f.get('summary.json'),'summary.json'));
 }
-const api={mc,neb,discover,discoverWithBatches,readBatchPath,read};root.SFCustomResults=api;
+const api={mc,compositionPoints,calibration,neb,discover,discoverWithBatches,readBatchPath,read};root.SFCustomResults=api;
 if(typeof module!=='undefined')module.exports=api;
 })(globalThis);

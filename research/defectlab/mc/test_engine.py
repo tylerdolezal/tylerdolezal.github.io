@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 import numpy as np
+from mc.execute_plan import sgc_element_metadata
 from mc.engine import KB_EV_K, StageError, SemiGrandCanonical, _neighbors, log_acceptance, run_stage
 
 try:
@@ -18,6 +19,14 @@ except ImportError:
 
 
 class PureTests(unittest.TestCase):
+    def test_stage_element_mapping_uses_exported_potential_order(self):
+        design = {'potential': {'manual': {'atom_type_mapping': ['Ni', 'NULL', 'Al']}}}
+        stage = {'active_types': [3, 1]}
+        self.assertEqual(sgc_element_metadata(stage, design), {'element_by_type': {'3': 'Al', '1': 'Ni'}})
+        for bad in ({}, {'active_types': [1, 2]}, {'active_types': [0, 3]}, {'active_types': [1, 4]}):
+            self.assertEqual(sgc_element_metadata(bad, design), {})
+        self.assertEqual(sgc_element_metadata(stage, {}), {})
+
     def test_energy_and_chemical_potential_signs(self):
         T, mu = 1000.0, -2.0
         self.assertAlmostEqual(log_acceptance(.3, 0, mu, T), -.3/(KB_EV_K*T))
@@ -232,8 +241,11 @@ thermo 0
         self.lmp.command('set atom 2 type 2')
         self.lmp.command('create_atoms 1 single 6 6 6 units box')
         spec=self.spec('sgc_transmute',active_types=[2,1],reference_type=2,
-                       delta_mu_eV={'1':-.04,'2':0},attempts=65)
+                       delta_mu_eV={'1':-.04,'2':0},attempts=65,
+                       element_by_type={'1':'Al','2':'Ni'})
         s=run_stage(self.lmp,spec,'sgc')
+        self.assertEqual(s['element_by_type'], {'1':'Al','2':'Ni'})
+        self.assertEqual(json.loads(Path('sgc/summary.json').read_text())['element_by_type'], s['element_by_type'])
         self.assertEqual(s['active_atom_count'],3)
         self.assertEqual(s['atom_count'],sum(s['type_populations_final'].values()))
         self.assertEqual(s['accepted_transmutations']+s['rejected_transmutations'],65)

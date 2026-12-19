@@ -611,6 +611,8 @@ def run_stage(lmp, spec, output_dir):
                  'temperature_K':temperature,'seed':seed,'lammps_version':lmp.version(),
                  'initial_energy_eV':initial_energy,'final_energy_eV':energy,'state_audits':state.audits,
                  'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback,**extra}
+        if kind == 'sgc_transmute' and spec.get('element_by_type'):
+            summary['element_by_type'] = spec['element_by_type']
         _write_json(out/'summary.json',summary)
         return summary
     except Exception as exc:

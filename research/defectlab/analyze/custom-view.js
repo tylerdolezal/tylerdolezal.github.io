@@ -28,7 +28,7 @@ function series(points){
 }
 function chart(r,relative=false){
  const isNeb=r.type==='neb', full=r.points,ref=relative?full[0].y:0;
- const fig=make('figure'), xLabel=isNeb?'Normalized reaction coordinate':'Attempted MC moves';
+ const fig=make('figure'), xLabel=r.xLabel??(isNeb?'Normalized reaction coordinate':'Attempted MC moves');
  const yLabel=relative?'Change in '+r.symbol+' from first sample (eV)':r.yLabel;
  const heading=yLabel+' vs. '+xLabel.toLowerCase();
  fig.append(make('figcaption',heading));
@@ -36,9 +36,11 @@ function chart(r,relative=false){
  const svg=el('svg',{viewBox:'0 0 420 214',class:'analysis-plot',role:'img','aria-label':heading});
  const a=85,b=409,t=16,u=164;
  let low=full[0].y-ref,high=low;
+ if(Number.isFinite(r.target)){low=Math.min(low,r.target);high=Math.max(high,r.target);}
  for(const p of full){low=Math.min(low,p.y-ref);high=Math.max(high,p.y-ref);}
  const spread=high-low,pad=spread>0?.08*spread:Math.max(0.01,.00001*Math.abs(high));
  low-=pad;high+=pad;
+ if(r.unit==='at.%'){low=Math.max(0,low);high=Math.min(100,high);}
  const xmin=full[0].x,xmax=full.at(-1).x;
  const px=x=>xmin===xmax?(a+b)/2:a+(b-a)*(x-xmin)/(xmax-xmin),py=y=>u-(u-t)*(y-ref-low)/(high-low);
  for(let i=0;i<=4;i++){
@@ -49,20 +51,104 @@ function chart(r,relative=false){
  svg.append(el('path',{class:'axis',d:'M'+a+' '+t+'V'+u+'H'+b,fill:'none'}));
  const xt=xmin===xmax?[xmin]:[xmin,isNeb?.25:Math.round((xmin+xmax)/2),...(isNeb?[.5,.75]:[]),xmax];
  for(const x of new Set(xt))svg.append(el('text',{x:px(x),y:u+18,'text-anchor':x===xmax&&xmin!==xmax?'end':x===xmin&&xmin!==xmax?'start':'middle'},fmt(x,isNeb?3:10)));
+ if(Number.isFinite(r.target))svg.append(el('line',{class:'target',x1:a,x2:b,y1:py(r.target),y2:py(r.target)}));
  svg.append(el('text',{x:(a+b)/2,y:207,'text-anchor':'middle'},xLabel));
  const points=series(full);
- const line=points.map(p=>px(p.x).toFixed(2)+','+py(p.y).toFixed(2)).join(' ');
+ const xy=(x,y)=>px(x).toFixed(2)+','+py(y).toFixed(2);
+ const line=points.map((p,i)=>r.step&&i?xy(p.x,points[i-1].y)+' '+xy(p.x,p.y):xy(p.x,p.y)).join(' ');
  svg.append(el('polyline',{class:'trace',points:line,'stroke-linejoin':'round'}));
  if(isNeb||points.length===1)for(const p of points){
   const cx=px(p.x),cy=py(p.y);
   const dot=p.climbing?el('path',{class:'climber',d:`M${cx} ${cy-6}L${cx+6} ${cy}L${cx} ${cy+6}L${cx-6} ${cy}Z`}):
     el('circle',{class:'plot-dot',cx,cy,r:3.4});
-  const n=p.image?'Image '+p.image:'Attempt '+p.x;
-  dot.append(el('title',{},n+': '+fmt(p.y-ref)+' eV'+(p.climbing?' (climbing image)':'')));svg.append(dot);
+  const n=p.image?'Image '+p.image:(r.xLabel?'Evaluation ':'Attempt ')+p.x;
+  dot.append(el('title',{},n+': '+fmt(p.y-ref)+' '+(r.unit??'eV')+(p.climbing?' (climbing image)':'')));svg.append(dot);
  }
  fig.append(svg);
+ if(Number.isFinite(r.target))fig.append(make('p','Dashed line: target '+fmt(r.target)+' at.%.'));
  if(isNeb&&r.climber!=null)fig.append(make('p','Diamond: climbing image '+r.climber+'. Lines connect sampled images; no interpolation or extra barrier is inferred.'));
  return fig;
+}
+function choice(id,text,options,value){
+ const controls=make('div');controls.className='batch-path-controls';
+ const label=make('label',text);label.htmlFor=id;
+ const select=make('select');select.id=id;
+ select.replaceChildren(...options.map(([name,k])=>new Option(name,String(k))));select.value=String(value);
+ controls.append(label,select);
+ return {controls,select};
+}
+function resultTable(label,columns,rows){
+ const wrap=make('div');wrap.className='batch-table';wrap.tabIndex=0;
+ wrap.setAttribute('role','region');wrap.setAttribute('aria-label',label);
+ const table=make('table'),head=make('thead'),hdr=make('tr'),body=make('tbody');
+ for(const col of columns){const th=make('th',col);th.scope='col';hdr.append(th);}
+ for(const values of rows){
+  const row=make('tr');
+  for(const [i,value] of values.entries()){const cell=make(i===0?'th':'td',value);if(i===0)cell.scope='row';row.append(cell);}
+  body.append(row);
+ }
+ head.append(hdr);table.append(head,body);wrap.append(table);return wrap;
+}
+const at=f=>fmt(f*100)+' at.%',pp=f=>(f>0?'+':'')+fmt(f*100)+' pp';
+const named=(label,ref)=>label+(ref?' (reference)':'');
+function renderComposition(r,into){
+ const c=r.composition;
+ const {controls,select}=choice('sgc-species','Plot species',c.species.map(s=>[named(s.label,s.type===c.reference),s.type]),
+  c.species.find(s=>s.type!==c.reference).type);
+ const plot=make('div');
+ const paint=()=>{
+  const s=c.species.find(sp=>sp.type===Number(select.value));
+  plot.replaceChildren(chart({type:'composition',yLabel:s.label+' composition (at.%)',unit:'at.%',step:true,
+    points:SFCustomResults.compositionPoints(c,s.type,r.attempts)}));
+ };
+ select.onchange=paint;paint();
+ into.append(make('h3','SGC-MC composition'),make('p','Fractions are relative to the '+fmt(c.activeCount,12)+
+  ' active atoms and exclude spectator types. Attempt 0 is the initial state; rejected moves leave composition unchanged.'),
+  resultTable('SGC-MC species summary',['Species','Initial','Last recorded','Δμ (eV)'],c.species.map(s=>[
+   named(s.label,s.type===c.reference),at(s.initial/c.activeCount),at(s.changes.at(-1).count/c.activeCount),fmt(s.deltaMu)
+  ])),controls,plot);
+}
+const calibrationText={converged:'Converged as recorded',budget_exhausted:'Evaluation budget exhausted',
+ insufficient_sampling:'Insufficient sampling',sampling_failed:'Sampling failed',stalled:'Calibration stalled'};
+function renderCalibration(r,into){
+ const status=make('p',calibrationText[r.status]+(r.reason?'. '+r.reason:'.'));
+ status.className=r.status==='converged'?'result-pass':'warn';
+ into.append(status);
+ if(r.frozenBulk)into.append(make('p','This calibration applies to the imported model’s fixed-volume bulk cell with frozen atomic positions.'));
+ into.append(box([['Temperature',fmt(r.temperature)+' K'],['Active atoms',fmt(r.activeCount,12)],
+  ['Composition tolerance','±'+fmt(r.tolerance*100)+' pp'],['Evaluations',fmt(r.records.length,12)]]),
+  make('p','Δμ is relative to the reference species. Achieved values are sampled means of the active atoms, not final snapshots. pp = percentage points.'));
+ const {controls,select}=choice('calibration-evaluation','Evaluation',r.records.map((rec,i)=>[
+  'Evaluation '+rec.iteration+(i===r.bestIndex?(r.status==='converged'?' (confirmed)':' (best observed)'):'')+
+   (rec.status==='sampled'?'':' (no sampled mean)'),i]),r.bestIndex??r.records.length-1);
+ const details=make('div');
+ const update=()=>{
+  const rec=r.records[Number(select.value)];
+  const info=rec.status==='sampled'?(rec.qualified?
+    'Met the per-species tolerance at this evaluation. Confirmations: '+rec.confirmations+' of '+r.required+'.':
+    'This evaluation did not qualify for convergence.'):
+   'No achieved composition was available for this evaluation.'+(rec.error?' '+rec.error:'');
+  details.replaceChildren(make('p',info),resultTable('Target and achieved composition',
+   ['Species','Target','Achieved mean','Error (pp)','Uncertainty (pp)','Δμ (eV)'],
+   r.species.map((s,j)=>[named(s.label,s.reference),at(s.target),rec.mean?at(rec.mean[j]):'—',
+    rec.mean?pp(rec.mean[j]-s.target):'—',rec.band?'±'+fmt(rec.band[j]*100):'—',fmt(rec.dm[j])])
+  ));
+ };
+ select.onchange=update;update();
+ into.append(controls,details);
+ if(r.status!=='converged')into.append(make('p','Any displayed Δμ values are trial settings, not a calibrated result.'));
+ into.append(make('p','Uncertainty is the calibration’s reported half-width. Convergence also requires independent confirmations at the same Δμ.'));
+ const sampled=r.records.filter(rec=>rec.status==='sampled');
+ if(sampled.length){
+  const p=choice('calibration-species','Plot species',r.species.map((s,j)=>[named(s.label,s.reference),j]),
+   r.species.findIndex(s=>!s.reference)),plot=make('div');
+  const draw=()=>{
+   const j=Number(p.select.value),s=r.species[j];
+   plot.replaceChildren(chart({type:'calibration',xLabel:'Calibration evaluation',yLabel:s.label+' mean composition (at.%)',
+    unit:'at.%',target:100*s.target,points:sampled.map(rec=>({x:rec.iteration,y:100*rec.mean[j]}))}));
+  };
+  p.select.onchange=draw;draw();into.append(p.controls,plot);
+ }
 }
 function renderMC(r,into){
  const headline=make('p',r.statusSummary||'Loaded the available MC samples.');headline.className=r.confirmed?'result-pass':'';
@@ -75,6 +161,7 @@ function renderMC(r,into){
  const label=make('label');label.className='chart-control';label.append(toggle,document.createTextNode(' Show change from first sample'));
  const plot=make('div');const paint=()=>plot.replaceChildren(chart(r,toggle.checked));toggle.onchange=paint;paint();
  into.append(headline,box(metrics),label,plot,make('p',r.note+' A trace is a sampling diagnostic, not a free energy or proof of equilibration.'));
+ if(r.composition)renderComposition(r,into);
 }
 function download(file){
  const url=URL.createObjectURL(file),a=make('a');a.href=url;a.download=file.name;document.body.append(a);a.click();a.remove();
@@ -158,7 +245,7 @@ function renderBatch(entries,into){
 async function select(){
  const d=sets[Number($('resultCase').value)], u=++version, target=$('caseContent');
  if(!d)return;
- $('customTitle').textContent=d.kind==='neb-batch'?'NEB batch results':d.kind==='neb'?'NEB results':'Monte Carlo results';
+ $('customTitle').textContent=d.kind==='neb-batch'?'NEB batch results':d.kind==='neb'?'NEB results':d.kind==='calibration'?'SGC-MC calibration results':'Monte Carlo results';
  target.replaceChildren(make('p','Reading this result set…'));
  try{
   if(d.kind==='neb-batch'){
@@ -171,7 +258,7 @@ async function select(){
   const r=await SFCustomResults.read(d);
   if(u!==version)return;
   const overview=make('div');overview.append(make('h3',r.label));target.replaceChildren(overview);
-  if(r.type==='neb')renderNEB(r,d,overview);else renderMC(r,overview);
+  if(r.type==='neb')renderNEB(r,d,overview);else if(r.type==='calibration')renderCalibration(r,overview);else renderMC(r,overview);
  }catch(error){
   if(u!==version)return;
   const n=make('p',error.message);n.className='error';target.replaceChildren(n);
