@@ -9,7 +9,7 @@
 #importPanel{margin-top:14px}#status{margin:10px 0 0;overflow-wrap:anywhere}
 .mc-note{margin-top:10px}.mc-note p{margin:.35rem 0}.mc-note small{display:block}.mc-site-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.mc-site-controls input{max-width:100%}.mc-site-controls label{margin:0}.stagefields .mc-note{grid-column:1/-1}
 .sgc-controls{grid-column:1/-1;min-width:0}.sgc-controls fieldset{border:1px solid #dbe2e9;border-radius:8px;min-width:0;margin:8px 0;padding:12px}.sgc-type-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:6px 14px;max-height:265px;overflow:auto;margin:10px 0}.sgc-type-list label{display:flex;align-items:center;gap:8px;margin:0;font-weight:500}.sgc-type-list input{width:auto;margin:0}.sgc-mu-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:7px 12px}.sgc-mu-grid>div{min-width:0}.sgc-mu-grid input{width:100%}.sgc-controls .muted{font-size:13px}.sgc-role{display:block}
-</style><link rel="stylesheet" href="designer-workflow.css?v=designer1"></head><body><header><div><a href="../index.html"><b>SimsForge</b></a><a href="../jobs/index.html" class="job-next">Job Builder →</a></div></header><main><div class="eyebrow">02 / DESIGN</div><h1>Simulation Designer</h1><p class="designer-intro">Set up the material, assemble a simulation sequence and review what it will produce.</p><section class="card" id="configurationCard"><h2>1. Material configuration</h2>
+</style><link rel="stylesheet" href="designer-workflow.css?v=combined1"></head><body><header><div><a href="../index.html"><b>SimsForge</b></a><a href="../jobs/index.html" class="job-next">Job Builder →</a></div></header><main><div class="eyebrow">02 / DESIGN</div><h1>Simulation Designer</h1><p class="designer-intro">Set up the material, assemble a simulation sequence and review what it will produce.</p><section class="card" id="configurationCard"><h2>1. Material configuration</h2>
 <div id="configurationLoading" class="muted" role="status">Checking for an active configuration…</div>
 <div id="configurationOverview" class="config-overview" hidden>
   <span class="config-mark" aria-hidden="true">✓</span>
@@ -26,7 +26,7 @@
 <div class="designer-columns"><section aria-label="Stage sequence">
 <h3 class="sequence-title">Add a stage</h3><div id="stageCatalog" class="stageCatalog" aria-label="Simulation families"></div>
 <div id="singleStageSetup" class="catalog-config"><label id="catalogLabel" for="newStage">Stage type</label><div class="row"><select id="newStage" aria-label="Stage type"></select><button type="button" id="addStage">+ Add stage</button></div><p id="familyNote" class="catalog-note"></p></div>
-<div id="hybridSetup" class="catalog-config" hidden>
+<div id="mcSetup" class="catalog-config" hidden></div><div id="hybridSetup" class="catalog-config" hidden>
  <div class="row pair-controls"><label>MC ensemble<select id="hybridMC" aria-label="MC ensemble"><option value="canonical_swap">Canonical</option><option value="sgc_transmute">Semi-grand</option></select></label><label>MD setup<select id="hybridMD" aria-label="MD setup"><option>NVT</option><option>NPT</option><option>Langevin</option><option>NVE</option></select></label></div>
  <div class="row pair-controls" style="margin-top:6px"><label>Alternating cycles<input id="hybridCycles" type="number" min="1" max="20" step="1" value="3"></label><button type="button" id="addHybrid">+ Add cycles</button></div>
  <p>Add 1–20 MC → MD pairs to the same run. Edit the individual stages afterward. The Python runner reinitializes MD velocities after each MC stage.</p>
@@ -34,7 +34,7 @@
 </div><h3 class="sequence-title">Stages in this run</h3><div id="stageList" role="list"></div></section>
 <section class="designer-inspector" id="stageInspector" aria-label="Selected stage settings"><div id="stageEditor"></div>
 <div id="nativeDataTools" class="toolpanel" hidden><h3>Data management</h3><small>Choose an icon and its cadence, then attach it to this stage. You can also drag icons onto any compatible stage.</small><div id="dataPalette"></div><div id="tokenSettings"></div><div id="selectedTokens"></div></div>
-<div id="mcRuntime" class="panelnote mc-note" hidden><b>Python MC runtime</b><p>Use the generated job with Python and the LAMMPS Python module, on one MPI rank. Moves are sampled at fixed atom positions in a fully periodic orthogonal cell. These stages use neither LAMMPS native MC fixes nor MD timesteps.</p></div><div id="mcSites" class="panelnote mc-note" hidden><h3>Fixed interstitial site catalog</h3><p>Import a PolyLab site catalog for the same already-relaxed host, before adding interstitials. Site IDs and positions stay fixed during sampling; the interstitial atom type must already be declared in the data file and mapped by the potential.</p><div class="mc-site-controls"><label for="mcSiteFile">Site catalog JSON</label><input id="mcSiteFile" type="file" accept=".json,application/json"><button id="clearMCSites" type="button" class="secondary compact" disabled>Remove catalog</button></div><p id="mcSiteStatus" role="status" aria-live="polite"></p></div></section></div><small id="nativeOutputsLine">Final structure, atomic properties and global summary are always saved. The execution transcript is always retained.</small><p id="protocolStatus" style="margin-top:12px"></p><button id="saveProtocol">Export protocol JSON</button></section><section class="card" id="compilePanel"><h2>4. Review &amp; generate LAMMPS inputs</h2><p>Confirm the study settings and inspect the compiled inputs before packaging. Mechanical loading requires prepared shear grips.</p><div id="researchWorkflow"></div><div class="panelnote" id="nativeOutput"><b>Automatic final output</b><p>The generated post-processing script saves the final LAMMPS structure, a CSV of global energies and stress, and an OVITO-readable atomic snapshot with potential and kinetic energies, forces, and stress tensors.</p><small>Per-atom stress is stress × atomic volume (bar·Å³), not a local stress in GPa.</small></div><button id="compileInputs">Generate input files</button><p id="compileStatus" role="status"></p><ul id="compiledFiles" aria-label="Generated input files"></ul><pre id="compiledPreview" style="white-space:pre-wrap;overflow:auto"></pre></section><section class="card next-step" aria-label="Next step"><div class="eyebrow">03 / EXECUTE</div><h2>Ready to build your job?</h2><p>Configure computing resources and package your simulation for execution.</p><div class="continue-row"><a class="continue-link job-next" href="../jobs/index.html">Continue to Job Builder →</a></div><small>Your configuration, potential files, protocol and compiled inputs transfer automatically when you continue.</small></section></main><footer>SimsForge · Simulation Designer · Files processed locally in your browser</footer><script src="../project-store.js"></script><script src="../quickstart/core.js"></script><script src="../workflow.js"></script><script src="../diffusion/io.js?v=central1"></script><script src="../src/neb.js?v=central1"></script><script src="../src/gb-scope.js?v=pbcgb1"></script><script src="../src/compiler.js?v=pbcgb1"></script><script src="mc-controls.js?v=pbcgb1"></script><script src="designer-workflow.js?v=designer1"></script><script>
+<div id="mcRuntime" class="panelnote mc-note" hidden><b>Python MC runtime</b><p>Use the generated job with Python and the LAMMPS Python module, on one MPI rank. Moves are sampled at fixed atom positions in a fully periodic orthogonal cell. These stages use neither LAMMPS native MC fixes nor MD timesteps.</p></div><div id="mcSites" class="panelnote mc-note" hidden><h3>Fixed interstitial site catalog</h3><p>Import a PolyLab site catalog for the same already-relaxed host, before adding interstitials. Site IDs and positions stay fixed during sampling; the interstitial atom type must already be declared in the data file and mapped by the potential.</p><div class="mc-site-controls"><label for="mcSiteFile">Site catalog JSON</label><input id="mcSiteFile" type="file" accept=".json,application/json"><button id="clearMCSites" type="button" class="secondary compact" disabled>Remove catalog</button></div><p id="mcSiteStatus" role="status" aria-live="polite"></p></div></section></div><div id="researchWorkflow"></div><small id="nativeOutputsLine">Final structure, atomic properties and global summary are always saved. The execution transcript is always retained.</small><p id="protocolStatus" style="margin-top:12px"></p><button id="saveProtocol">Export protocol JSON</button></section><section class="card" id="compilePanel"><h2>4. Review &amp; generate LAMMPS inputs</h2><p>Confirm the study settings and inspect the compiled inputs before packaging. Mechanical loading requires prepared shear grips.</p><div class="panelnote" id="nativeOutput"><b>Automatic final output</b><p>The generated post-processing script saves the final LAMMPS structure, a CSV of global energies and stress, and an OVITO-readable atomic snapshot with potential and kinetic energies, forces, and stress tensors.</p><small>Per-atom stress is stress × atomic volume (bar·Å³), not a local stress in GPa.</small></div><button id="compileInputs">Generate input files</button><p id="compileStatus" role="status"></p><ul id="compiledFiles" aria-label="Generated input files"></ul><pre id="compiledPreview" style="white-space:pre-wrap;overflow:auto"></pre></section><section class="card next-step" aria-label="Next step"><div class="eyebrow">03 / EXECUTE</div><h2>Ready to build your job?</h2><p>Configure computing resources and package your simulation for execution.</p><div class="continue-row"><a class="continue-link job-next" href="../jobs/index.html">Continue to Job Builder →</a></div><small>Your configuration, potential files, protocol and compiled inputs transfer automatically when you continue.</small></section></main><footer>SimsForge · Simulation Designer · Files processed locally in your browser</footer><script src="../project-store.js"></script><script src="../quickstart/core.js"></script><script src="../workflow.js"></script><script src="../diffusion/io.js?v=central1"></script><script src="../src/neb.js?v=central1"></script><script src="../src/gb-scope.js?v=pbcgb1"></script><script src="../src/compiler.js?v=combined1"></script><script src="mc-controls.js?v=combined1"></script><script src="designer-workflow.js?v=combined1"></script><script>
 const $=id=>document.getElementById(id);let structure=null,meta=null,filename='',revision=0,sourceFile=null,projectId=null;const axes=['x','y','z'];
 function parseData(text){let n=null,t=null,b={},m={},counts={},section='',rows=0,maxId=0,ids=new Set();for(const raw of text.split(/\r?\n/).slice(1)){let [line,comment='']=raw.split('#',2);line=line.trim();if(!line)continue;let a=line.split(/\s+/),match;if((match=line.match(/^(\d+) atoms$/))){n=+match[1];continue}if((match=line.match(/^(\d+) atom types$/))){t=+match[1];continue}if(a.length===4&&axes.includes(a[2][0])&&a[2]===a[2][0]+'lo'&&a[3]===a[2][0]+'hi'){b[a[2][0]]=[+a[0],+a[1]];continue}if(/\bxy xz yz$|\bavec$|\bbvec$|\bcvec$/.test(line))throw Error('Only orthogonal cells are supported.');if(/^[A-Za-z]/.test(line)){section=line;if(line==='Atoms'&&comment.trim()&&comment.trim()!=='atomic')throw Error('Only atom_style atomic is supported.');continue}if(section==='Masses'){let id=+a[0],mass=+a[1];if(!Number.isInteger(id)||id<1||!Number.isFinite(mass)||mass<=0)throw Error('Invalid Masses entry.');m[id]={mass,element:/^[A-Z][a-z]?$/.test(comment.trim())?comment.trim():''}}if(section==='Atoms'){let id=+a[0],type=+a[1];if(![5,8].includes(a.length)||!Number.isInteger(id)||id<1||ids.has(id)||!Number.isInteger(type)||type<1||a.slice(2).some(v=>!Number.isFinite(+v)))throw Error('Invalid atomic coordinate record.');ids.add(id);maxId=Math.max(maxId,id);counts[type]=(counts[type]||0)+1;rows++}}if(!n||!t||rows!==n||axes.some(x=>!b[x]||!b[x].every(Number.isFinite)||b[x][1]<=b[x][0])||Object.keys(counts).some(x=>+x>t)||Object.keys(m).length!==t||Array.from({length:t},(_,i)=>i+1).some(i=>!m[i]))throw Error('Incomplete or inconsistent LAMMPS data file.');return {n,t,b,m,counts,maxId}}
 function node(tag,text,parent){let e=document.createElement(tag);e.textContent=text;parent.append(e);return e}let configurationOrigin='Manual import';
@@ -61,7 +61,14 @@ async function load(files,{restoring=false,origin="Manual import"}={}){let r=++r
  if(!restoring&&structure&&ds.length&&!confirm('Replace the active configuration? Existing potential files and protocol stages will remain in this session, but must be revalidated for the new material. The saved design and compiled inputs will be replaced; recompile to save the current protocol and potential settings.'))return;
  if(!restoring&&structure&&js.length&&!ds.length&&!confirm('Replace configuration metadata and boundary suggestions? This clears the saved design and compiled inputs. Review the potential mapping and protocol, then recompile.'))return;
  if(!restoring&&next){const file=ds[0]||sourceFile;const id=crypto.randomUUID?crypto.randomUUID():String(Date.now());await DLStore.put({...await DLStore.get(),schema_version:1,id,data:file,metadata:md,configuration_origin:origin,compiled:null});SF.write('pendingGeometry',false);SF.dirty();if(r!==revision)return;projectId=id;}
- structure=next;meta=md;configurationOrigin=origin;if(ds.length){filename=ds[0].name;sourceFile=ds[0];}if(structure){render();renderProtocol();if(!restoring){$('compiledFiles').replaceChildren();$('compiledPreview').textContent='';$('compileStatus').textContent='Review the configuration and recompile before execution.';}}else $('status').textContent='Metadata loaded. Now choose its data file.'}catch(e){if(r!==revision)return;$('status').textContent=e.message;$('status').className='error'}}$('replaceConfiguration').onclick=()=>showImport($('importPanel').hidden);$('browse').onclick=()=>$('files').click();$('files').onchange=e=>{load(e.target.files);e.target.value=''};$('drop').ondragover=e=>{e.preventDefault();$('drop').classList.add('over')};$('drop').ondragleave=()=>$('drop').classList.remove('over');$('drop').ondrop=e=>{e.preventDefault();$('drop').classList.remove('over');load(e.dataTransfer.files)};$('clear').onclick=async()=>{if(!confirm('Clear the active configuration and its saved project? Current protocol stages and potential files will remain in this session.'))return;try{await DLStore.clear();revision++;structure=meta=null;sourceFile=null;projectId=null;filename='';$('summary').hidden=true;$('status').textContent='No configuration loaded.';$('status').className='';$('compiledFiles').replaceChildren();$('compiledPreview').textContent='';$('compileStatus').textContent='';syncSpecies();renderProtocol();renderOverview()}catch(e){$('status').textContent='Unable to clear project: '+e.message;$('status').className='error'}};$('export').onclick=()=>{let boundary=axes.map(x=>$('b'+x).value);if(boundary.some(x=>!x)||Object.values(structure.m).some(x=>!/^[A-Z][a-z]?$/.test(x.element))){alert('Confirm all element labels and boundary conditions first.');return}let obj={schema_version:1,designer_version:'0.15.3',structure:{filename,atom_count:structure.n,bounds_A:structure.b,atom_types:structure.m,counts:structure.counts,boundary,atom_style:'atomic'},potential:potentialSettings(),protocol:protocolData()};let url=URL.createObjectURL(new Blob([JSON.stringify(obj,null,2)],{type:'application/json'}));let a=document.createElement('a');a.href=url;a.download='project.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
+ structure=next;meta=md;configurationOrigin=origin;
+ if(structure&&!restoring)for(const s of stages){
+  if(MC.hasGC(s.kind)&&!Number.isFinite(s.interstitial_type)){
+   const empty=Array.from({length:structure.t},(_,i)=>i+1).filter(id=>!structure.counts[id]);
+   if(empty.length===1)s.interstitial_type=empty[0];
+  }
+  if(MC.hasSGC(s.kind)&&!s.active_types?.length)Object.assign(s,MC.populatedSGC(structure,reservedFor(s)));
+ }if(ds.length){filename=ds[0].name;sourceFile=ds[0];}if(structure){render();renderProtocol();if(!restoring){$('compiledFiles').replaceChildren();$('compiledPreview').textContent='';$('compileStatus').textContent='Review the configuration and recompile before execution.';}}else $('status').textContent='Metadata loaded. Now choose its data file.'}catch(e){if(r!==revision)return;$('status').textContent=e.message;$('status').className='error'}}$('replaceConfiguration').onclick=()=>showImport($('importPanel').hidden);$('browse').onclick=()=>$('files').click();$('files').onchange=e=>{load(e.target.files);e.target.value=''};$('drop').ondragover=e=>{e.preventDefault();$('drop').classList.add('over')};$('drop').ondragleave=()=>$('drop').classList.remove('over');$('drop').ondrop=e=>{e.preventDefault();$('drop').classList.remove('over');load(e.dataTransfer.files)};$('clear').onclick=async()=>{if(!confirm('Clear the active configuration and its saved project? Current protocol stages and potential files will remain in this session.'))return;try{await DLStore.clear();revision++;structure=meta=null;sourceFile=null;projectId=null;filename='';$('summary').hidden=true;$('status').textContent='No configuration loaded.';$('status').className='';$('compiledFiles').replaceChildren();$('compiledPreview').textContent='';$('compileStatus').textContent='';syncSpecies();renderProtocol();renderOverview()}catch(e){$('status').textContent='Unable to clear project: '+e.message;$('status').className='error'}};$('export').onclick=()=>{let boundary=axes.map(x=>$('b'+x).value);if(boundary.some(x=>!x)||Object.values(structure.m).some(x=>!/^[A-Z][a-z]?$/.test(x.element))){alert('Confirm all element labels and boundary conditions first.');return}let obj={schema_version:1,designer_version:'0.15.3',structure:{filename,atom_count:structure.n,bounds_A:structure.b,atom_types:structure.m,counts:structure.counts,boundary,atom_style:'atomic'},potential:potentialSettings(),protocol:protocolData()};let url=URL.createObjectURL(new Blob([JSON.stringify(obj,null,2)],{type:'application/json'}));let a=document.createElement('a');a.href=url;a.download='project.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
 
 const periodicRows=['H - - - - - - - - - - - - - - - - He','Li Be - - - - - - - - - - B C N O F Ne','Na Mg - - - - - - - - - - Al Si P S Cl Ar','K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr','Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe','Cs Ba * Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn','Fr Ra ** Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og','- - La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu -','- - Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr -'];
 const symbols='H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og'.split(' ');let selectedElements=new Set(),elementButtons={},mode='find';
@@ -85,7 +92,7 @@ function resetFiles(){slots=[];$('parameterInputs').replaceChildren();addSlot();
 function potentialSettings(){return {mode:'nist_link',search:{elements:[...selectedElements],url:$('searchNist').href},manual:{pair_style:activeStyle(),files:loaded().map(s=>s.file.name),library_elements:$('meamElements').value.trim().split(/\s+/).filter(Boolean),meam_order_confirmed:$('orderConfirmed').checked,atom_type_mapping:structure?Array.from({length:structure.t},(_,i)=>$('map'+(i+1))?.value||''):[]},commands:commands||null}}
 $('addFile').onclick=addSlot;$('clearFiles').onclick=resetFiles;$('pairStyle').onchange=()=>analyze(true);$('meamElements').oninput=()=>{$('orderConfirmed').checked=false;invalidate()};$('orderConfirmed').onchange=invalidate;$('mapping').addEventListener('change',()=>{
  invalidate();
- if(stages.some(s=>s.id===expanded&&s.kind==='sgc_transmute'))renderProtocol();else updateProtocol();
+ if(stages.some(s=>s.id===expanded&&MC.isMC(s.kind)))renderProtocol();else updateProtocol();
 });
 $('savePotential').onclick=()=>{invalidate();try{let p=potentialSettings().manual,style=p.pair_style,m=p.atom_type_mapping,f=loaded();if(!style)throw Error('Select the pair style.');if(!f.length||p.files.some(n=>!/^[A-Za-z0-9_.+-]+$/.test(n)||['.','..'].includes(n))||new Set(p.files).size!==p.files.length)throw Error('Upload files with distinct, safe filenames.');if(!structure||!m.length||m.some(e=>!symbols.includes(e)))throw Error('Import a structure and confirm atom-type mapping.');let coeff;if(['eam/alloy','eam/fs','adp'].includes(style)){if(f.length!==1)throw Error('Upload exactly one setfl file.');let el=setflElements(f[0].text);if(!el.length||m.some(e=>!el.includes(e)))throw Error('Invalid setfl header or missing mapped element.');coeff='pair_coeff * * '+p.files[0]+' '+m.join(' ')}else if(style==='meam'){let lib=f.filter(s=>classify(s)==='library'),par=f.filter(s=>classify(s)==='interaction'),el=p.library_elements;if(f.length!==2||lib.length!==1||par.length!==1)throw Error('Upload one MEAM library and one interaction file.');let avail=libraryElements(lib[0].text);if(!el.length||new Set(el).size!==el.length||el.some(e=>!avail.includes(e))||m.some(e=>!el.includes(e)))throw Error('MEAM order must contain all mapped elements and exist in the library.');let indices=[...par[0].text.matchAll(/^\s*\w+\s*\(([\d,\s]+)\)\s*=/gm)].flatMap(x=>x[1].split(',').map(Number));if(indices.some(i=>i<1||i>el.length))throw Error('Interaction indices exceed the selected MEAM order.');if(!p.meam_order_confirmed)throw Error('Confirm MEAM indexing against NIST.');coeff='pair_coeff * * '+lib[0].file.name+' '+el.join(' ')+' '+par[0].file.name+' '+m.join(' ')}else{if(f.length!==m.length)throw Error('Upload one funcfl file per atom type, in type order.');coeff=p.files.map((n,i)=>`pair_coeff ${i+1} ${i+1} ${n}`).join('\n')}commands='pair_style '+style+'\n'+coeff+'\n';$('setupPotentialState').textContent='· '+style+' · '+p.files.join(', ');$('preview').textContent=commands;$('saveCommands').disabled=false;$('manualStatus').textContent='Preliminary checks passed. Save original files and potential.in together. Verify masses, units, style and commands against NIST before production.'}catch(e){$('manualStatus').textContent=e.message}};
 $('saveCommands').onclick=()=>download('potential.in',new Blob([commands]));renderElements();renderMapping();resetFiles();
@@ -165,90 +172,121 @@ function renderPressureFields(fields,s){
  sel.onchange=()=>{s.pressure_couple=sel.value;if(sel.value!=='none')setPressureValue(s,sel.value[0],pressureValue(s,sel.value[0]));renderProtocol()};
  node('small',meta?.frozen_atom_ids?.length?'NPT with frozen end caps is not supported.':!periodic.length?'NPT requires at least one confirmed periodic axis.':periodic.length<3?'Pressure is normalized by the entire simulation box, including nonperiodic vacuum.':'Coupled axes share a pressure target and scale together.',d);
 }
+function typeSymbol(id){return $('map'+id)?.value||structure?.m[id]?.element||'';}
+function typeName(id){
+ const el=typeSymbol(id);
+ if(!el)return 'Unmapped type '+id;
+ return Array.from({length:structure?.t??0},(_,i)=>i+1).some(t=>t!==id&&typeSymbol(t)===el)?el+' (type '+id+')':el;
+}
+function reservedElements(typeIds){
+ const types=typeIds.filter(Number.isSafeInteger);
+ const symbols=new Set(types.map(typeSymbol).filter(Boolean));
+ const aliases=Array.from({length:structure?.t??0},(_,i)=>i+1).filter(t=>symbols.has(typeSymbol(t)));
+ return [...new Set([...types,...aliases])];
+}
+function reservedFor(s){
+ const prior=s?stages.slice(0,stages.indexOf(s)):stages;
+ return reservedElements([...prior.filter(t=>MC.hasGC(t.kind)).map(t=>t.interstitial_type),...(MC.hasGC(s?.kind)?[s.interstitial_type]:[])]);
+}
 function renderSGCFields(fields,s){
  const card=node('div','',fields);card.className='sgc-controls';
- const labelOf=id=>{
-  const el=$('map'+id)?.value||structure?.m[id]?.element;
-  return 'Type '+id+(el?' · '+el:'');
- };
- if(!structure){
-  node('small','Import a LAMMPS data file to choose active atom types.',card);
-  return;
- }
+ node('h4','Semi-grand substitutions',card);
+ if(!structure){node('small','Import a configuration to choose a reference species.',card);return;}
  const ids=Array.from({length:structure.t},(_,i)=>i+1);
- const reserved=stages.slice(0,stages.indexOf(s)).filter(t=>t.kind==='fixed_site_gcmc').map(t=>t.interstitial_type);
- const available=ids.filter(id=>!reserved.includes(id));
- const active=(s.active_types??[]).filter(id=>ids.includes(id));
+ const reserved=reservedFor(s),available=ids.filter(id=>!reserved.includes(id)),active=s.active_types??[];
  const prefix='stage-'+s.id+'-sgc-';
- const wrapper=node('fieldset','',card);
- node('legend','Active atom types',wrapper);
- node('small','Transmutations keep the total atom count fixed, but individual species counts can change. Initially empty declared types can be active.',wrapper);
- const typeList=node('div','',wrapper);typeList.className='sgc-type-list';
- for(const id of ids){
-  const l=node('label','',typeList);
-  const item=node('input','',l);item.id=prefix+'type-'+id;item.type='checkbox';
-  item.checked=active.includes(id);item.disabled=reserved.includes(id)&&!item.checked;
-  const count=structure.counts[id]||0;
-  node('span',labelOf(id)+(reserved.includes(id)?' (reserved for fixed-site GCMC)':count?' ('+count.toLocaleString()+' atoms)':' (initially empty)'),l);
-  item.onchange=()=>{
-   const types=item.checked?[...active,id]:active.filter(t=>t!==id);
-   Object.assign(s,MC.rebaseSGC(s,types,s.reference_type));renderProtocol();$(item.id)?.focus();
-  };
- }
- const selectAll=node('button','Select all eligible',wrapper);
- selectAll.type='button';selectAll.className='secondary compact';
- selectAll.onclick=()=>{Object.assign(s,MC.rebaseSGC(s,available,s.reference_type));renderProtocol();};
- const refLabel=node('label','Chemical potential reference type',card),select=node('select','',card);
+ const refLabel=node('label','Reference species',card),select=node('select','',card);
  refLabel.htmlFor=select.id=prefix+'reference';
- const empty=node('option','Choose an active type',select);empty.value='';empty.disabled=true;
- for(const id of active){const option=node('option',labelOf(id),select);option.value=String(id);}
- select.value=active.includes(s.reference_type)?String(s.reference_type):'';
- select.disabled=!active.length;
+ const empty=node('option','Choose reference species',select);empty.value='';empty.disabled=true;
+ const refOptions=available.filter(id=>active.includes(id)||structure.counts[id]>0);
+ for(const id of refOptions){const option=node('option',typeName(id),select);option.value=String(id);}
+ const reference=refOptions.includes(s.reference_type)?s.reference_type:null;
+ select.value=reference===null?'':String(reference);select.disabled=!refOptions.length;
  select.onchange=()=>{
-  Object.assign(s,MC.rebaseSGC(s,active,Number(select.value)));renderProtocol();$(select.id)?.focus();
+  const ref=Number(select.value);
+  Object.assign(s,MC.rebaseSGC(s,[...active,ref],ref));renderProtocol();$(select.id)?.focus();
  };
- const reference=active.includes(s.reference_type)?s.reference_type:null;
- const help=node('p','Enter signed effective differences in eV per atom. Changing the reference rebases entered values; if its difference was blank, enter the new differences explicitly.',card);
- help.className='muted';
- if(reference===null)return;
- const grid=node('div','',card);grid.className='sgc-mu-grid';
- for(const id of active){
-  const row=node('div','',grid),label=node('label',id===reference?labelOf(id)+' reference (eV)':'μ_type − μ_ref for '+labelOf(id)+' (eV)',row);
-  const input=node('input','',row);
-  input.type='number';input.step='any';input.id=prefix+'delta-'+id;label.htmlFor=input.id;
-  input.value=Number.isFinite(s.delta_mu_eV?.[id])?String(s.delta_mu_eV[id]):'';
-  input.readOnly=id===reference;
-  if(input.readOnly)input.title='The reference difference is exactly 0 eV.';
-  else{
+ if(reference!==null){
+  node('p','Your reference is '+typeName(reference)+'. Enter the signed differences in eV per atom. Changing reference rebases differences where both old values are known.',card).className='muted';
+  const grid=node('div','',card);grid.className='sgc-mu-grid';
+  for(const id of active.filter(id=>id!==reference&&available.includes(id))){
+   const row=node('div','',grid),label=node('label','μ'+typeName(id)+' − μ'+typeName(reference)+' (eV)',row),input=node('input','',row);
+   input.type='number';input.step='any';input.id=prefix+'delta-'+id;label.htmlFor=input.id;
+   input.value=Number.isFinite(s.delta_mu_eV?.[id])?String(s.delta_mu_eV[id]):'';
    input.placeholder='Enter signed eV';
    input.oninput=()=>{
-    const n=input.valueAsNumber;
-    s.delta_mu_eV={...s.delta_mu_eV};
-    if(Number.isFinite(n))s.delta_mu_eV[id]=n;else delete s.delta_mu_eV[id];
-    updateProtocol();
+    const n=input.valueAsNumber;s.delta_mu_eV={...s.delta_mu_eV};
+    if(Number.isFinite(n))s.delta_mu_eV[id]=n;else delete s.delta_mu_eV[id];updateProtocol();
    };
   }
  }
+ const advanced=node('details','',card);advanced.className='sgc-advanced';
+ advanced.open=sgcAdvanced.has(s.id);advanced.ontoggle=()=>{if(advanced.isConnected){if(advanced.open)sgcAdvanced.add(s.id);else sgcAdvanced.delete(s.id);}};
+ node('summary','Advanced · '+active.length+' active substitutional species',advanced);
+ const fieldset=node('fieldset','',advanced);node('legend','Substitutional species',fieldset);
+ node('small','Populated species are active by default. Include initially empty substitutional species or exclude spectators here. The selected reference stays active.',fieldset);
+ const list=node('div','',fieldset);list.className='sgc-type-list';
+ for(const id of ids){
+  const l=node('label','',list),item=node('input','',l);item.id=prefix+'type-'+id;item.type='checkbox';
+  item.checked=active.includes(id);item.disabled=id===reference||reserved.includes(id)&&!item.checked;
+  const n=structure.counts[id]||0;
+  const suffix=id===reference?'reference':reserved.includes(id)?'reserved interstitial':n?n.toLocaleString()+' atoms':'initially empty';
+  node('span',typeName(id)+' · '+suffix,l);
+  item.onchange=()=>{
+   Object.assign(s,MC.rebaseSGC(s,item.checked?[...active,id]:active.filter(t=>t!==id),reference));
+   renderProtocol();$(item.id)?.focus();
+  };
+ }
+ const all=node('button','Include all eligible species',fieldset);all.type='button';all.className='secondary compact';
+ all.onclick=()=>{Object.assign(s,MC.rebaseSGC(s,available,reference));renderProtocol();};
+}
+const sgcAdvanced=new Set();
+function renderMoveFamilies(parent,{id,kind,onApply,editing=false}){
+ const box=node('div','',parent);box.className='mc-families';
+ if(editing)node('h4','Enabled move families',box);
+ const {substitutional,gc}=MC.movesOf(kind),controls=node('div','',box);controls.className='mc-family-grid';
+ const label=node('label','Substitutional mode',controls),sel=node('select','',controls);
+ label.htmlFor=sel.id=id+'-substitutional';
+ for(const [v,t] of [['off','Off'],['canonical','Canonical swaps'],['semi-grand','Semi-grand transmutations']]){
+  const option=node('option',t,sel);option.value=v;
+ }
+ sel.value=substitutional;
+ const gcLabel=node('label','',controls);gcLabel.className='mc-family-toggle';
+ const check=node('input','',gcLabel);check.type='checkbox';check.id=id+'-gc';
+ check.checked=gc;gcLabel.htmlFor=check.id;node('span','Fixed-site GC insertion/deletion',gcLabel);
+ const tip=node('p','',box);tip.id=id+'-help';tip.className='muted';tip.setAttribute('role','status');
+ sel.setAttribute('aria-describedby',tip.id);check.setAttribute('aria-describedby',tip.id);
+ const apply=node('button',editing?'Apply move families':'+ Add MC stage',box);apply.type='button';
+ function refresh(){
+  const chosen=MC.kindForMoves(sel.value,check.checked);
+  const otherGC=stages.some(t=>MC.hasGC(t.kind)&&(!editing||t.id!==expanded));
+  tip.textContent=sel.value==='canonical'&&check.checked?'Canonical swaps cannot share a stage with fixed-site GC. Choose semi-grand, or turn one family off.':
+   !chosen?'Enable at least one move family.':
+   MC.hasGC(chosen)&&otherGC?'This run already has a stage with fixed-site GC. Only one is allowed.':
+   chosen==='hybrid_sgc_gcmc'?'Both families share one MC schedule. This stage will run first on the already-relaxed host.':
+   MC.hasGC(chosen)?'This stage will run first on the already-relaxed host.':'The selected substitutions conserve the total atom count.';
+  apply.disabled=!chosen||editing&&chosen===kind||MC.hasGC(chosen)&&otherGC;
+ }
+ sel.onchange=check.onchange=refresh;
+ apply.onclick=()=>{const chosen=MC.kindForMoves(sel.value,check.checked);if(chosen&&!apply.disabled)onApply(chosen);};
+ refresh();
+ return refresh;
 }
 function renderMCFields(fields,s){
  const prefix='stage-'+s.id+'-';
  function field(label,key,config={}){
   const d=node('div','',fields),l=node('label',label,d);
-  const el=node(config.types?'select':'input','',d);
-  l.htmlFor=el.id=prefix+key;
+  const el=node(config.types?'select':'input','',d);l.htmlFor=el.id=prefix+key;
   const value=config.get?config.get():s[key];
   if(config.types){
-   const blank=node('option','Select atom type',el);blank.value='';
-   for(const id of config.types){
-    const element=structure.m[id]?.element||'unlabeled';
-    const count=structure.counts[id]||0;
-    const o=node('option','Type '+id+' · '+element+' ('+(count?count.toLocaleString()+' atoms':'unoccupied')+')',el);
-    o.value=String(id);
+   const blank=node('option',config.types.length?'Choose species':'No eligible species',el);blank.value='';
+   for(const id of config.types){const o=node('option',typeName(id),el);o.value=String(id);}
+   if(Number.isFinite(value)&&!config.types.includes(value)){
+    const old=node('option',typeName(value)+' (no longer eligible)',el);old.value=String(value);old.disabled=true;
    }
   }else{
    el.type='number';el.step=config.integer?'1':'any';
-   if(config.min!=null)el.min=config.min;
-   if(config.max!=null)el.max=config.max;
+   if(config.min!=null)el.min=config.min;if(config.max!=null)el.max=config.max;
   }
   el.value=Number.isFinite(value)?String(value):'';
   const update=()=>{
@@ -261,22 +299,31 @@ function renderMCFields(fields,s){
  field('MC attempts','attempts',{integer:true,min:1,max:MC.limits.maxAttempts});
  field('MC temperature (K)','temperature_K',{min:0.01,max:1e6});
  field('MC random seed','seed',{integer:true,min:1,max:MC.limits.maxSeed});
- const ids=structure?Array.from({length:structure.t},(_,i)=>i+1):null;
- const note=node('div','',fields);note.className='mc-note';
+ const ids=structure?Array.from({length:structure.t},(_,i)=>i+1):[];
  if(s.kind==='canonical_swap'){
-  for(let i=0;i<2;i++)field('Swap atom type '+(i+1),'swap_type_'+i,{
-    integer:true,min:1,types:ids?.filter(id=>structure.counts[id]>0),get:()=>s.swap_types?.[i],
+  for(let i=0;i<2;i++)field('Swap species '+(i+1),'swap_type_'+i,{
+    types:ids.filter(id=>structure.counts[id]>0&&!reservedFor(s).includes(id)),get:()=>s.swap_types?.[i],
     set:n=>{s.swap_types=[...(s.swap_types??[NaN,NaN])];s.swap_types[i]=n;}
   });
-  node('small','Exchange identities between two populated types at fixed coordinates. Each species count stays constant.',note);
- }else if(s.kind==='sgc_transmute'){
-  node('small','Transmute one active atom at a time at fixed coordinates. This is ordinary semi-grand MC with no variance constraint; it is not LAMMPS fix sgcmc.',note);
-  renderSGCFields(fields,s);
- }else{
-  field('Interstitial atom type','interstitial_type',{integer:true,min:1,types:ids?.filter(id=>!structure.counts[id])});
+  node('small','Identity swaps preserve all species counts.',fields).className='mc-note';
+ }
+ if(MC.hasSGC(s.kind))renderSGCFields(fields,s);
+ if(MC.hasGC(s.kind)){
+  const title=node('h4','Fixed-site grand canonical',fields);title.className='mc-note';
+  field('Interstitial species','interstitial_type',{types:ids.filter(id=>!structure.counts[id]),set:n=>{
+   s.interstitial_type=n;
+   const blocked=reservedElements([n]);
+   if(MC.hasSGC(s.kind)&&s.active_types?.some(t=>blocked.includes(t))){
+    const remaining=s.active_types.filter(t=>!blocked.includes(t));
+    const ref=remaining.includes(s.reference_type)?s.reference_type:remaining.find(t=>structure?.counts[t]>0)??remaining[0];
+    Object.assign(s,MC.rebaseSGC(s,remaining,ref));
+   }
+   renderProtocol();$(prefix+'interstitial_type')?.focus();
+  }});
   field('Effective chemical potential (eV)','mu_eV');
-  node('small','Use an absolute effective chemical potential per inserted atom in eV, referenced to your potential. It is not a relative Δμ between atom types or a gas pressure; this discrete-site model only toggles occupancy of the chosen positions.',note);
-  node('small','Use a relaxed host and put this stage first. The generated driver writes its own MC diagnostics. If MD follows, velocities are initialized again.',note);
+  if(s.kind==='hybrid_sgc_gcmc')field('Fixed-site GC proposal fraction','gc_move_fraction',{min:0,max:1});
+  node('small',s.kind==='hybrid_sgc_gcmc'?'A fraction strictly between 0 and 1 sets the share of proposals for insertion/deletion. The remainder are substitutional transmutations.':'Insertion/deletion flips the occupancy of fixed positions for one species.',fields).className='mc-note';
+  node('small','Use an already-relaxed host with empty sites. The effective μ is absolute for the inserted species, not a relative substitutional difference or a gas pressure.',fields).className='mc-note';
  }
 }
 function protocolErrors(){let errors=[];if(!stages.length)errors.push('Add at least one stage.');for(const [i,s] of stages.entries()){if(s.kind==='neb'){
@@ -284,17 +331,17 @@ function protocolErrors(){let errors=[];if(!stages.length)errors.push('Add at le
  for(const seed of (nebPaths??[meta?.diffusion_seed])) for(const error of SFNEB.errors(s,seed)) if(!errors.includes(error))errors.push(error);
  continue;
  }if(MC.isMC(s.kind)){
- const problems=MC.stageErrors(s,{structure,boundary:activeBoundary(),catalog:mcSiteManifest,index:i,totalGCMC:stages.filter(t=>t.kind==='fixed_site_gcmc').length,guided:SF.guided,metadata:meta,
+ const problems=MC.stageErrors(s,{structure,boundary:activeBoundary(),catalog:mcSiteManifest,index:i,totalGCMC:stages.filter(t=>MC.hasGC(t.kind)).length,guided:SF.guided,metadata:meta,
   mapping:structure?Array.from({length:structure.t},(_,j)=>$('map'+(j+1))?.value||''):[],
-  priorInterstitialTypes:stages.slice(0,i).filter(t=>t.kind==='fixed_site_gcmc').map(t=>t.interstitial_type)});
+  priorInterstitialTypes:reservedElements(stages.slice(0,i).filter(t=>MC.hasGC(t.kind)).map(t=>t.interstitial_type))});
  for(const error of problems)errors.push('Stage '+(i+1)+': '+error);
  continue;
  }let bad=s.kind==='minimization'? !(s.etol>=0&&s.ftol>=0&&Number.isInteger(s.iterations)&&s.iterations>0&&Number.isInteger(s.evaluations)&&s.evaluations>0):!(s.duration>0&&s.dt>0&&Number.isSafeInteger(Math.round(s.duration*1000/s.dt))&&Math.round(s.duration*1000/s.dt)>0&&(s.ensemble==='NVE'||s.temp>0&&s.damping>0)&&(s.ensemble!=='NPT'||s.pdamp>0)&&(s.kind!=='annealing'||s.endTemp>0)&&(s.ensemble!=='Langevin'||(Number.isFinite(s.endTemp)&&s.endTemp>0&&Number.isSafeInteger(s.seed)&&s.seed>0&&s.seed<=900000000&&typeof s.zeroRandom==='boolean'))&&(s.kind!=='loading'||Number.isFinite(s.mode==='stress'?s.stress:s.rate)));if(bad)errors.push('Stage '+(i+1)+': invalid numerical settings.');if(s.ensemble==='NPT'&&s.kind!=='minimization'){try{if(meta?.frozen_atom_ids?.length)throw Error('NPT with frozen end caps is not supported');DLCompiler.nptSettings(s,activeBoundary());}catch(e){errors.push('Stage '+(i+1)+': '+e.message+'.');}}if(s.kind==='loading'){if(!structure||!meta?.mechanical?.enabled||meta.count!==structure.n||!['p m p','m m p'].includes(axes.map(x=>$('b'+x)?.value).join(' '))||meta.frozen_atom_ids?.length)errors.push('Stage '+(i+1)+': prepare automatic shear grips in Defect Geometry (p m p or m m p, no frozen ends).');if(s.ensemble!=='NVT'||!['stress','strain'].includes(s.mode)||!( (s.mode==='stress'?s.stress:s.rate)>0))errors.push('Stage '+(i+1)+': loading requires NVT and a positive loading magnitude.');}if(!s.tokens.every(validToken))errors.push('Stage '+(i+1)+': invalid data collection settings.');}return errors;}
 
 function refreshMCSites(){
- const hasMC=stages.some(s=>MC.isMC(s.kind)),gcmc=stages.some(s=>s.kind==='fixed_site_gcmc');
+ const hasMC=stages.some(s=>MC.isMC(s.kind)),gcmc=stages.some(s=>MC.hasGC(s.kind));
  $('mcRuntime').hidden=!hasMC||!stages.some(s=>s.id===expanded&&MC.isMC(s.kind));
- $('mcSites').hidden=!gcmc||!stages.some(s=>s.id===expanded&&s.kind==='fixed_site_gcmc');
+ $('mcSites').hidden=!gcmc||!stages.some(s=>s.id===expanded&&MC.hasGC(s.kind));
  $('clearMCSites').disabled=!mcSiteManifest&&!mcSiteReading&&!mcSiteError;
  const status=$('mcSiteStatus');
  const problems=mcSiteManifest?MC.catalogErrors(mcSiteManifest,structure,meta):[];
@@ -324,7 +371,7 @@ $('clearMCSites').onclick=()=>{
 function updateProtocol(){
  refreshMCSites();
  const gcmcOption=$('newStage').querySelector('option[value=fixed_site_gcmc]');
- if(gcmcOption)gcmcOption.disabled=stages.some(s=>s.kind==='fixed_site_gcmc');
+ if(gcmcOption)gcmcOption.disabled=stages.some(s=>MC.hasGC(s.kind));
  const mdStages=protocolData().filter(s=>s.kind!=='minimization'&&!standalone(s));
  $('stageCount').textContent=stages.length;
  $('mdTime').textContent=mdStages.reduce((a,s)=>a+s.duration,0).toLocaleString()+' ps';
@@ -349,7 +396,7 @@ function renderAutomaticOutputs(editor,s){
   ['Energy profile','log'],['Convergence report','atom'],['Final images','data']
  ]:[
   ['Per-attempt energy and audit','log'],
-  ...(s.kind==='sgc_transmute'?[['Composition from transmutations','atom']]:s.kind==='fixed_site_gcmc'?[['Site occupancy audit','atom']]:[]),
+  ...(MC.hasSGC(s.kind)?[['Composition from transmutations','atom']]:[]),...(MC.hasGC(s.kind)?[['Site occupancy audit','atom']]:[]),
   ['Final structure','data'],['End checkpoint','rst']
  ];
  for(const [label,k] of entries){const b=node('span','',row);b.className='token';iconTool(b,k);node('span',label,b);}
@@ -362,7 +409,9 @@ function revealStage(id){
  title?.focus({preventScroll:true});
  if(matchMedia('(max-width:720px)').matches)title?.scrollIntoView({block:'nearest'});
 }
-function renderProtocol(){const root=$('stageList'),editor=$('stageEditor');root.replaceChildren();editor.replaceChildren();$('selectedTokens').replaceChildren();if(!stages.some(s=>s.id===expanded))expanded=null;for(let [i,s] of stages.entries()){let card=node('div','',root);card.setAttribute('role','listitem');card.className='stage'+(expanded===s.id?' active-stage':'');card.ondragover=e=>{e.preventDefault();card.classList.add('target')};card.ondragleave=()=>card.classList.remove('target');card.ondrop=e=>{e.preventDefault();if(toolDrag){let t=toolDrag;toolDrag=null;attachToken(s,t);return}let from=stages.findIndex(x=>x.id===dragId);if(from>=0&&from!==i){let [item]=stages.splice(from,1);stages.splice(i,0,item)}dragId=null;renderProtocol()};let head=node('div','',card);head.className='stagehead';let grip=node('span','⠿',head);grip.className='grip';grip.draggable=true;grip.title='Drag to reorder';grip.ondragstart=e=>{dragId=s.id;e.dataTransfer.setData('text/plain',String(s.id));e.dataTransfer.effectAllowed='move'};grip.ondragend=()=>{dragId=null;document.querySelectorAll('.target').forEach(x=>x.classList.remove('target'))};let toggle=node('button',(expanded===s.id?'▾ ':'▸ ')+(i+1)+'. '+stageNames[s.kind],head);toggle.className='stageToggle';toggle.setAttribute('aria-expanded',String(expanded===s.id));toggle.setAttribute('aria-controls','stageEditor');toggle.onclick=()=>{if(expanded===s.id){expanded=null;renderProtocol();$('stageList').children[i]?.querySelector('.stageToggle')?.focus();}else revealStage(s.id);};function action(text,title,fn,disabled=false){let b=node('button',text,head);b.className='secondary compact';b.title=title;b.setAttribute('aria-label',title);b.disabled=disabled;b.onclick=fn}action('↑','Move up',()=>{[stages[i-1],stages[i]]=[stages[i],stages[i-1]];renderProtocol()},i===0);action('↓','Move down',()=>{[stages[i+1],stages[i]]=[stages[i],stages[i+1]];renderProtocol()},i===stages.length-1);action('⧉','Duplicate',()=>{let copy={...structuredClone(s),id:++stageId};stages.splice(i+1,0,copy);expanded=copy.id;renderProtocol()},s.kind==='fixed_site_gcmc'||s.kind==='neb');action('×','Remove',()=>{stages.splice(i,1);if(expanded===s.id)expanded=stages[Math.min(i,stages.length-1)]?.id??null;renderProtocol()});node('small',compactStageSummary(s),card);}const s=stages.find(s=>s.id===expanded);$('nativeDataTools').hidden=!s||standalone(s);if(!s){node('h3','Stage settings',editor);node('p','Select a stage to edit its settings and outputs.',editor);updateProtocol();return;}node('small','Stage '+(stages.indexOf(s)+1),editor).className='stage-overline';node('h3',stageNames[s.kind],editor).tabIndex=-1;let fields=node('div','',editor);fields.className='stagefields';function field(key,label,opts){let d=node('div','',fields),l=node('label',label,d),el=node(opts?'select':'input','',d);el.id='stage-'+s.id+'-'+key;l.htmlFor=el.id;if(opts){for(let v of opts){let o=node('option',v,el);o.value=v}}else{el.type='number';el.step=['logEvery','trajectoryEvery'].includes(key)?'1':'any';if(key==='images'){el.min='3';el.max='33';el.step='1';}if(key==='logEvery')el.min='1';if(key==='trajectoryEvery')el.min='0'}el.value=s[key];el.oninput=()=>{s[key]=opts?el.value:el.value===''?NaN:Number(el.value);updateProtocol()};if(opts)el.onchange=()=>renderProtocol()}
+function renderProtocol(){const root=$('stageList'),editor=$('stageEditor');root.replaceChildren();editor.replaceChildren();$('selectedTokens').replaceChildren();if(!stages.some(s=>s.id===expanded))expanded=null;for(let [i,s] of stages.entries()){let card=node('div','',root);card.setAttribute('role','listitem');card.className='stage'+(expanded===s.id?' active-stage':'');card.ondragover=e=>{e.preventDefault();card.classList.add('target')};card.ondragleave=()=>card.classList.remove('target');card.ondrop=e=>{e.preventDefault();if(toolDrag){let t=toolDrag;toolDrag=null;attachToken(s,t);return}let from=stages.findIndex(x=>x.id===dragId);if(from>=0&&from!==i){let [item]=stages.splice(from,1);stages.splice(i,0,item)}dragId=null;renderProtocol()};let head=node('div','',card);head.className='stagehead';let grip=node('span','⠿',head);grip.className='grip';grip.draggable=true;grip.title='Drag to reorder';grip.ondragstart=e=>{dragId=s.id;e.dataTransfer.setData('text/plain',String(s.id));e.dataTransfer.effectAllowed='move'};grip.ondragend=()=>{dragId=null;document.querySelectorAll('.target').forEach(x=>x.classList.remove('target'))};let toggle=node('button',(expanded===s.id?'▾ ':'▸ ')+(i+1)+'. '+stageNames[s.kind],head);toggle.className='stageToggle';toggle.setAttribute('aria-expanded',String(expanded===s.id));toggle.setAttribute('aria-controls','stageEditor');toggle.onclick=()=>{if(expanded===s.id){expanded=null;renderProtocol();$('stageList').children[i]?.querySelector('.stageToggle')?.focus();}else revealStage(s.id);};function action(text,title,fn,disabled=false){let b=node('button',text,head);b.className='secondary compact';b.title=title;b.setAttribute('aria-label',title);b.disabled=disabled;b.onclick=fn}action('↑','Move up',()=>{[stages[i-1],stages[i]]=[stages[i],stages[i-1]];renderProtocol()},i===0);action('↓','Move down',()=>{[stages[i+1],stages[i]]=[stages[i],stages[i+1]];renderProtocol()},i===stages.length-1);action('⧉','Duplicate',()=>{let copy={...structuredClone(s),id:++stageId};stages.splice(i+1,0,copy);expanded=copy.id;renderProtocol()},MC.hasGC(s.kind)||s.kind==='neb');action('×','Remove',()=>{stages.splice(i,1);if(expanded===s.id)expanded=stages[Math.min(i,stages.length-1)]?.id??null;renderProtocol()});node('small',compactStageSummary(s),card);}const s=stages.find(s=>s.id===expanded);$('nativeDataTools').hidden=!s||standalone(s);if(!s){node('h3','Stage settings',editor);node('p','Select a stage to edit its settings and outputs.',editor);updateProtocol();return;}node('small','Stage '+(stages.indexOf(s)+1),editor).className='stage-overline';node('h3',stageNames[s.kind],editor).tabIndex=-1;
+ if(MC.isMC(s.kind))renderMoveFamilies(editor,{id:'stage-'+s.id+'-moves',kind:s.kind,editing:true,onApply:kind=>replaceMCStage(s,kind)});
+ let fields=node('div','',editor);fields.className='stagefields';function field(key,label,opts){let d=node('div','',fields),l=node('label',label,d),el=node(opts?'select':'input','',d);el.id='stage-'+s.id+'-'+key;l.htmlFor=el.id;if(opts){for(let v of opts){let o=node('option',v,el);o.value=v}}else{el.type='number';el.step=['logEvery','trajectoryEvery'].includes(key)?'1':'any';if(key==='images'){el.min='3';el.max='33';el.step='1';}if(key==='logEvery')el.min='1';if(key==='trajectoryEvery')el.min='0'}el.value=s[key];el.oninput=()=>{s[key]=opts?el.value:el.value===''?NaN:Number(el.value);updateProtocol()};if(opts)el.onchange=()=>renderProtocol()}
 if(s.kind==='neb'){
  field('images','Images (including endpoints)');
  field('spring_eV_A2','Spring constant (eV/Å²)');
@@ -388,9 +437,10 @@ for(const family of availableFamilies){
 }
 for(const [v,t] of Object.entries(stageNames)){if(SF.neb!==null&&v!=='neb')continue;let o=node('option',WF.setupLabels[v]??t,$('newStage'));o.value=v}
 function updateCatalog(reset=false){
- const hybrid=activeFamily==='hybrid',sel=$('newStage'),kinds=WF.groups[activeFamily].kinds;
- $('singleStageSetup').hidden=hybrid;$('hybridSetup').hidden=!hybrid;
+ const hybrid=activeFamily==='hybrid',mc=activeFamily==='mc',sel=$('newStage'),kinds=WF.groups[activeFamily].kinds;
+ $('singleStageSetup').hidden=hybrid||mc;$('hybridSetup').hidden=!hybrid;$('mcSetup').hidden=!mc;
  for(const [family,b] of familyButtons)b.setAttribute('aria-pressed',String(family===activeFamily));
+ if(mc){refreshMCAdd?.();return;}
  if(hybrid)return;
  for(const o of sel.options)o.hidden=!kinds.includes(o.value);
  if(reset||!kinds.includes(sel.value)||sel.selectedOptions[0]?.disabled)sel.value=kinds.find(k=>!sel.querySelector('option[value='+k+']')?.disabled)??'';
@@ -400,29 +450,45 @@ function updateCatalog(reset=false){
  $('addStage').disabled=SF.neb!==null&&stages.some(s=>s.kind==='neb');
  if($('addStage').disabled&&SF.neb!==null)$('familyNote').textContent='This transferred NEB job already contains its single stage.';
 }
-function appendStage(kind){
- const s=makeStage(kind);if(s.kind==='fixed_site_gcmc'){
-  if(stages.some(t=>t.kind==='fixed_site_gcmc'))return;
-  const empty=structure&&Array.from({length:structure.t},(_,i)=>i+1).find(id=>!structure.counts[id]);
-  if(empty)s.interstitial_type=empty;
-  stages.unshift(s);
- }else{
-  if(s.kind==='canonical_swap'&&structure){
-   const populated=Array.from({length:structure.t},(_,i)=>i+1).filter(id=>structure.counts[id]>0);
-   if(populated.length>=2)s.swap_types=populated.slice(0,2);
-  }
-  if(s.kind==='sgc_transmute'&&structure){
-   const reserved=stages.filter(t=>t.kind==='fixed_site_gcmc').map(t=>t.interstitial_type);
-   const eligible=Array.from({length:structure.t},(_,i)=>i+1).filter(id=>!reserved.includes(id));
-   const preferred=eligible.find(id=>structure.counts[id]>0);
-   const chosen=[preferred,...eligible.filter(id=>id!==preferred)].filter(Boolean).slice(0,2);
-   Object.assign(s,MC.rebaseSGC(s,chosen,preferred??chosen[0]));
-  }
-  stages.push(s);
-
+function configureNewMC(s,previous=null){
+ const reserved=reservedFor(previous);
+ if(MC.hasGC(s.kind)){
+  const empty=structure?Array.from({length:structure.t},(_,i)=>i+1).filter(id=>!structure.counts[id]):[];
+  s.interstitial_type=previous&&MC.hasGC(previous.kind)?previous.interstitial_type:empty.length===1?empty[0]:null;
+  if(previous&&MC.hasGC(previous.kind))s.mu_eV=previous.mu_eV;
+ }
+ if(MC.hasSGC(s.kind)){
+  const excluded=reservedElements([...reserved,...(MC.hasGC(s.kind)?[s.interstitial_type]:[])]);
+  if(previous&&MC.hasSGC(previous.kind)){
+   const active=(previous.active_types??[]).filter(t=>!excluded.includes(t));
+   const ref=active.includes(previous.reference_type)?previous.reference_type:active.find(t=>structure?.counts[t]>0)??active[0];
+   Object.assign(s,MC.rebaseSGC(previous,active,ref));
+  }else Object.assign(s,MC.populatedSGC(structure,excluded));
+ }
+ if(s.kind==='canonical_swap'&&structure){
+  const populated=Array.from({length:structure.t},(_,i)=>i+1).filter(id=>structure.counts[id]>0&&!reserved.includes(id));
+  s.swap_types=populated.slice(0,2);
  }
  return s;
 }
+function appendStage(kind){
+ if(MC.hasGC(kind)&&stages.some(t=>MC.hasGC(t.kind)))return;
+ const s=makeStage(kind);
+ if(MC.isMC(kind))configureNewMC(s);
+ if(MC.hasGC(kind))stages.unshift(s);else stages.push(s);
+ return s;
+}
+function replaceMCStage(previous,kind){
+ if(MC.hasGC(kind)&&stages.some(t=>t!==previous&&MC.hasGC(t.kind)))return;
+ const s=configureNewMC({id:previous.id,kind,tokens:[],...structuredClone(defaults[kind]),
+   attempts:previous.attempts,temperature_K:previous.temperature_K,seed:previous.seed},previous);
+ const i=stages.indexOf(previous);stages.splice(i,1);
+ stages.splice(MC.hasGC(kind)?0:i,0,s);
+ revealStage(s.id);
+}
+const refreshMCAdd=availableFamilies.includes('mc')?renderMoveFamilies($('mcSetup'),{id:'mc-add',kind:'canonical_swap',onApply:kind=>{
+ const s=appendStage(kind);if(s)revealStage(s.id);
+}}):null;
 $('newStage').onchange=()=>{
  const family=availableFamilies.find(k=>WF.groups[k].kinds.includes($('newStage').value));
  if(family){activeFamily=family;updateCatalog();}
@@ -493,7 +559,7 @@ async function compileDesign(advance){
   if(errors.length)throw Error(errors.join(' ')+' Use Restore Quick Start protocol or open Custom Build for a different protocol.');
  }
  const old=await DLStore.get(); const id=projectId||String(Date.now());
- const p={schema_version:1,id,data:sourceFile,metadata:meta,configuration_origin:configurationOrigin,design,mcSiteManifest:stages.some(s=>s.kind==='fixed_site_gcmc')?mcSiteManifest:null,mcSiteManifestName,potentialFiles:loaded().map(s=>s.file),job:old?.id===id?old.job:null};
+ const p={schema_version:1,id,data:sourceFile,metadata:meta,configuration_origin:configurationOrigin,design,mcSiteManifest:stages.some(s=>MC.hasGC(s.kind))?mcSiteManifest:null,mcSiteManifestName,potentialFiles:loaded().map(s=>s.file),job:old?.id===id?old.job:null};
  const study=studySettings();if(study){p.studySettings=study;const errors=SFResearchStudy.validate(p);if(errors.length)throw Error(errors.join(' '));}
  if(nebPaths)p.nebPaths=nebPaths;
  const files=await DLCompiler.compile(p,async name=>{const r=await fetch('../src/templates/'+name+'?v=01550');if(!r.ok)throw Error('Cannot load template '+name);return r.text()});
@@ -516,4 +582,4 @@ $('compileInputs').onclick=()=>compileDesign(false);nextLinks.forEach(a=>a.addEv
  await DLStore.put(p);
 }
 window.addEventListener('DOMContentLoaded',()=>{restoreProject().then(()=>{lastDraftSnapshot=JSON.stringify(draftSnapshot());SF.setup(saveDesignerDraft);});});
-</script><script defer src="../src/research-study.js?v=designer1"></script><script defer src="research-workflow.js?v=designer1"></script></body></html>
+</script><script defer src="../src/research-study.js?v=hybrid1"></script><script defer src="research-workflow.js?v=hybrid1"></script></body></html>

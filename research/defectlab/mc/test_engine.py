@@ -249,6 +249,85 @@ thermo 0
         self.assertTrue(summary['ignore_pbc_gb'])
         self.assertEqual(summary['initial_catalog_sites'],summary['final_catalog_sites'])
 
+    def test_hybrid_interleaves_disjoint_kernels_and_preserves_spectators(self):
+        # Ni, Al substitutional pool; a third host type stays fixed, B is empty.
+        data=Path('hybrid.data')
+        data.write_text("""Hybrid LAMMPS fixture
+
+3 atoms
+4 atom types
+
+0 12 xlo xhi
+0 12 ylo yhi
+0 12 zlo zhi
+
+Masses
+
+1 58.69
+2 26.98
+3 10.81
+4 52.00
+
+Atoms # atomic
+
+1 1 3 3 3
+2 2 9 9 9
+3 4 1 1 1
+""")
+        self.lmp.commands_string(f"""clear
+units metal
+atom_style atomic
+boundary p p p
+read_data {data}
+pair_style zero 4.0
+pair_coeff * *
+thermo 0
+""")
+        path=Path(self.manifest([[5,6,7],[6.5,6,7]]))
+        m=json.loads(path.read_text())
+        m.update(host_atom_count=3,host_id_max=3,host_reference=[[1,3,3,3],[2,9,9,9],[3,1,1,1]])
+        path.write_text(json.dumps(m))
+        spec=self.spec('hybrid_sgc_gcmc',active_types=[1,2],reference_type=1,
+                       delta_mu_eV={'1':0.,'2':0.02},interstitial_type=3,mu_eV=-0.02,
+                       site_manifest=str(path),attempts=200,gc_move_fraction=.4,
+                       element_by_type={'1':'Ni','2':'Al','3':'B'})
+        with self.assertRaisesRegex(StageError,'interstitial type cannot be active'):
+            run_stage(self.lmp,{**spec,'active_types':[1,3],'delta_mu_eV':{'1':0.,'3':0.}},'bad-pool')
+        with self.assertRaisesRegex(StageError,'chemically distinct'):
+            run_stage(self.lmp,{**spec,'element_by_type':{'1':'Ni','2':'Al','3':'Al'}},'bad-chemistry')
+        m['host_reference'][0][2]=3.5
+        path.write_text(json.dumps(m))
+        with self.assertRaisesRegex(StageError,'host positions do not match'):
+            run_stage(self.lmp,spec,'wrong-host')
+        m['host_reference'][0][2]=3
+        path.write_text(json.dumps(m))
+        summary=run_stage(self.lmp,spec,'hybrid')
+        with Path('hybrid/moves.csv').open() as handle:
+            rows=list(csv.DictReader(handle))
+        self.assertEqual([int(r['attempt']) for r in rows],list(range(1,201)))
+        sgc=[r for r in rows if r['move_family']=='sgc']
+        gc=[r for r in rows if r['move_family']=='gcmc']
+        self.assertEqual((len(sgc),len(gc)),(summary['sgc_attempts'],summary['gcmc_attempts']))
+        self.assertGreater(sum(a['move_family']!=b['move_family'] for a,b in zip(rows,rows[1:])),10)
+        self.assertEqual({r['atom_id'] for r in sgc},{'1','2'})
+        self.assertEqual({r[k] for r in sgc for k in ('old_type','proposed_type')},{'1','2'})
+        self.assertEqual({r['atom_id'] for r in gc},{'4','5'})
+        self.assertTrue(all(r['site_id'] for r in gc))
+        self.assertEqual({r['proposal'] for r in gc},{'insert','delete'})
+        self.assertEqual({r['decision'] for r in gc},{'accepted','rejected'})
+        self.assertEqual({r['decision'] for r in sgc},{'accepted','rejected'})
+        self.assertTrue(all(q['N_after']==r['N_before'] for q,r in zip(rows,rows[1:])))
+        self.assertGreater(summary['accepted_reinsertions'],0)
+        self.assertEqual(summary['initial_catalog_sites'],summary['final_catalog_sites'])
+        self.assertEqual(summary['type_populations_final']['4'],1)
+        self.assertEqual(summary['type_populations_final']['3'],0)
+        n=self.lmp.get_natoms()
+        self.assertEqual(n,3+summary['final_interstitials'])
+        ids=self.lmp.numpy.extract_atom('id')[:n]
+        types=self.lmp.numpy.extract_atom('type')[:n]
+        self.assertTrue(all(int(t)==3 for i,t in zip(ids,types) if i>3))
+        self.assertEqual(summary['max_position_drift_A'],0)
+
     def test_metropolis_rejected_deletion_restores_identity_position_and_velocity(self):
         self.assertEqual(self.lmp.create_atoms(1,[3],[2],[5,6,7],v=[.1,.2,.3]),1)
         path=self.manifest([[5,6,7]])

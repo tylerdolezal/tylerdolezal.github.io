@@ -23,7 +23,7 @@ function nptSettings(s,b){
  const parameters=couple==='xyz'?'iso '+targets.x+' '+targets.x+' '+damping:axes.map(x=>x+' '+targets[x]+' '+targets[x]+' '+damping).join(' ')+' couple '+couple;
  return {axes,targets,couple,parameters};
 }
-const mcKinds=new Set(['canonical_swap','fixed_site_gcmc','sgc_transmute']);
+const mcKinds=new Set(['canonical_swap','fixed_site_gcmc','sgc_transmute','hybrid_sgc_gcmc']);
 const mcNumber=(v,name,min,max)=>{numeric(v,name,min,true);requireThat(v<=max,name+' exceeds '+max);return v};
 function mcAtoms(text){
  const atoms=new Map(),bounds={};
@@ -87,10 +87,11 @@ async function buildMC(p,d,b,dataText){
    const spec={id,kind:s.kind,attempts:mcNumber(s.attempts,label+'MC attempts',1,2000000),
        temperature_K:numeric(s.temperature_K,label+'MC temperature',Number.MIN_VALUE),seed:mcNumber(s.seed,label+'MC seed',1,2147483647)};
    requireThat(spec.temperature_K>=0.01&&spec.temperature_K<=1e6,label+'MC temperature must be 0.01–1,000,000 K.');
+   const hybrid=s.kind==='hybrid_sgc_gcmc';
    if(s.kind==='canonical_swap'){
     requireThat(Array.isArray(s.swap_types)&&s.swap_types.length===2&&s.swap_types[0]!==s.swap_types[1]&&s.swap_types.every(t=>Number.isSafeInteger(t)&&occupied.has(t)),label+'choose two different populated atom types.');
     spec.swap_types=s.swap_types.slice();
-   }else if(s.kind==='sgc_transmute'){
+   }else if(s.kind==='sgc_transmute'||hybrid){
     const types=s.active_types;
     requireThat(Array.isArray(types)&&types.length>=2&&new Set(types).size===types.length&&
       types.every(t=>Number.isSafeInteger(t)&&t>=1&&t<=input.atomTypes),
@@ -100,6 +101,13 @@ async function buildMC(p,d,b,dataText){
     const elements=types.map(labelOf);
     requireThat(elements.every(e=>/^[A-Z][a-z]?$/.test(e??''))&&new Set(elements).size===types.length,
       label+'each participating type must map to a distinct element in the potential.');
+    if(hybrid){
+      requireThat(!types.includes(s.interstitial_type)&&!elements.includes(labelOf(s.interstitial_type)),
+        label+'the GCMC interstitial element must be excluded from the substitutional pool.');
+      requireThat(typeof s.gc_move_fraction==='number'&&Number.isFinite(s.gc_move_fraction)&&s.gc_move_fraction>0&&s.gc_move_fraction<1,
+        label+'the fraction of fixed-site GCMC attempts must be strictly between 0 and 1.');
+      spec.gc_move_fraction=s.gc_move_fraction;
+    }
     const ref=s.reference_type,mu=s.delta_mu_eV;
     requireThat(types.includes(ref),label+'choose one selected type as the chemical potential reference.');
     requireThat(mu&&typeof mu==='object'&&!Array.isArray(mu)&&Object.keys(mu).length===types.length&&
@@ -110,11 +118,13 @@ async function buildMC(p,d,b,dataText){
     spec.active_types=types.slice();
     spec.reference_type=ref;
     spec.delta_mu_eV=Object.fromEntries(types.map(t=>[t,mu[t]]));
-   }else{
+   }
+   if(s.kind==='fixed_site_gcmc'||hybrid){
     requireThat(i===0&&!catalog,label+'fixed-site GCMC must be first and can appear only once; import the host snapshot used to find sites.');
     requireThat(Number.isSafeInteger(s.interstitial_type)&&s.interstitial_type>0&&s.interstitial_type<=input.atomTypes&&!occupied.has(s.interstitial_type),label+'reserve an unused atom type in the structure and map it to the interstitial element.');
     requireThat(typeof s.mu_eV==='number'&&Number.isFinite(s.mu_eV),label+'effective chemical potential must be numeric (eV).');
     const manifest=mcCatalog(p.mcSiteManifest,input,i,p.metadata);
+    if(hybrid)requireThat(Array.isArray(manifest.host_reference),label+'hybrid SGC/GCMC requires a site catalog with reference coordinates for this exact host.');
     requireThat(/^[A-Z][a-z]?$/.test(labelOf(s.interstitial_type)??''),label+'map the reserved type to an element in the potential.');
     if(manifest.element&&occupied.size===1){
       const hostType=[...occupied][0];

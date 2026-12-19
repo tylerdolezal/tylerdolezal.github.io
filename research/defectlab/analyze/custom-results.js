@@ -116,6 +116,76 @@ function mc(text, summary=null, sampled=false){
  return {type:'mc',label:kinds[type][0],symbol:kinds[type][1],yLabel:kinds[type][2],points,attempts:prior,accepted,excluded,
   logged,confirmed,note,composition,stage:summary?.id??null,temperature:summary?.temperature_K??null,statusSummary:confirmed?'Stage completed as recorded.':''};
 }
+function hybrid(text,s){
+ const active=s?.active_types,dm=s?.delta_mu_eV,counts=s?.type_populations_initial;
+ if(s?.schema!=='simsforge.mc-stage-summary.v1'||s.kind!=='hybrid_sgc_gcmc'||
+    !Array.isArray(active)||active.length<2||active.length>256||new Set(active).size!==active.length||
+    !active.includes(s.reference_type)||active.includes(s.interstitial_type)||!Number.isSafeInteger(s.interstitial_type)||s.interstitial_type<1||
+    dm?.[s.reference_type]!==0||!active.every(t=>Number.isSafeInteger(t)&&t>0&&typeof dm[t]==='number'&&own(counts,t)))
+  fail('Hybrid SGC/GC results need the matching summary and disjoint substitutional and interstitial species.');
+ const mu=number(s.mu_eV),pop=new Map(active.map(t=>[t,int(counts[t])])),activeCount=int(s.active_atom_count,1);
+ if([...pop.values()].reduce((a,b)=>a+b,0)!==activeCount||int(s.host_atoms,1)<activeCount)fail('Hybrid substitutional populations do not sum to the active site count.');
+ const composition={activeCount,reference:s.reference_type,species:active.map(t=>({type:t,label:speciesName(s.element_by_type,t),deltaMu:dm[t],initial:pop.get(t),changes:[{x:0,count:pop.get(t)}]}))};
+ const species=new Map(composition.species.map(sp=>[sp.type,sp]));
+ const cs=csv(text,['attempt','move_family','proposal','decision','atom_id','site_id','old_type','proposed_type','state_type','N_before','N_after',
+  'old_type_count_after','proposed_type_count_after','delta_E_eV','chemical_work_eV','state_E_eV']);
+ const capacity=int(s.initial_catalog_sites,1);
+ let U=number(s.initial_energy_eV),N=int(s.initial_interstitials),chem=[...pop].reduce((a,[t,n])=>a+number(dm[t])*n,0);
+ if(N>capacity)fail('Initial interstitial occupancy exceeds the fixed catalog.');
+ const points=[{x:0,y:U-chem-mu*N}],occupancy=[{x:0,y:N}],occupancyBySite=new Map(),siteAtoms=new Map(),atomSites=new Map();
+ let x=0,sgc=0,gc=0,trans=0,insert=0,del=0,excluded=0;
+ for(const r of cs.rows){
+  const i=int(r('attempt'),1),family=r('move_family'),proposal=r('proposal'),decision=r('decision'),ok=decision==='accepted';
+  const isExcluded=['excluded','rejected_hard_conflict','hard_exclusion'].includes(decision);
+  const u=number(r('state_E_eV')),after=int(r('N_after')),id=int(r('atom_id'),1);let work;
+  if(i!==++x||int(r('N_before'))!==N||after>capacity||(!ok&&decision!=='rejected'&&!isExcluded)||
+     (isExcluded&&family!=='gcmc')||(!ok&&!near(u,U)))fail('Hybrid attempt order, energy, or occupancy does not match the recorded state.');
+  if(family==='sgc'){
+   sgc++;
+   const a=int(r('old_type'),1),b=int(r('proposed_type'),1),t=int(r('state_type'),1);
+   if(proposal!=='transmute'||id>s.host_atoms||N!==after||a===b||!pop.has(a)||!pop.has(b)||pop.get(a)<1||t!==(ok?b:a))
+    fail('A hybrid SGC move left the substitutional species pool or changed interstitial occupancy.');
+   work=number(dm[b])-number(dm[a]);
+   if(ok){
+    trans++;pop.set(a,pop.get(a)-1);pop.set(b,pop.get(b)+1);chem+=work;
+    for(const t of [a,b])species.get(t).changes.push({x,count:pop.get(t)});
+   }
+   if(pop.get(a)!==int(r('old_type_count_after'))||pop.get(b)!==int(r('proposed_type_count_after')))
+    fail('Hybrid SGC population counts disagree with the move log.');
+  }else if(family==='gcmc'){
+   gc++;const site=r('site_id'),dn=proposal==='insert'?1:proposal==='delete'?-1:0;
+   if(!dn||!/^[A-Za-z0-9_.-]{1,128}$/.test(site)||id<=s.host_atoms||id>s.host_atoms+capacity||
+      (siteAtoms.has(site)&&siteAtoms.get(site)!==id)||(atomSites.has(id)&&atomSites.get(id)!==site)||after!==N+(ok?dn:0)||
+      (isExcluded&&dn!==1)||(occupancyBySite.has(site)&&occupancyBySite.get(site)!==(dn===-1)))
+    fail('Hybrid GC site proposal disagrees with the fixed-site occupancy.');
+   if(!occupancyBySite.has(site)&&s.initial_interstitials===0&&dn===-1)fail('A hybrid GC move tried to delete from a previously empty site.');
+   siteAtoms.set(site,id);atomSites.set(id,site);
+   occupancyBySite.set(site,ok?dn===1:dn===-1);
+   if(occupancyBySite.size>capacity)fail('Hybrid GC proposals exceed the fixed catalog size.');
+   work=mu*dn;
+   if(ok){if(dn>0)insert++;else del++;}
+   if(isExcluded)excluded++;
+  }else fail('Unrecognized hybrid MC move family.');
+  if(!near(number(r('chemical_work_eV')),work)||ok&&!near(u-U,number(r('delta_E_eV'))))
+   fail('Hybrid chemical work or accepted energy change disagrees with its move.');
+  if(after!==N)occupancy.push({x,y:after});
+  U=u;N=after;
+  const y=U-chem-mu*N;
+  if(!Number.isFinite(y))fail('The hybrid ensemble potential is not finite.');
+  points.push({x,y});
+ }
+ if(occupancy.at(-1).x<x)occupancy.push({x,y:N});
+ if(x!==s.attempts||sgc!==s.sgc_attempts||gc!==s.gcmc_attempts||
+    !near(U,number(s.final_energy_eV))||N!==s.final_interstitials||trans!==s.accepted_transmutations||
+    insert!==s.accepted_insertions||del!==s.accepted_deletions||
+    [...pop].some(([t,n])=>n!==s.type_populations_final?.[t]))
+  fail('Hybrid final counts and energy do not match the stage summary.');
+ return {type:'mc',label:'Hybrid SGC/GC Monte Carlo',symbol:'U − ΣᵢΔμᵢNᵢ − μₓNₓ',
+  yLabel:'Hybrid ensemble potential (eV)',points,attempts:x,accepted:trans+insert+del,excluded,confirmed:true,
+  stage:s.id,temperature:s.temperature_K,composition,occupancy,interstitial:speciesName(s.element_by_type,s.interstitial_type),
+  kernels:{sgc,gc,trans,insert,del},statusSummary:'Stage completed as recorded.',
+  note:'Substitutional composition excludes the interstitial reservoir. GC occupancy counts only the selected insertion/deletion species.'};
+}
 function compositionPoints(composition,type,lastAttempt){
  const species=composition.species.find(sp=>sp.type===type);
  if(!species)fail('The requested species is not active in this MC result.');
@@ -325,8 +395,10 @@ async function read(dataset){
  if(dataset.kind==='calibration')return calibration(await json(f.get('calibration.json'),'calibration.json'));
  if(dataset.kind==='neb')return neb(await fileText(f.get('neb_profile.csv'),'neb_profile.csv'),await json(f.get('neb_summary.json'),'neb_summary.json'));
  if(dataset.kind==='sampled')return mc(await fileText(f.get('swap-thermo.csv'),'swap-thermo.csv'),null,true);
- return mc(await fileText(f.get('moves.csv'),'moves.csv'),await json(f.get('summary.json'),'summary.json'));
+ const raw=await fileText(f.get('moves.csv'),'moves.csv'), meta=await json(f.get('summary.json'),'summary.json');
+ if(meta?.kind==='hybrid_sgc_gcmc'||raw.slice(0,1000).split(/\r?\n/,1)[0].split(',').includes('move_family'))return hybrid(raw,meta);
+ return mc(raw,meta);
 }
-const api={mc,compositionPoints,calibration,neb,discover,discoverWithBatches,readBatchPath,read};root.SFCustomResults=api;
+const api={mc,hybrid,compositionPoints,calibration,neb,discover,discoverWithBatches,readBatchPath,read};root.SFCustomResults=api;
 if(typeof module!=='undefined')module.exports=api;
 })(globalThis);

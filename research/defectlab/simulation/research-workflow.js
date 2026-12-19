@@ -8,7 +8,12 @@ const getState=()=>window.SFDesignerState?.snapshot?.()??{};
 const element=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e};
 const field=(title,control)=>{const label=element('label',title);label.append(control);return label};
 function makeNumber(name,min,max){const e=element('input');e.type='number';e.min=min;e.max=max;e.step=1;e.id='study-'+name;
- e.oninput=()=>{if(!current)return;current[name]=e.value===''?null:e.valueAsNumber;refresh()};return e}
+ e.oninput=()=>{
+  const value=e.value===''?null:e.valueAsNumber;
+  if(!current){if(name!=='replicas'||value===null)return;current={...lib.defaults(),replicas:value};sync();}
+  else current[name]=value;
+  refresh();
+ };return e}
 function makeSelect(name,items,onChange){const e=element('select');e.id='study-'+name;e.replaceChildren(...items.map(([val,title])=>new Option(title,val)));e.onchange=()=>onChange(e.value);return e}
 function make(){
  const host=ui();if(!host||!lib||view)return;
@@ -19,7 +24,11 @@ function make(){
  const panel=element('div');const grid=element('div');grid.className='grid';
  const intent=makeSelect('intent',[['diagnostics','Run diagnostics'],['csro','Chemical short-range order (CSRO)']],v=>{current.intent=v;sync();refresh()});
  const replicas=makeNumber('replicas',1,20),seed=makeNumber('seed',1,2147483646);
- grid.append(field('Scientific intent',intent),field('Independent replicas',replicas),field('Base random seed',seed));
+ const controls=element('div');controls.className='panelnote';
+ const caption=element('p','Independent replicas repeat the whole protocol from the same starting structure with different random seeds. This option currently supports Python MC, with optional minimization.');
+ caption.className='muted';
+ controls.append(field('Independent replicas',replicas),caption);
+ grid.append(field('Scientific intent',intent),field('Base random seed',seed));
  const options=element('div');options.className='grid';
  const center=makeSelect('center',[],v=>{current.pair[0]=Number(v);refresh()});
  const neighbor=makeSelect('neighbor',[],v=>{current.pair[1]=Number(v);refresh()});
@@ -27,7 +36,7 @@ function make(){
  const burnInSweeps=makeNumber('burnInSweeps',0,1000000),sampleEverySweeps=makeNumber('sampleEverySweeps',1,1000000);
  options.append(field('Central species',center),field('Neighbor species',neighbor),field('Neighbor shell',shell),field('Burn-in (MC sweeps)',burnInSweeps),field('Sample every (MC sweeps)',sampleEverySweeps));
  const note=element('p');note.setAttribute('role','status');const scope=element('p','Replicas start from the same input configuration with different seeds. CSRO is recorded from live atomic identities during canonical sampling; no trajectory import is needed.');
- panel.append(grid,options,scope,note);wrap.append(summary,intro,field('Include a study plan',checkbox),panel);host.replaceChildren(wrap);
+ controls.append(note);panel.append(grid,options,scope);wrap.append(summary,intro,field('Include a study plan',checkbox),panel);host.replaceChildren(controls,wrap);
  view={wrap,host,checkbox,panel,options,note,intent,replicas,seed,center,neighbor,shell,burnInSweeps,sampleEverySweeps};
 }
 function resolve(){
@@ -36,14 +45,14 @@ function resolve(){
  return {x,design};
 }
 function sync(){
- if(!view)return;view.checkbox.checked=!!current;view.panel.hidden=!current;if(!current)return;
+ if(!view)return;view.checkbox.checked=!!current;view.panel.hidden=!current;view.replicas.value=current?.replicas??1;if(!current)return;
  for(const k of ['intent','replicas','seed','shell','burnInSweeps','sampleEverySweeps'])view[k].value=current[k]??'';
 }
 function refresh(){
  make();if(!view)return;
  const {x,design}=resolve();
  view.host.hidden=!!(window.SF?.guided||window.SF?.neb||x.nebPaths||design.protocol?.some(s=>s.kind==='neb'));
- if(!current||view.host.hidden)return;
+ if(!current||view.host.hidden){view.note.textContent='';return;}
  view.options.hidden=current.intent!=='csro';
  if(current.intent==='csro'){
   const map=lib.mapping(design);const last=design.protocol?.at(-1);
@@ -59,6 +68,7 @@ function refresh(){
  const errors=!x.hasConfiguration?['Import a configuration to check study compatibility.']:lib.validate({studySettings:current,design,metadata:x.metadata});
  view.note.textContent=errors.length?errors.join(' '):(current.replicas+' independent '+(current.replicas===1?'replica':'replicas')+' · '+(current.intent==='csro'?'Warren–Cowley CSRO from post-burn-in samples':'record the run for analysis'));
  view.note.className=errors.length?'warn':'ok';
+ view.replicas.setAttribute('aria-invalid',String(errors.some(e=>/replica|base seed/i.test(e))));
 }
 window.SFResearchUI={
  settings:()=>current&&!view?.host.hidden?structuredClone(current):null,

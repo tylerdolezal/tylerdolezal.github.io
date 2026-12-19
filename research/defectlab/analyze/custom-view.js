@@ -155,6 +155,8 @@ function renderMC(r,into){
  const metrics=[['Last attempted move',fmt(r.attempts,14)],['Accepted in imported trace',fmt(r.accepted,14)],
   ['Last '+r.symbol,fmt(r.points.at(-1).y,9)+' eV']];
  if(r.excluded)metrics.push(['Site exclusions',fmt(r.excluded,14)]);
+ if(r.kernels)metrics.push(['SGC accepted / attempts',r.kernels.trans+' / '+r.kernels.sgc],
+    ['GC insertions / deletions',r.kernels.insert+' / '+r.kernels.del],['GC attempts',fmt(r.kernels.gc,14)]);
  if(Number.isFinite(r.temperature))metrics.push(['Temperature',fmt(r.temperature)+' K']);
  if(r.stage!=null)metrics.push(['Stage',String(r.stage)]);
  const toggle=make('input');toggle.type='checkbox';toggle.id='relative-energy';
@@ -162,6 +164,8 @@ function renderMC(r,into){
  const plot=make('div');const paint=()=>plot.replaceChildren(chart(r,toggle.checked));toggle.onchange=paint;paint();
  into.append(headline,box(metrics),label,plot,make('p',r.note+' A trace is a sampling diagnostic, not a free energy or proof of equilibration.'));
  if(r.composition)renderComposition(r,into);
+ if(r.occupancy)into.append(make('h3','Interstitial occupancy'),chart({type:'occupancy',
+  yLabel:r.interstitial+' atoms on fixed sites',symbol:'N',unit:'atoms',step:true,points:r.occupancy}));
 }
 function download(file){
  const url=URL.createObjectURL(file),a=make('a');a.href=url;a.download=file.name;document.body.append(a);a.click();a.remove();

@@ -242,8 +242,9 @@ class SemiGrandCanonical:
               'old_type_count_after','proposed_type_count_after']
     counters = ('from_attempts','to_attempts','from_accepted','to_accepted')
 
-    def __init__(self, state, spec):
+    def __init__(self, state, spec, fixed_sites=None):
         self.state = state
+        self.fixed_sites = fixed_sites
         types = spec.get('active_types')
         require(isinstance(types,(list,tuple)) and len(types)>=2,
                 'SGC requires at least two active LAMMPS atom types')
@@ -260,7 +261,12 @@ class SemiGrandCanonical:
         require(self.mu[self.reference]==0,'SGC reference relative chemical potential must be exactly zero')
         require(math.isfinite(max(self.mu.values())-min(self.mu.values())),
                 'SGC chemical potential differences must be finite')
-        self.ids,self.labels,self.coords = state.arrays()
+        if fixed_sites is None:
+            self.ids,self.labels,self.coords = state.arrays()
+        else:
+            require(fixed_sites.atom_type not in self.types,
+                    'The fixed-site interstitial type cannot be active in SGC')
+            self.ids,self.labels,self.coords = fixed_sites.host_ids,fixed_sites.host_types,fixed_sites.host_xyz
         self.pool = np.flatnonzero(np.isin(self.labels,self.types))
         require(len(self.pool)>0,'SGC requires at least one substitutional atom of an active type')
         self.spectators = np.flatnonzero(~np.isin(self.labels,self.types))
@@ -276,6 +282,11 @@ class SemiGrandCanonical:
         self.pop_last=dict.fromkeys(self.types,1)
 
     def audit(self, expected):
+        if self.fixed_sites is not None:
+            require(np.array_equal(expected[self.spectators],self.spectator_types),
+                    'SGC modified a spectator atom')
+            self.fixed_sites.audit(self.fixed_sites.occupied, host_types=expected)
+            return
         state = self.state
         ids,labels,xyz = state.arrays()
         state.audits += 1
@@ -313,6 +324,8 @@ class SemiGrandCanonical:
         self.species[new]['to_attempts']+=1
         if ln_u<alpha:
             self.labels=expected
+            if self.fixed_sites is not None:
+                self.fixed_sites.host_types=expected
             self._tally_population(old,attempt,-1)
             self._tally_population(new,attempt,+1)
             self.species[old]['from_accepted']+=1
@@ -349,7 +362,8 @@ class SemiGrandCanonical:
                     tally=self.species[t]
                     require(int(final[t])-int(self.initial[t])==tally['to_accepted']-tally['from_accepted'],
                             f'SGC population flow does not balance for type {t}')
-                    mean=(self.pop_sum[t]+self.population[t]*(self.proposals+1-self.pop_last[t]))/self.proposals
+                    mean=((self.pop_sum[t]+self.population[t]*(self.proposals+1-self.pop_last[t]))/self.proposals
+                          if self.proposals else None)
                 else:
                     tally=dict.fromkeys(self.counters,0)
                     mean=int(final[t])
@@ -454,7 +468,7 @@ class FixedSites:
               'delta_E_eV','log_alpha','ln_u','state_E_eV','catalog_size']
     counters = ('insert_attempts','delete_attempts','insert_accepted','delete_accepted','hard_exclusions','reinsertions')
 
-    def __init__(self, state, spec):
+    def __init__(self, state, spec, *, require_host_reference=False):
         self.state = state
         self.atom_type = integer(spec.get('interstitial_type'),'interstitial type')
         require(self.atom_type <= state.ntypes, 'Interstitial type must be available in initialized LAMMPS')
@@ -503,6 +517,20 @@ class FixedSites:
         self.host_ids,self.host_types,self.host_xyz = ids[mask],types[mask],xyz[mask]
         require(len(self.host_ids)==self.n_host and self.host_ids[-1]==self.host_max and
                 np.all(self.host_types!=self.atom_type),'Host ID/count/type layout does not match the catalog')
+        if require_host_reference:
+            ref=manifest.get('host_reference')
+            require(isinstance(ref,list) and len(ref)==self.n_host and
+                    all(isinstance(row,list) and len(row)==4 for row in ref),
+                    'Hybrid MC requires the original host coordinates in the fixed-site catalog')
+            rr=sorted(ref,key=lambda row:integer(row[0],'catalog host atom ID'))
+            require(all(row[0]==int(id_) for row,id_ in zip(rr,self.host_ids)),
+                    'Hybrid MC catalog host IDs do not match initialized host')
+            xyz_ref=np.asarray([[number(v,'catalog host coordinate') for v in row[1:]] for row in rr])
+            dr=self.host_xyz-xyz_ref
+            lengths=(hi-lo)[periodic]
+            dr[:,periodic]-=lengths*np.rint(dr[:,periodic]/lengths)
+            require(np.all(np.abs(dr)<=1e-7),
+                    'Hybrid MC catalog host positions do not match initialized host')
         inserted = ids[~mask]
         require(np.all((inserted > self.host_max)&(inserted<=self.host_max+len(self.keys))),
                 'Found atoms outside the immutable host and reserved site ID ranges')
@@ -514,14 +542,16 @@ class FixedSites:
         self.sum_n = 0
         self.proposals = 0
 
-    def audit(self, occupied):
+    def audit(self, occupied, *, host_types=None):
+        if host_types is None:
+            host_types = self.host_types
         state = self.state
         ids,types,xyz = state.arrays()
         state.audits += 1
         n = self.n_host
         chosen = sorted(occupied)
         require(len(ids)==n+len(chosen) and np.array_equal(ids[:n],self.host_ids) and
-                np.array_equal(types[:n],self.host_types) and np.array_equal(ids[n:],self.reserved[chosen]) and
+                np.array_equal(types[:n],host_types) and np.array_equal(ids[n:],self.reserved[chosen]) and
                 np.all(types[n:]==self.atom_type),'Host/site identity or interstitial occupancy failed audit')
         expected = np.concatenate((self.host_xyz,self.xyz[chosen]))
         state.check_positions(xyz,expected)
@@ -593,8 +623,65 @@ class FixedSites:
                 'rejected_hard_conflicts':sum(q['hard_exclusions'] for q in self.tallies),
                 'accepted_reinsertions':sum(q['reinsertions'] for q in self.tallies),
                 'final_occupancy':occupied,'occupancy_range':[self.min_n,self.max_n],
-                'mean_post_attempt_occupancy':self.sum_n/self.proposals,
+                'mean_post_attempt_occupancy':self.sum_n/self.proposals if self.proposals else None,
                 **({'ignore_pbc_gb':True} if self.ignore_pbc_gb else {})}
+
+
+
+class HybridSGCGCMC:
+    """Two symmetric kernels on the same frozen substitutional/void state.
+
+    A state-independent Bernoulli draw selects the kernel. Thus the two
+    detailed-balance kernels target exp[-beta*(U - sum(delta_mu*N) - mu_I*N_I)]
+    with one temperature and no composition-dependent selection correction.
+    """
+    header = ['attempt','move_family','proposal','decision','atom_id','site_id',
+              'old_type','proposed_type','state_type','N_before','N_after',
+              'old_type_count_after','proposed_type_count_after','delta_E_eV',
+              'chemical_work_eV','log_alpha','ln_u','state_E_eV']
+
+    def __init__(self, state, spec):
+        self.gc_fraction = number(spec.get('gc_move_fraction'),'GC move fraction')
+        require(0 < self.gc_fraction < 1, 'Hybrid GC move fraction must be strictly between 0 and 1')
+        self.gc = FixedSites(state,spec,require_host_reference=True)
+        require(not self.gc.occupied,'Hybrid MC must start from an empty interstitial catalog')
+        self.sgc = SemiGrandCanonical(state,spec,fixed_sites=self.gc)
+        names=spec.get('element_by_type')
+        if names is not None:
+            require(isinstance(names,dict),'Hybrid MC element mapping must be an object')
+            symbols=[names.get(str(t)) for t in (*self.sgc.types,self.gc.atom_type)]
+            require(all(isinstance(v,str) and v for v in symbols) and len(set(symbols))==len(symbols),
+                    'Hybrid MC requires chemically distinct SGC species and GC interstitial')
+
+    @property
+    def labels(self):
+        return self.sgc.labels
+
+    def audit(self, expected):
+        self.sgc.audit(expected)
+
+    def trial(self, attempt, energy, ln_u, rng, temperature):
+        if rng.random() < self.gc_fraction:
+            energy,row=self.gc.trial(attempt,energy,ln_u,rng,temperature)
+            _,site,atom,proposal,decision,before,after,dE,log_alpha,_,_,_=row
+            work=self.gc.mu*(1 if proposal=='insert' else -1)
+            return energy,[attempt,'gcmc',proposal,decision,atom,site,'','','',
+                           before,after,'','',dE,work,log_alpha,ln_u,energy]
+        n=len(self.gc.occupied)
+        # The SGC kernel's occupancy statistic uses its own attempted moves.
+        # The published trace instead keeps global, consecutive attempt IDs.
+        energy,row=self.sgc.trial(self.sgc.proposals+1,energy,ln_u,rng,temperature)
+        _,atom,old,new,current,decision,dE,work,log_alpha,_,_,old_count,new_count=row
+        return energy,[attempt,'sgc','transmute',decision,atom,'',old,new,current,
+                       n,n,old_count,new_count,dE,work,log_alpha,ln_u,energy]
+
+    def finish(self, out):
+        s=self.sgc.finish(out)
+        g=self.gc.finish(out)
+        s['host_mean_after_sgc_attempt_type_populations']=s.pop('mean_post_attempt_type_populations')
+        g['mean_interstitial_occupancy_after_gcmc_attempt']=g.pop('mean_post_attempt_occupancy')
+        return {**s,**g,'gc_move_fraction':self.gc_fraction,
+                'sgc_attempts':self.sgc.proposals,'gcmc_attempts':self.gc.proposals}
 
 
 def run_stage(lmp, spec, output_dir):
@@ -608,7 +695,7 @@ def run_stage(lmp, spec, output_dir):
     stage_id=spec.get('id')
     require(isinstance(stage_id,str) and stage_id.strip(),'MC stage requires an ID')
     kind=spec.get('kind')
-    strategies={'canonical_swap':Canonical,'fixed_site_gcmc':FixedSites,'sgc_transmute':SemiGrandCanonical}
+    strategies={'canonical_swap':Canonical,'fixed_site_gcmc':FixedSites,'sgc_transmute':SemiGrandCanonical,'hybrid_sgc_gcmc':HybridSGCGCMC}
     require(isinstance(kind,str) and kind in strategies,'Unknown MC stage kind')
     attempts=integer(spec.get('attempts'),'attempt count')
     temperature=number(spec.get('temperature_K'),'temperature in K',1e-12)
@@ -651,7 +738,7 @@ def run_stage(lmp, spec, output_dir):
                  'temperature_K':temperature,'seed':seed,'lammps_version':lmp.version(),
                  'initial_energy_eV':initial_energy,'final_energy_eV':energy,'state_audits':state.audits,
                  'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback,**extra}
-        if kind == 'sgc_transmute' and spec.get('element_by_type'):
+        if kind in ('sgc_transmute','hybrid_sgc_gcmc') and spec.get('element_by_type'):
             summary['element_by_type'] = spec['element_by_type']
         _write_json(out/'summary.json',summary)
         return summary
