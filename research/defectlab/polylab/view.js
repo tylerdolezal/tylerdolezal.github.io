@@ -483,7 +483,7 @@ canvas.addEventListener('pointermove',e=>{
   if(pointer?.id!==e.pointerId)return;
   view='orbit';
   for(const v of viewButtons)v.setAttribute('aria-pressed','false');
-  angles=[angles[0]-(e.clientX-pointer.x)*0.01,angles[1]+(e.clientY-pointer.y)*0.01];
+  angles=[angles[0]+(e.clientX-pointer.x)*0.01,angles[1]+(e.clientY-pointer.y)*0.01];
   pointer={x:e.clientX,y:e.clientY,id:e.pointerId};schedule();
 });
 for(const type of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(type,()=>{pointer=null;});

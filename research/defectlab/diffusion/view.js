@@ -157,7 +157,7 @@ function draw(){
  const points=chosen?.waypoints_A??[], local=focused&&points.length>=2;
  const ctr=local?points.reduce((sum,p)=>sum.map((v,i)=>v+p[i]/points.length),[0,0,0]):hi.map((v,i)=>(v+lo[i])/2);
  const [a,b]=angles,sa=Math.sin(a),ca=Math.cos(a),sb=Math.sin(b),cb=Math.cos(b);
- // Match CrystalLab's projection and camera signs for consistent drag controls.
+ // Keep the existing projection and depth order; only the pointer yaw sign changes.
  const rotate=([x,y,z])=>{
   const t=x*sa+y*ca;
   return [x*ca-y*sa,t*sb-z*cb,t*cb+z*sb];
@@ -255,7 +255,7 @@ canvas.addEventListener('pointerdown',e=>{
 canvas.addEventListener('pointermove',e=>{
  if(pointer?.id!==e.pointerId)return;
  for(const v of views)v.setAttribute('aria-pressed','false');
- angles=[angles[0]-(e.clientX-pointer.x)*.01,angles[1]+(e.clientY-pointer.y)*.01];
+ angles=[angles[0]+(e.clientX-pointer.x)*.01,angles[1]+(e.clientY-pointer.y)*.01];
  pointer={x:e.clientX,y:e.clientY,id:e.pointerId};schedule();
 });
 for(const type of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(type,()=>{pointer=null});
