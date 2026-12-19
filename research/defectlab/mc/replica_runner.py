@@ -11,7 +11,7 @@ import tempfile
 STUDY_SCHEMA = 'simsforge.research-study.v1'
 STATUS_SCHEMA = 'simsforge.replica-status.v1'
 MAX_SEED = 2147483647
-MC_KINDS = {'canonical_swap', 'fixed_site_gcmc', 'sgc_transmute', 'hybrid_sgc_gcmc'}
+MC_KINDS = {'canonical_swap', 'fixed_site_gcmc', 'sgc_transmute', 'hybrid_sgc_gcmc', 'hybrid_c_gcmc'}
 INPUT_DIRS = ('configuration', 'potentials', 'sims_file', 'mc')
 
 

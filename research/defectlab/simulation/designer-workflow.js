@@ -3,7 +3,7 @@
 'use strict';
 const groups={
  minimize:{title:'Minimize',glyph:'M12 3v15m-6-6 6 6 6-6M4 21h16',kinds:['minimization']},
- mc:{title:'MC',glyph:'M3 7h14m-4-4 4 4-4 4M21 17H7m4-4-4 4 4 4',kinds:['canonical_swap','sgc_transmute','fixed_site_gcmc','hybrid_sgc_gcmc']},
+ mc:{title:'MC',glyph:'M3 7h14m-4-4 4 4-4 4M21 17H7m4-4-4 4 4 4',kinds:['canonical_swap','sgc_transmute','fixed_site_gcmc','hybrid_sgc_gcmc','hybrid_c_gcmc']},
  md:{title:'MD',glyph:'M2 13h4l3-7 5 12 4-8h4',kinds:['equilibration','dynamics','annealing','relaxation','loading']},
  hybrid:{title:'MC/MD',glyph:'M6 8a7 7 0 0 1 12-2l2 2m-5 0h5V3M18 16a7 7 0 0 1-12 2l-2-2m5 0H4v5',kinds:[]},
  neb:{title:'NEB',glyph:'M3 17c4 0 5-9 9-9s5 9 9 9M3 17h.01M12 8h.01M21 17h.01',kinds:['neb']}

@@ -28,8 +28,8 @@
 <div id="singleStageSetup" class="catalog-config"><label id="catalogLabel" for="newStage">Stage type</label><div class="row"><select id="newStage" aria-label="Stage type"></select><button type="button" id="addStage">+ Add stage</button></div><p id="familyNote" class="catalog-note"></p></div>
 <div id="mcSetup" class="catalog-config" hidden></div><div id="hybridSetup" class="catalog-config" hidden>
  <div class="row pair-controls"><label>MC ensemble<select id="hybridMC" aria-label="MC ensemble"><option value="canonical_swap">Canonical</option><option value="sgc_transmute">Semi-grand</option></select></label><label>MD setup<select id="hybridMD" aria-label="MD setup"><option>NVT</option><option>NPT</option><option>Langevin</option><option>NVE</option></select></label></div>
- <div class="row pair-controls" style="margin-top:6px"><label>Alternating cycles<input id="hybridCycles" type="number" min="1" max="100" step="1" value="3"></label><button type="button" id="addHybrid">+ Add MC/MD tile</button></div>
- <p>Add 1–20 MC → MD pairs to the same run. Edit the individual stages afterward. The Python runner reinitializes MD velocities after each MC stage.</p>
+ <div class="row pair-controls" style="margin-top:6px"><label>Alternating cycles <output id="hybridCycleValue">3</output><input oninput="document.getElementById('hybridCycleValue').textContent=this.value" id="hybridCycles" type="range" min="1" max="100" step="1" value="3"></label><button type="button" id="addHybrid">+ Add MC/MD tile</button></div>
+ <p>Add one repeating MC → MD tile. Configure attempts per handoff and MD duration in its editor. The Python runner reinitializes MD velocities after each MC stage.</p>
  <p id="hybridFeedback" role="status"></p>
 </div><h3 class="sequence-title">Stages in this run</h3><div id="stageList" role="list"></div></section>
 <section class="designer-inspector" id="stageInspector" aria-label="Selected stage settings"><div id="stageEditor"></div>
@@ -246,27 +246,25 @@ function renderMoveFamilies(parent,{id,kind,onApply,editing=false}){
  const box=node('div','',parent);box.className='mc-families';
  if(editing)node('h4','Enabled move families',box);
  const {substitutional,gc}=MC.movesOf(kind),controls=node('div','',box);controls.className='mc-family-grid';
- const label=node('label','Substitutional mode',controls),sel=node('select','',controls);
- label.htmlFor=sel.id=id+'-substitutional';
- for(const [v,t] of [['off','Off'],['canonical','Canonical swaps'],['semi-grand','Semi-grand transmutations']]){
-  const option=node('option',t,sel);option.value=v;
+ const sel={value:substitutional},check={checked:gc};
+ const choices=node('div','',controls);choices.className='ensemble-tiles';
+ for(const [v,t] of [['off','Off'],['canonical','Canonical'],['semi-grand','Semi-grand']]){
+  const button=node('button',t,choices);button.type='button';button.dataset.mode=v;button.setAttribute('aria-pressed',String(v===sel.value));button.onclick=()=>{sel.value=v;for(const b of choices.children)b.setAttribute('aria-pressed',String(b.dataset.mode===v));refresh();};
  }
- sel.value=substitutional;
- const gcLabel=node('label','',controls);gcLabel.className='mc-family-toggle';
- const check=node('input','',gcLabel);check.type='checkbox';check.id=id+'-gc';
- check.checked=gc;gcLabel.htmlFor=check.id;node('span','Fixed-site GC insertion/deletion',gcLabel);
+ const gcButton=node('button','Grand canonical · insertion / deletion',controls);gcButton.type='button';gcButton.className='ensemble-choice';gcButton.setAttribute('aria-pressed',String(gc));gcButton.onclick=()=>{check.checked=!check.checked;gcButton.setAttribute('aria-pressed',String(check.checked));refresh();};
  const tip=node('p','',box);tip.id=id+'-help';tip.className='muted';tip.setAttribute('role','status');
- sel.setAttribute('aria-describedby',tip.id);check.setAttribute('aria-describedby',tip.id);
+
  const apply=node('button',editing?'Apply move families':'+ Add MC stage',box);apply.type='button';
  function refresh(){
   const chosen=MC.kindForMoves(sel.value,check.checked);
+  const paired=editing&&stages.find(t=>t.id===expanded)?.pairRole==='mc';
   const otherGC=stages.some(t=>MC.hasGC(t.kind)&&(!editing||t.id!==expanded));
-  tip.textContent=sel.value==='canonical'&&check.checked?'Canonical swaps cannot share a stage with fixed-site GC. Choose semi-grand, or turn one family off.':
-   !chosen?'Enable at least one move family.':
+  tip.textContent=
+   !chosen?'Enable at least one move family.':paired&&MC.hasGC(chosen)?'Fixed-site GC cannot alternate with moving MD coordinates yet. Use a standalone MC tile.':
    MC.hasGC(chosen)&&otherGC?'This run already has a stage with fixed-site GC. Only one is allowed.':
-   chosen==='hybrid_sgc_gcmc'?'Both families share one MC schedule. This stage will run first on the already-relaxed host.':
+   (chosen==='hybrid_sgc_gcmc'||chosen==='hybrid_c_gcmc')?'Both families share one MC schedule. This stage will run first on the already-relaxed host.':
    MC.hasGC(chosen)?'This stage will run first on the already-relaxed host.':'The selected substitutions conserve the total atom count.';
-  apply.disabled=!chosen||editing&&chosen===kind||MC.hasGC(chosen)&&otherGC;
+  apply.disabled=!chosen||paired&&MC.hasGC(chosen)||editing&&chosen===kind||MC.hasGC(chosen)&&otherGC;
  }
  sel.onchange=check.onchange=refresh;
  apply.onclick=()=>{const chosen=MC.kindForMoves(sel.value,check.checked);if(chosen&&!apply.disabled)onApply(chosen);};
@@ -297,11 +295,11 @@ function renderMCFields(fields,s){
   };
   if(config.types)el.onchange=update;else el.oninput=update;
  }
- field('MC attempts','attempts',{integer:true,min:1,max:MC.limits.maxAttempts});
+ field(s.pairRole?'MC attempts per handoff':'MC attempts','attempts',{integer:true,min:1,max:MC.limits.maxAttempts});
  field('MC temperature (K)','temperature_K',{min:0.01,max:1e6});
  field('MC random seed','seed',{integer:true,min:1,max:MC.limits.maxSeed});
  const ids=structure?Array.from({length:structure.t},(_,i)=>i+1):[];
- if(s.kind==='canonical_swap'){
+ if(MC.hasC(s.kind)){
   for(let i=0;i<2;i++)field('Swap species '+(i+1),'swap_type_'+i,{
     types:ids.filter(id=>structure.counts[id]>0&&!reservedFor(s).includes(id)),get:()=>s.swap_types?.[i],
     set:n=>{s.swap_types=[...(s.swap_types??[NaN,NaN])];s.swap_types[i]=n;}
@@ -322,8 +320,8 @@ function renderMCFields(fields,s){
    renderProtocol();$(prefix+'interstitial_type')?.focus();
   }});
   field('Effective chemical potential (eV)','mu_eV');
-  if(s.kind==='hybrid_sgc_gcmc')field('Fixed-site GC proposal fraction','gc_move_fraction',{min:0,max:1});
-  node('small',s.kind==='hybrid_sgc_gcmc'?'A fraction strictly between 0 and 1 sets the share of proposals for insertion/deletion. The remainder are substitutional transmutations.':'Insertion/deletion flips the occupancy of fixed positions for one species.',fields).className='mc-note';
+  if(MC.hasGC(s.kind)&&s.kind!=='fixed_site_gcmc'){const d=node('div','',fields),l=node('label','GC move share · '+Math.round(s.gc_move_fraction*100)+'%',d),r=node('input','',d);r.type='range';r.min=1;r.max=99;r.value=s.gc_move_fraction*100;r.oninput=()=>{s.gc_move_fraction=Number(r.value)/100;l.textContent='GC move share · '+r.value+'%';updateProtocol()};}
+  node('small',s.kind!=='fixed_site_gcmc'?'A fraction strictly between 0 and 1 sets the share of proposals for insertion/deletion. The remainder are substitutional moves.':'Insertion/deletion flips the occupancy of fixed positions for one species.',fields).className='mc-note';
   node('small','Use an already-relaxed host with empty sites. The effective μ is absolute for the inserted species, not a relative substitutional difference or a gas pressure.',fields).className='mc-note';
  }
 }
@@ -412,9 +410,9 @@ function revealStage(id){
  if(matchMedia('(max-width:720px)').matches)title?.scrollIntoView({block:'nearest'});
 }
 function renderProtocol(){const root=$('stageList'),editor=$('stageEditor');root.replaceChildren();editor.replaceChildren();$('selectedTokens').replaceChildren();if(!stages.some(s=>s.id===expanded))expanded=null;for(let [i,s] of stages.entries()){if(s.pairRole==='md')continue;const paired=s.pairRole==='mc',width=paired?2:1;let card=node('div','',root);card.setAttribute('role','listitem');card.className='stage'+(expanded===s.id?' active-stage':'');card.ondragover=e=>{e.preventDefault();card.classList.add('target')};card.ondragleave=()=>card.classList.remove('target');card.ondrop=e=>{e.preventDefault();if(toolDrag){let t=toolDrag;toolDrag=null;attachToken(s,t);return}let from=stages.findIndex(x=>x.id===dragId);if(from>=0&&from!==i){let [item]=stages.splice(from,1);stages.splice(i,0,item)}dragId=null;renderProtocol()};let head=node('div','',card);head.className='stagehead';let grip=node('span','⠿',head);grip.className='grip';grip.draggable=!stages.some(x=>x.pairRole);grip.title='Drag to reorder';grip.ondragstart=e=>{dragId=s.id;e.dataTransfer.setData('text/plain',String(s.id));e.dataTransfer.effectAllowed='move'};grip.ondragend=()=>{dragId=null;document.querySelectorAll('.target').forEach(x=>x.classList.remove('target'))};let toggle=node('button',(expanded===s.id?'▾ ':'▸ ')+(Array.from(root.children).length)+'. '+(paired?'MC/MD · '+s.cycles+' cycles':stageNames[s.kind]),head);toggle.className='stageToggle';toggle.setAttribute('aria-expanded',String(expanded===s.id));toggle.setAttribute('aria-controls','stageEditor');toggle.onclick=()=>{if(expanded===s.id){expanded=null;renderProtocol();$('stageList').children[i]?.querySelector('.stageToggle')?.focus();}else revealStage(s.id);};function action(text,title,fn,disabled=false){let b=node('button',text,head);b.className='secondary compact';b.title=title;b.setAttribute('aria-label',title);b.disabled=disabled;b.onclick=fn}action('↑','Move up',()=>{const prev=stages[i-1]?.pairRole==='md'?2:1;const items=stages.splice(i,width);stages.splice(i-prev,0,...items);renderProtocol()},i===0);action('↓','Move down',()=>{const next=stages[i+width]?.pairRole==='mc'?2:1;const items=stages.splice(i,width);stages.splice(i+next,0,...items);renderProtocol()},i+width===stages.length);action('⧉','Duplicate',()=>{let copy={...structuredClone(s),id:++stageId};stages.splice(i+1,0,copy);expanded=copy.id;renderProtocol()},paired||MC.hasGC(s.kind)||s.kind==='neb');action('×','Remove',()=>{stages.splice(i,width);if(expanded===s.id||paired)expanded=stages[Math.min(i,stages.length-1)]?.id??null;renderProtocol()});node('small',paired?compactStageSummary(s)+' → '+compactStageSummary(stages[i+1]):compactStageSummary(s),card);if(paired){const b=node('button','Edit MD',card);b.type='button';b.className='secondary compact';b.onclick=()=>revealStage(stages[i+1].id);}}const s=stages.find(s=>s.id===expanded);$('nativeDataTools').hidden=!s||standalone(s);if(!s){node('h3','Stage settings',editor);node('p','Select a stage to edit its settings and outputs.',editor);updateProtocol();return;}node('small','Stage '+(stages.indexOf(s)+1),editor).className='stage-overline';node('h3',stageNames[s.kind],editor).tabIndex=-1;
- if(s.pairRole==='mc'){const l=node('label','Repeat MC → MD cycles',editor),e=node('input','',l);e.type='number';e.min=1;e.max=100;e.step=1;e.value=s.cycles;e.onchange=()=>{s.cycles=e.valueAsNumber;renderProtocol()};}
- if(MC.isMC(s.kind)&&!s.pairRole)renderMoveFamilies(editor,{id:'stage-'+s.id+'-moves',kind:s.kind,editing:true,onApply:kind=>replaceMCStage(s,kind)});
- let fields=node('div','',editor);fields.className='stagefields';function field(key,label,opts){let d=node('div','',fields),l=node('label',label,d),el=node(opts?'select':'input','',d);el.id='stage-'+s.id+'-'+key;l.htmlFor=el.id;if(opts){for(let v of opts){let o=node('option',v,el);o.value=v}}else{el.type='number';el.step=['logEvery','trajectoryEvery'].includes(key)?'1':'any';if(key==='images'){el.min='3';el.max='33';el.step='1';}if(key==='logEvery')el.min='1';if(key==='trajectoryEvery')el.min='0'}el.value=s[key];el.oninput=()=>{s[key]=opts?el.value:el.value===''?NaN:Number(el.value);updateProtocol()};if(opts)el.onchange=()=>renderProtocol()}
+ if(s.pairRole==='mc'){const l=node('label','Repeat MC → MD cycles',editor),e=node('input','',l);e.type='range';e.min=1;e.max=100;e.step=1;e.value=s.cycles;const count=node('span',' '+s.cycles,l);e.oninput=()=>{count.textContent=' '+e.value;s.cycles=e.valueAsNumber;updateProtocol()};e.onchange=()=>renderProtocol();}
+ if(MC.isMC(s.kind))renderMoveFamilies(editor,{id:'stage-'+s.id+'-moves',kind:s.kind,editing:true,onApply:kind=>replaceMCStage(s,kind)});
+ let fields=node('div','',editor);fields.className='stagefields';function field(key,label,opts){let d=node('div','',fields),l=node('label',label,d);if(opts&&key==='ensemble'){d.className='wide-field';const g=node('div','',d);g.className='ensemble-tiles';for(const v of opts){const b=node('button',v,g);b.type='button';b.setAttribute('aria-pressed',String(s[key]===v));b.onclick=()=>{s[key]=v;renderProtocol()};}return;}let el=node(opts?'select':'input','',d);el.id='stage-'+s.id+'-'+key;l.htmlFor=el.id;if(opts){for(let v of opts){let o=node('option',v,el);o.value=v}}else{el.type='number';el.step=['logEvery','trajectoryEvery'].includes(key)?'1':'any';if(key==='images'){el.min='3';el.max='33';el.step='1';}if(key==='logEvery')el.min='1';if(key==='trajectoryEvery')el.min='0'}el.value=s[key];el.oninput=()=>{s[key]=opts?el.value:el.value===''?NaN:Number(el.value);updateProtocol()};if(opts)el.onchange=()=>renderProtocol()}
 if(s.kind==='neb'){
  field('images','Images (including endpoints)');
  field('spring_eV_A2','Spring constant (eV/Å²)');
@@ -439,15 +437,19 @@ for(const family of availableFamilies){
  familyButtons.set(family,b);
 }
 for(const [v,t] of Object.entries(stageNames)){if(SF.neb!==null&&v!=='neb')continue;let o=node('option',WF.setupLabels[v]??t,$('newStage'));o.value=v}
+function syncChoiceTiles(select){
+ let g=document.getElementById(select.id+'-tiles');if(!g){g=node('div','',select.parentElement);g.id=select.id+'-tiles';g.className='ensemble-tiles';select.hidden=true;}
+ g.replaceChildren();for(const o of select.options){if(o.hidden)continue;const b=node('button',o.textContent,g);b.type='button';b.disabled=o.disabled;b.setAttribute('aria-pressed',String(select.value===o.value));b.onclick=()=>{select.value=o.value;select.dispatchEvent(new Event('change'));syncChoiceTiles(select);};}
+}
 function updateCatalog(reset=false){
  const hybrid=activeFamily==='hybrid',mc=activeFamily==='mc',sel=$('newStage'),kinds=WF.groups[activeFamily].kinds;
  $('singleStageSetup').hidden=hybrid||mc;$('hybridSetup').hidden=!hybrid;$('mcSetup').hidden=!mc;
  for(const [family,b] of familyButtons)b.setAttribute('aria-pressed',String(family===activeFamily));
  if(mc){refreshMCAdd?.();return;}
- if(hybrid)return;
+ if(hybrid){syncChoiceTiles($('hybridMC'));syncChoiceTiles($('hybridMD'));return;}
  for(const o of sel.options)o.hidden=!kinds.includes(o.value);
  if(reset||!kinds.includes(sel.value)||sel.selectedOptions[0]?.disabled)sel.value=kinds.find(k=>!sel.querySelector('option[value='+k+']')?.disabled)??'';
- $('familyNote').textContent=familyNote[activeFamily]??'';
+ syncChoiceTiles(sel);$('familyNote').textContent=familyNote[activeFamily]??'';
  $('catalogLabel').textContent=activeFamily==='mc'?'MC ensemble to add':activeFamily==='md'?'MD stage to add':'Stage to add';
  $('addStage').textContent=activeFamily==='neb'&&SF.neb===null?'Open DiffusionLab':'+ Add stage';
  $('addStage').disabled=SF.neb!==null&&stages.some(s=>s.kind==='neb');
@@ -468,9 +470,9 @@ function configureNewMC(s,previous=null){
    Object.assign(s,MC.rebaseSGC(previous,active,ref));
   }else Object.assign(s,MC.populatedSGC(structure,excluded));
  }
- if(s.kind==='canonical_swap'&&structure){
+ if(MC.hasC(s.kind)&&structure){
   const populated=Array.from({length:structure.t},(_,i)=>i+1).filter(id=>structure.counts[id]>0&&!reserved.includes(id));
-  s.swap_types=populated.slice(0,2);
+  s.swap_types=previous&&MC.hasC(previous.kind)?previous.swap_types.slice():populated.slice(0,2);
  }
  return s;
 }
@@ -484,9 +486,9 @@ function appendStage(kind){
 function replaceMCStage(previous,kind){
  if(MC.hasGC(kind)&&stages.some(t=>t!==previous&&MC.hasGC(t.kind)))return;
  const s=configureNewMC({id:previous.id,kind,tokens:[],...structuredClone(defaults[kind]),
-   attempts:previous.attempts,temperature_K:previous.temperature_K,seed:previous.seed,snapshot_every:previous.snapshot_every??1000},previous);
+   pairRole:previous.pairRole,cycles:previous.cycles,attempts:previous.attempts,temperature_K:previous.temperature_K,seed:previous.seed,snapshot_every:previous.snapshot_every??1000},previous);
  const i=stages.indexOf(previous);stages.splice(i,1);
- stages.splice(MC.hasGC(kind)?0:i,0,s);
+ stages.splice(previous.pairRole?i:MC.hasGC(kind)?0:i,0,s);
  revealStage(s.id);
 }
 const refreshMCAdd=availableFamilies.includes('mc')?renderMoveFamilies($('mcSetup'),{id:'mc-add',kind:'canonical_swap',onApply:kind=>{

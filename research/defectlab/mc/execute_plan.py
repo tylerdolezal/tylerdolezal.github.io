@@ -9,20 +9,20 @@ import traceback
 THERMO = ('thermo_style custom step atoms temp pe ke etotal v_dl_pepa v_dl_etpa '
           'press pxx pyy pzz pxy pxz pyz vol lx ly lz')
 FORMAT = 'thermo_modify norm no flush yes lost error format float %.12g'
-KINDS = {'canonical_swap', 'fixed_site_gcmc', 'sgc_transmute', 'hybrid_sgc_gcmc'}
+KINDS = {'canonical_swap', 'fixed_site_gcmc', 'sgc_transmute', 'hybrid_sgc_gcmc', 'hybrid_c_gcmc'}
 
 
 def sgc_element_metadata(stage, design):
     """Recover chemical labels from the same mapping used to export the potential."""
     manual = (design.get('potential') or {}).get('manual') or {}
     mapping = manual.get('atom_type_mapping')
-    active = stage.get('active_types')
+    active = stage.get('swap_types') if stage.get('kind') == 'hybrid_c_gcmc' else stage.get('active_types')
     if not isinstance(mapping, list) or not isinstance(active, list) or not active:
         return {}
     if any(type(t) is not int or not 1 <= t <= len(mapping) for t in active):
         return {}
     active = active.copy()
-    if stage.get('kind') == 'hybrid_sgc_gcmc':
+    if stage.get('kind') in ('hybrid_sgc_gcmc','hybrid_c_gcmc'):
         interstitial = stage.get('interstitial_type')
         if type(interstitial) is not int or not 1 <= interstitial <= len(mapping) or interstitial in active:
             return {}
@@ -62,8 +62,8 @@ def main():
         raise RuntimeError('Unsafe stage ID.')
     if not any(s.get('kind') in KINDS for s in stages):
         raise RuntimeError('No compiled Monte Carlo stages.')
-    fixed=[i for i,s in enumerate(stages) if s.get('kind') in ('fixed_site_gcmc','hybrid_sgc_gcmc')]
-    if any(s.get('kind')=='hybrid_sgc_gcmc' for s in stages) and fixed != [0]:
+    fixed=[i for i,s in enumerate(stages) if s.get('kind') in ('fixed_site_gcmc','hybrid_sgc_gcmc','hybrid_c_gcmc')]
+    if any(s.get('kind') in ('hybrid_sgc_gcmc','hybrid_c_gcmc') for s in stages) and fixed != [0]:
         raise RuntimeError('The hybrid MC stage must be first and the only fixed-site GC stage.')
     results = Path('results')
     results.mkdir(exist_ok=True)
@@ -95,10 +95,10 @@ def main():
                 dest = results/('mc_'+id_)
                 lmp.command('log results/mc_engine_'+id_+'.log')
                 spec = stage
-                if kind in ('sgc_transmute','hybrid_sgc_gcmc'):
+                if kind in ('sgc_transmute','hybrid_sgc_gcmc','hybrid_c_gcmc'):
                     element_data=sgc_element_metadata(stage, config.get('design') or {})
-                    if kind == 'hybrid_sgc_gcmc' and not element_data:
-                        raise RuntimeError('The hybrid job needs distinct potential element names for the SGC pool and GC interstitial.')
+                    if kind in ('hybrid_sgc_gcmc','hybrid_c_gcmc') and not element_data:
+                        raise RuntimeError('The hybrid job needs distinct potential element names for the substitutional pool and GC interstitial.')
                     spec = {**stage, **element_data}
                 if objective.get('id') == 'csro' and objective.get('stageId') == id_:
                     system=study.get('system') or {}

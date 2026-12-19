@@ -373,3 +373,26 @@ thermo 0
 
 if __name__=='__main__':
     unittest.main()
+
+class CanonicalGCUnitTests(unittest.TestCase):
+    def test_canonical_kernel_preserves_host_counts_with_occupied_gc_site(self):
+        from mc.engine import Canonical
+        import random
+        state=IdealLattice()
+        state.ids=np.array([1,4,5]);state.types=np.array([4,9,2]);state.positions=np.array([[0.,1.,2.],[3.,4.,5.],[6.,7.,8.]])
+        def swap(a,b):
+            i,j=[int(np.where(state.ids==x)[0][0]) for x in (a,b)]
+            state.types[i],state.types[j]=state.types[j],state.types[i]
+        state.swap=swap
+        class Sites:
+            host_ids=state.ids[:2].copy();host_types=state.types[:2].copy();host_xyz=state.positions[:2].copy();occupied={0}
+            def audit(self,occupied,host_types=None):
+                np.testing.assert_array_equal(state.types[:2],host_types)
+                assert state.types[2]==2 and occupied=={0}
+        sites=Sites();kernel=Canonical(state,{'swap_types':[4,9]},fixed_sites=sites)
+        rng=random.Random(1)
+        for i in range(20):
+            kernel.trial(i+1,0.,-1.,rng,900.)
+            np.testing.assert_array_equal(sites.host_types,state.types[:2])
+            assert sorted(state.types[:2])==[4,9]
+        self.assertEqual(kernel.accepted,20)

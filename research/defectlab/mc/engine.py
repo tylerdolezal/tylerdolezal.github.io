@@ -180,21 +180,26 @@ class Canonical:
     header = ['attempt','atom_id_1','atom_type_1_before','atom_id_2','atom_type_2_before',
               'decision','delta_E_eV','log_alpha','ln_u','state_E_eV']
 
-    def __init__(self, state, spec):
+    def __init__(self, state, spec, fixed_sites=None):
         self.state = state
+        self.fixed_sites = fixed_sites
         types = spec.get('swap_types')
         require(isinstance(types, (list, tuple)) and len(types) == 2,
                 'Canonical atom swap requires exactly two type IDs')
         self.types = tuple(integer(t, 'swap type') for t in types)
         require(self.types[0] != self.types[1] and max(self.types) <= state.ntypes,
                 'Swap types must be distinct types in the initialized system')
-        self.ids, self.labels, self.coords = state.arrays()
+        self.ids, self.labels, self.coords = state.arrays() if fixed_sites is None else (fixed_sites.host_ids, fixed_sites.host_types, fixed_sites.host_xyz)
         require(all(np.any(self.labels == t) for t in self.types), 'Both swap types must already exist')
         self.all_types = np.bincount(self.labels, minlength=state.ntypes + 1)
         self.accepted = self.rejected = 0
 
     def audit(self, expected):
         state = self.state
+        if self.fixed_sites is not None:
+            self.fixed_sites.audit(self.fixed_sites.occupied, host_types=expected)
+            require(np.array_equal(np.bincount(expected,minlength=state.ntypes+1),self.all_types),'Canonical host populations changed')
+            return
         ids, labels, xyz = state.arrays()
         state.audits += 1
         require(np.array_equal(ids, self.ids) and np.array_equal(labels, expected) and
@@ -217,6 +222,8 @@ class Canonical:
         if ln_u < alpha:
             self.accepted += 1
             self.labels = expected
+            if self.fixed_sites is not None:
+                self.fixed_sites.host_types = expected
             energy, decision = trial_energy, 'accepted'
         else:
             state.swap(a, b)
@@ -684,6 +691,34 @@ class HybridSGCGCMC:
                 'sgc_attempts':self.sgc.proposals,'gcmc_attempts':self.gc.proposals}
 
 
+class HybridCanonicalGCMC(HybridSGCGCMC):
+    def __init__(self,state,spec):
+        self.gc_fraction=number(spec.get('gc_move_fraction'),'GC move fraction')
+        require(0<self.gc_fraction<1,'Invalid GC move fraction')
+        self.gc=FixedSites(state,spec,require_host_reference=True)
+        require(not self.gc.occupied,'Start with empty interstitial sites')
+        self.sgc=Canonical(state,spec,fixed_sites=self.gc)
+        require(self.gc.atom_type not in self.sgc.types,'GC type cannot be swapped')
+        names=spec.get('element_by_type')
+        if names is not None:
+            require(isinstance(names,dict),'Hybrid element mapping must be an object')
+            labels=[names.get(str(t)) for t in (*self.sgc.types,self.gc.atom_type)]
+            require(all(isinstance(v,str) and v for v in labels) and len(set(labels))==len(labels),'Hybrid species must be chemically distinct')
+
+    def trial(self,attempt,energy,ln_u,rng,temperature):
+        if rng.random()<self.gc_fraction:
+            energy,row=self.gc.trial(attempt,energy,ln_u,rng,temperature)
+            _,site,atom,proposal,decision,before,after,dE,alpha,_,_,_=row
+            return energy,[attempt,'gcmc',proposal,decision,atom,site,'','','',before,after,'','',dE,self.gc.mu*(1 if proposal=='insert' else -1),alpha,ln_u,energy]
+        energy,row=self.sgc.trial(attempt,energy,ln_u,rng,temperature)
+        _,a,t,b,u,decision,dE,alpha,_,_=row
+        n=len(self.gc.occupied)
+        return energy,[attempt,'canonical','swap',decision,a,'',t,u,u if decision=='accepted' else t,n,n,int(self.sgc.all_types[t]),int(self.sgc.all_types[u]),dE,0,alpha,ln_u,energy]
+
+    def finish(self,out):
+        return {**self.sgc.finish(out),**self.gc.finish(out),'gc_move_fraction':self.gc_fraction,'canonical_attempts':self.sgc.accepted+self.sgc.rejected,'gcmc_attempts':self.gc.proposals}
+
+
 def run_stage(lmp, spec, output_dir):
     """Run one audited MC stage; raises on failure and does not close LAMMPS.
 
@@ -695,7 +730,7 @@ def run_stage(lmp, spec, output_dir):
     stage_id=spec.get('id')
     require(isinstance(stage_id,str) and stage_id.strip(),'MC stage requires an ID')
     kind=spec.get('kind')
-    strategies={'canonical_swap':Canonical,'fixed_site_gcmc':FixedSites,'sgc_transmute':SemiGrandCanonical,'hybrid_sgc_gcmc':HybridSGCGCMC}
+    strategies={'canonical_swap':Canonical,'fixed_site_gcmc':FixedSites,'sgc_transmute':SemiGrandCanonical,'hybrid_sgc_gcmc':HybridSGCGCMC,'hybrid_c_gcmc':HybridCanonicalGCMC}
     require(isinstance(kind,str) and kind in strategies,'Unknown MC stage kind')
     attempts=integer(spec.get('attempts'),'attempt count')
     snapshot_every=integer(spec.get('snapshot_every',0),'snapshot interval',0)
@@ -741,7 +776,7 @@ def run_stage(lmp, spec, output_dir):
                  'temperature_K':temperature,'seed':seed,'lammps_version':lmp.version(),
                  'initial_energy_eV':initial_energy,'final_energy_eV':energy,'state_audits':state.audits,
                  'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback,**extra}
-        if kind in ('sgc_transmute','hybrid_sgc_gcmc') and spec.get('element_by_type'):
+        if kind in ('sgc_transmute','hybrid_sgc_gcmc','hybrid_c_gcmc') and spec.get('element_by_type'):
             summary['element_by_type'] = spec['element_by_type']
         _write_json(out/'summary.json',summary)
         return summary

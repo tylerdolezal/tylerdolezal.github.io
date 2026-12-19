@@ -1,7 +1,7 @@
 /* Manifest shared by Simulation Designer and the local Job Builder. */
 (function(root){
 'use strict';
-const mc=new Set(['canonical_swap','sgc_transmute','fixed_site_gcmc','hybrid_sgc_gcmc']);
+const mc=new Set(['canonical_swap','sgc_transmute','fixed_site_gcmc','hybrid_sgc_gcmc','hybrid_c_gcmc']);
 const canon='canonical_swap', MAX_SEED=2147483646, MAX_CSRO_ATOMS=8192;
 const def=()=>({intent:'diagnostics',replicas:1,seed:47291,pair:[],shell:1,burnInSweeps:20,sampleEverySweeps:1});
 const integer=(x,min,max)=>Number.isSafeInteger(x)&&x>=min&&x<=max;

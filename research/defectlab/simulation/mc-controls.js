@@ -1,24 +1,26 @@
 /* Validation and labels for the discrete Python Monte Carlo stage controls. */
 (function (root){
 'use strict';
-const names=Object.freeze({canonical_swap:'Canonical identity swaps (MC)',sgc_transmute:'Semi-grand transmutation (SGC MC)',fixed_site_gcmc:'Fixed-site insertion / deletion (GCMC)',hybrid_sgc_gcmc:'Semi-grand + fixed-site GC (MC)'});
+const names=Object.freeze({canonical_swap:'Canonical identity swaps (MC)',sgc_transmute:'Semi-grand transmutation (SGC MC)',fixed_site_gcmc:'Fixed-site insertion / deletion (GCMC)',hybrid_c_gcmc:'Canonical + fixed-site GC (MC)',hybrid_sgc_gcmc:'Semi-grand + fixed-site GC (MC)'});
 const limits=Object.freeze({maxAttempts:2000000,maxSeed:2147483647,maxCatalogBytes:20*1024*1024});
 const defaults=Object.freeze({
   canonical_swap:Object.freeze({attempts:10000,temperature_K:900,seed:492845,swap_types:Object.freeze([1,2])}),
   sgc_transmute:Object.freeze({attempts:10000,temperature_K:900,seed:492845,
     active_types:Object.freeze([1,2]),reference_type:1,delta_mu_eV:Object.freeze({1:0})}),
   fixed_site_gcmc:Object.freeze({attempts:10000,temperature_K:900,seed:492845,interstitial_type:2,mu_eV:null}),
+  hybrid_c_gcmc:Object.freeze({attempts:10000,temperature_K:900,seed:492845,swap_types:Object.freeze([1,2]),interstitial_type:null,mu_eV:null,gc_move_fraction:.5}),
   hybrid_sgc_gcmc:Object.freeze({attempts:10000,temperature_K:900,seed:492845,active_types:Object.freeze([1,2]),reference_type:1,delta_mu_eV:Object.freeze({1:0}),interstitial_type:null,mu_eV:null,gc_move_fraction:.5})
 });
 const isMC=kind=>Object.hasOwn(names,kind);
 const hasSGC=kind=>kind==='sgc_transmute'||kind==='hybrid_sgc_gcmc';
-const hasGC=kind=>kind==='fixed_site_gcmc'||kind==='hybrid_sgc_gcmc';
+const hasC=kind=>kind==='canonical_swap'||kind==='hybrid_c_gcmc';
+const hasGC=kind=>kind==='fixed_site_gcmc'||kind==='hybrid_sgc_gcmc'||kind==='hybrid_c_gcmc';
 function kindForMoves(substitutional,gc){
- if(substitutional==='canonical')return gc?null:'canonical_swap';
+ if(substitutional==='canonical')return gc?'hybrid_c_gcmc':'canonical_swap';
  if(substitutional==='semi-grand')return gc?'hybrid_sgc_gcmc':'sgc_transmute';
  return substitutional==='off'&&gc?'fixed_site_gcmc':null;
 }
-function movesOf(kind){return {substitutional:hasSGC(kind)?'semi-grand':kind==='canonical_swap'?'canonical':'off',gc:hasGC(kind)};}
+function movesOf(kind){return {substitutional:hasSGC(kind)?'semi-grand':hasC(kind)?'canonical':'off',gc:hasGC(kind)};}
 function populatedSGC(structure,reserved=[]){
  const active_types=structure?Array.from({length:structure.t},(_,i)=>i+1).filter(id=>structure.counts[id]>0&&!reserved.includes(id)):[];
  const reference_type=active_types[0]??null;
@@ -77,15 +79,16 @@ function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,guided,metada
   if(structure&&(!Array.isArray(boundary)||boundary.length!==3||!boundary.every(x=>x==='p')))messages.push('use a fully periodic orthogonal atomic cell (p p p).');
   if(metadata?.mechanical?.enabled||metadata?.frozen_atom_ids?.length)messages.push('Python MC stages do not support preassigned fixed atom groups or mechanical grips.');
   const validType=n=>structure?inRange(n,1,structure.t):inRange(n,1,Number.MAX_SAFE_INTEGER);
-  if(s.kind==='canonical_swap'&&(!Array.isArray(s.swap_types)||s.swap_types.length!==2||!s.swap_types.every(validType)||s.swap_types[0]===s.swap_types[1])){
+  if(hasC(s.kind)&&(!Array.isArray(s.swap_types)||s.swap_types.length!==2||!s.swap_types.every(validType)||s.swap_types[0]===s.swap_types[1])){
     messages.push('choose two distinct atom type IDs declared in the data file.');
   }
-  if(s.kind==='canonical_swap'&&structure&&s.swap_types?.length===2&&!s.swap_types.every(id=>structure.counts[id]>0)){
+  if(hasC(s.kind)&&structure&&s.swap_types?.length===2&&!s.swap_types.every(id=>structure.counts[id]>0)){
     messages.push('both selected atom types must be populated in the imported host.');
   }
-  if(s.kind==='canonical_swap'&&s.swap_types?.some(id=>priorInterstitialTypes.includes(id))){
+  if(hasC(s.kind)&&s.swap_types?.some(id=>priorInterstitialTypes.includes(id))){
     messages.push('keep reserved fixed-site interstitial species out of canonical swaps.');
   }
+  if(hasC(s.kind)&&hasGC(s.kind)&&s.swap_types?.some(id=>id===s.interstitial_type||mapping[s.interstitial_type-1]&&mapping[id-1]===mapping[s.interstitial_type-1]))messages.push('Exclude the GC element from swaps.');
   if(hasSGC(s.kind)){
     const types=s.active_types;
     if(!Array.isArray(types)||types.length<2||new Set(types).size!==types.length||!types.every(validType)){
@@ -112,13 +115,13 @@ function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,guided,metada
     if(index!==0||totalGCMC!==1)messages.push('add exactly one fixed-site GCMC stage and put it first. Start from an already relaxed, empty-site host.');
     if(!validType(s.interstitial_type)||structure&&structure.counts[s.interstitial_type]>0)messages.push('choose a declared but initially unoccupied interstitial type.');
     if(!Number.isFinite(s.mu_eV))messages.push('enter a finite effective chemical potential in eV.');
-    if(s.kind==='hybrid_sgc_gcmc'&&!(Number.isFinite(s.gc_move_fraction)&&s.gc_move_fraction>0&&s.gc_move_fraction<1))messages.push('set the fixed-site GC proposal fraction strictly between 0 and 1.');
+    if((hasGC(s.kind)&&s.kind!=='fixed_site_gcmc')&&!(Number.isFinite(s.gc_move_fraction)&&s.gc_move_fraction>0&&s.gc_move_fraction<1))messages.push('set the fixed-site GC proposal fraction strictly between 0 and 1.');
     messages.push(...catalogErrors(catalog,structure,metadata));
-    if(catalog&&s.kind==='hybrid_sgc_gcmc'&&!Array.isArray(catalog.host_reference))messages.push('Combined SGC and fixed-site GC requires a PolyLab catalog with reference coordinates for this exact host.');
+    if(catalog&&(hasGC(s.kind)&&s.kind!=='fixed_site_gcmc')&&!Array.isArray(catalog.host_reference))messages.push('Combined SGC and fixed-site GC requires a PolyLab catalog with reference coordinates for this exact host.');
   }
   return messages;
 }
-const api=Object.freeze({names,limits,defaults,isMC,hasSGC,hasGC,kindForMoves,movesOf,populatedSGC,catalogErrors,stageErrors,rebaseSGC});
+const api=Object.freeze({names,limits,defaults,isMC,hasC,hasSGC,hasGC,kindForMoves,movesOf,populatedSGC,catalogErrors,stageErrors,rebaseSGC});
 root.SimsForgeMCControls=api;
 if(typeof module==='object'&&module.exports)module.exports=api;
 })(globalThis);
