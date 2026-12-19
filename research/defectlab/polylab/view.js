@@ -99,35 +99,22 @@ function setMode(next){
   setParent(parent);
 }
 const symbolsByNumber=materials.symbolsByNumber;
-const longPeriod=Array.from({length:18},(_,i)=>i+1);
-const positions=[];
-[[1,18],[1,2,13,14,15,16,17,18],[1,2,13,14,15,16,17,18],longPeriod,longPeriod].forEach((cols,r)=>cols.forEach(c=>positions.push([r+1,c])));
-for(let r=6;r<=7;r++){
-  positions.push([r,1],[r,2]);
-  for(let j=0;j<15;j++)positions.push([r+3,j+3]);
-  for(let c=4;c<=18;c++)positions.push([r,c]);
-}
-const elementButtons=symbolsByNumber.map((symbol,i)=>{
-  const button=E('button',symbol),[row,col]=positions[i];
-  button.type='button';button.style.gridRow=row;button.style.gridColumn=col;
-  button.onclick=()=>{if(symbol!==el.value){el.value=symbol;el.onchange();}};
-  $('periodic-elements').append(button);
-  return [symbol,button];
+const picker=SFPeriodicTable.mount($('element-table'),{id:'periodic-elements',
+  label:'Select element',describedBy:'element-hint',
+  onPick:symbol=>{if(symbol!==el.value){el.value=symbol;el.onchange();}}
 });
+SFPeriodicTable.legend($('element-table'));
 function setElementOptions(parent,value){
   const symbols=allowCustom.checked?symbolsByNumber:Object.keys(materials.forParent(parent));
   el.replaceChildren(...symbols.map(symbol=>new Option(symbol,symbol)));
   el.value=symbols.includes(value)?value:defaultSymbols[parent];
 }
-function refreshElementTable(){
-  for(const [symbol,button] of elementButtons){
+function refreshElementTable(center=false){
+  picker.refresh(symbol=>{
     const info=materials.option(activeParent,symbol,allowCustom.checked);
-    button.disabled=!info;
-    button.dataset.phase=info?.kind??'unavailable';
-    button.title=info?.note??'Not a listed '+activeParent+' phase. Enable custom prototypes to use this element.';
-    button.setAttribute('aria-pressed',String(symbol===el.value));
-    button.classList.toggle('active',symbol===el.value);
-  }
+    return {selected:symbol===el.value,disabled:!info,phase:info?.kind,
+      title:info?.note??'Not a listed '+activeParent+' phase. Enable custom prototypes to use this element.'};
+  },{centerOn:center?el.value:null});
   seed.options[0].textContent=el.value==='Fe'?'Fe reference starter (shifted)':'Shifted interface';
   seed.options[1].textContent=el.value==='Fe'?'Fe mirror starter (unshifted)':'Mirror interface (unshifted)';
   const info=selectedMaterial();
@@ -161,15 +148,7 @@ function setParent(parent,requestedElement=null){
   setElementOptions(parent,requestedElement??draft?.symbol??carry);
   const restore=!!draft?.valid&&el.value===draft.symbol;
   seed.value=restore?draft.seed:'benchmark';
-  refreshElementTable();
-  requestAnimationFrame(()=>{
-    const active=elementButtons.find(([symbol])=>symbol===el.value)?.[1];
-    const wrap=$('periodic-elements').parentElement;
-    if(active){
-      const middle=active.getBoundingClientRect().left+active.clientWidth/2-wrap.getBoundingClientRect().left;
-      wrap.scrollLeft+=middle-wrap.clientWidth/2;
-    }
-  });
+  refreshElementTable(true);
   if(restore){
     for(const key of [...(inCustom()?customKeys:presetSizeKeys),'a',...(hcp?['cOverA']:[])])setNumber(key,draft.values[key]);
   }else setDimensions();

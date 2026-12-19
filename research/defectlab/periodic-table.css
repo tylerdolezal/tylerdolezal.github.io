@@ -1,0 +1,11 @@
+.sf-ptable-wrap{max-width:100%;min-width:0;overflow-x:auto}
+.sf-ptable{display:grid;grid-template-columns:repeat(18,minmax(24px,1fr));gap:2px;min-width:480px;padding:0 0 4px}
+.sf-ptable button{min-width:0;min-height:24px;padding:4px 0;margin:0;font:600 11px/1.2 system-ui,sans-serif;background:#edf2f5;color:#263b50;border:1px solid #dce1e6;border-radius:4px;cursor:pointer}
+.sf-ptable button[data-phase="ambient"],.element-key .element-ambient{background:#e3eff4;color:#224d67;border-color:#a8c2ce}
+.sf-ptable button[data-phase="alternate"],.element-key .element-alternate{background:#f5eada;color:#754921;border-color:#ccaa84}
+.sf-ptable button:disabled{background:#f6f8fa;color:#6b7786;cursor:not-allowed}
+.sf-ptable button[aria-pressed="true"]{background:var(--sf-element-selected,#487ba8);border-color:var(--sf-element-selected,#487ba8);color:white}
+.sf-ptable button.sf-ptable-assigned{color:#142333}
+.sf-ptable button:focus-visible{outline:2px solid #224d67;outline-offset:-2px}
+.element-key{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0;font:12px/1.4 system-ui,sans-serif}
+.element-key span{padding:2px 7px;border:1px solid;border-radius:4px}

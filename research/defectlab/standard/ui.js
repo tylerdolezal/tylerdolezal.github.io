@@ -1,20 +1,68 @@
-const $=id=>document.getElementById(id),G=DLGeometry;let composition={Ni:100},model=null,timer,yaw=.35,pitch=.25,zoom=1,drag=null;const colors=['#79b3d0','#dfa061','#63b8a2','#b39acb','#d67c79','#b6c87b','#e1a8c4','#b0b9c7'];const periods=[[1,18],[1,2,13,14,15,16,17,18],[1,2,13,14,15,16,17,18],Array.from({length:18},(_,i)=>i+1),Array.from({length:18},(_,i)=>i+1)];function el(tag,text,parent){let x=document.createElement(tag);x.textContent=text;parent.append(x);return x;}let ordered=[],order=100;
+const $=id=>document.getElementById(id),G=DLGeometry;let composition={Ni:100},model=null,timer,yaw=.35,pitch=.25,zoom=1,drag=null;const colors=['#79b3d0','#dfa061','#63b8a2','#b39acb','#d67c79','#b6c87b','#e1a8c4','#b0b9c7'];function el(tag,text,parent){let x=document.createElement(tag);x.textContent=text;parent.append(x);return x;}let ordered=[],order=100;
 let referenceKey=null;
 function updateReference(force=false){
  const parent=$('parent').value, proto=$('prototype').value;
  const element=proto?ordered[0]:Object.keys(composition)[0];
  const key=parent+'|'+(element||'');
  const ref=DLReferenceElements[parent]?.[element];
+ const phase=PolyLabElements.option(parent,element);
  const defaults={FCC:3.52,BCC:2.866,HCP:2.95};
  if(force||key!==referenceKey){
-  $('a').value=ref?ref[0]:defaults[parent];
-  $('ratio').value=parent==='HCP'?(ref?Number((ref[1]/ref[0]).toFixed(4)):1.633):1;
+  $('a').value=ref?.[0]??phase?.a??defaults[parent];
+  $('ratio').value=parent==='HCP'?(ref?Number((ref[1]/ref[0]).toFixed(4)):phase?.cOverA??1.633):1;
   referenceKey=key;
  }
- $('referenceNote').textContent=(element?(ref?'Reference: '+element+' · '+parent+' (approx. ambient).':'No '+parent+' reference for '+element+'; generic defaults available.'):'No reference element selected; generic defaults.')+' Editable initialization parameters.';
+ $('referenceNote').textContent=element
+   ?phase?'Reference: '+element+' · '+parent+'. '+phase.note+' Editable initialization parameters.'
+     :ref?'Reference: '+element+' · '+parent+'. Editable initialization parameters.'
+     :'No '+parent+' reference for '+element+'; generic defaults available. Editable initialization parameters.'
+   :'No reference element selected; generic defaults. Editable initialization parameters.';
 }
-function chemistry(){updateReference();let host=$('chem');host.replaceChildren();let proto=$('prototype').value;let n=proto==='L21'?3:2;el('label','Select alloy elements',host);let wrap=el('div','',host);wrap.className='ptable-wrap';let table=el('div','',wrap);table.className='ptable';let pos=[];let z=0;periods.forEach((p,r)=>p.forEach(col=>pos.push([++z,r+1,col])));for(let r=6;r<=7;r++){pos.push([++z,r,1],[++z,r,2]);for(let i=0;i<15;i++)pos.push([++z,r+3,i+3]);for(let col=4;col<=18;col++)pos.push([++z,r,col]);}
-for(let [num,r,col] of pos){let e=G.symbols[num-1],b=el('button',e,table);b.style.gridRow=r;b.style.gridColumn=col;b.className=(proto?ordered.includes(e):e in composition)?'active':'';if(proto){let i=ordered.indexOf(e);b.disabled=i<0&&ordered.length>=n;if(i>=0){b.style.background=colors[i];b.style.color='#142333';}b.onclick=()=>{if(i>=0)ordered.splice(i,1);else if(ordered.length<n)ordered.push(e);chemistry();schedule()};continue;}b.onclick=()=>{if(e in composition){delete composition[e]}else composition[e]=0;prepareComposition();chemistry();schedule()};}
+let chemistryTable,chemistryControls,phaseAlternatives;
+function pickElement(symbol){
+ const proto=$('prototype').value;
+ if(proto){
+  const i=ordered.indexOf(symbol);
+  if(i>=0)ordered.splice(i,1);
+  else if(ordered.length<(proto==='L21'?3:2))ordered.push(symbol);
+ }else{
+  if(Object.hasOwn(composition,symbol))delete composition[symbol];
+  else composition[symbol]=0;
+  prepareComposition();
+ }
+ chemistry();schedule();
+}
+function chemistry(){
+ updateReference();
+ const parent=$('parent').value,proto=$('prototype').value,n=proto==='L21'?3:2;
+ const firstRender=!chemistryTable;
+ if(firstRender){
+  const container=$('chem');
+  el('p','Select alloy elements',container).className='chemistry-title';
+  const hint=el('p','Phase colors describe pure elements. Other elements remain selectable for alloys.',container);
+  hint.id='chemistry-phase-hint';hint.className='chemistry-phase-hint';
+  chemistryTable=SFPeriodicTable.mount(container,{id:'crystal-periodic-elements',label:'Select alloy elements',describedBy:hint.id,onPick:pickElement,symbols:G.symbols});
+  SFPeriodicTable.legend(container);
+  phaseAlternatives=el('div','',container);phaseAlternatives.className='phase-alternatives';
+  chemistryControls=el('div','',container);
+ }
+ const chosen=Object.keys(composition);
+ chemistryTable.refresh(symbol=>{
+  const i=proto?ordered.indexOf(symbol):-1;
+  const phase=PolyLabElements.option(parent,symbol);
+  return {selected:proto?i>=0:Object.hasOwn(composition,symbol),disabled:!!proto&&i<0&&ordered.length>=n,
+    phase:phase?.kind,title:phase?.note??'No pure-element '+parent+' reference.',color:i>=0?colors[i]:null};
+ },{centerOn:firstRender?(proto?ordered[0]:chosen[0]):null});
+ phaseAlternatives.replaceChildren();
+ if(!proto&&chosen.length===1){
+  const symbol=chosen[0];
+  for(const alternative of PolyLabElements.availableLattices(symbol).filter(candidate=>candidate!==parent)){
+   const button=el('button','Use '+symbol+' in '+alternative,phaseAlternatives);
+   button.type='button';button.title=PolyLabElements.option(alternative,symbol).note;
+   button.onclick=()=>{$('parent').value=alternative;parentChange();};
+  }
+ }
+ const host=chemistryControls;host.replaceChildren();
 let resetRow=el('div','',host);resetRow.className='ptable-actions';let reset=el('button','Reset',resetRow);reset.className='ptable-reset';reset.type='button';reset.title='Clear all selected elements';reset.disabled=proto?!ordered.length:!Object.keys(composition).length;reset.onclick=()=>{if(proto){ordered=[];}else{composition={};balanceElement=undefined;}chemistry();schedule();};
 if(proto){let weights=proto==='L21'?[2,1,1]:['L12','D022','D03','D019'].includes(proto)?[3,1]:[1,1],sum=weights.reduce((a,b)=>a+b,0);weights.forEach((w,i)=>{let row=el('div',`Sublattice ${'ABC'[i]}: ${ordered[i]||'Select element'} · ${100*w/sum} at% (bulk)`,host);row.style.color=colors[i];});let swap=el('button',n===2?'Swap sublattices':'Rotate assignments',host);swap.disabled=ordered.length!==n;swap.onclick=()=>{ordered.push(ordered.shift());chemistry();schedule()};let label=el('label',`Degree of chemical order: ${order}%`,host);let slider=el('input','',host);slider.type='range';slider.min=0;slider.max=100;slider.step=1;slider.value=order;slider.oninput=()=>{order=+slider.value;label.textContent=`Degree of chemical order: ${order}%`;schedule()};el('small','0% random · 100% fully ordered',host);return;}let keys=Object.keys(composition);if(keys.length>=3){el('label','Composition adjustment',host);let mode=el('select','',host);mode.id='compositionMode';for(let [v,l] of [['balance','Balance element'],['proportional','Proportional'],['independent','Independent']])mode.add(new Option(l,v));mode.value=compositionMode;mode.onchange=()=>{compositionMode=mode.value;prepareComposition();chemistry();schedule()};if(compositionMode==='balance'){el('label','Balance element',host);let b=el('select','',host);b.id='balanceElement';keys.forEach(e=>b.add(new Option(e,e)));b.value=balanceElement;b.onchange=()=>{balanceElement=b.value;chemistry();schedule()};}}
 let rows=el('div','',host),controls={};let total=el('div','',host);total.id='compositionTotal';function refresh(){for(let e of keys){let [slider,num]=controls[e];let locked=keys.length===1||(keys.length>=3&&compositionMode==='balance'&&e===balanceElement);let max=keys.length>=3&&compositionMode==='balance'&&!locked?100-keys.filter(k=>k!==e&&k!==balanceElement).reduce((a,k)=>a+composition[k],0):100;slider.max=num.max=Math.max(0,Math.round(max*100)/100);slider.disabled=num.disabled=locked;slider.value=num.value=composition[e];}let sum=Object.values(composition).reduce((a,b)=>a+b,0);total.textContent='Total composition: '+sum.toFixed(2)+' at%'+(Math.abs(sum-100)>.00001?' (must equal 100%)':'');total.style.color=Math.abs(sum-100)>.00001?'#b45309':'';}
