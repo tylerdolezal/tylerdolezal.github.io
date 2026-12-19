@@ -148,7 +148,7 @@ function scan(model,options={}){
  });
  const input=md.polylab;
  const state=moves({sites,host_id_max:atoms.reduce((m,p)=>Math.max(m,p.id),0)});
- return {schema:'simsforge.interstitial-sites.v1',frame:'gb-normal-y-depth-z',geometry_source:model.source??'unrelaxed-polylab-seed',
+ return {schema:'simsforge.interstitial-sites.v1',frame:'gb-normal-y-depth-z',geometry_source:model.source??(md.polylab.starting_geometry?.kind==='benchmark-derived'?'benchmark-derived-polylab-starter':'unrelaxed-polylab-seed'),
    preset_id:input.preset_id,parent:md.parent,element:model.hostElement??null,host_geometry:input,
    host_atom_count:atoms.length,host_id_max:atoms.reduce((m,p)=>Math.max(m,p.id),0),bounds:{lo:[...lo],hi:[...hi]},pbc:[...pbc],
    nominal_boundary_y_A:[...model.boundaryPositions],lattice_parameter_A:a,c_over_a:md.c_over_a??null,

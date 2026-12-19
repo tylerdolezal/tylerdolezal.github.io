@@ -3,14 +3,16 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>simsForge | PolyLab</title>
 <link rel="stylesheet" href="../quickstart/view.css">
-<link rel="stylesheet" href="view.css">
+<link rel="stylesheet" href="view.css?v=poly-starter1">
 <script src="../project-store.js" defer></script>
 <script src="core.js" defer></script>
 <script src="custom-core.js" defer></script>
 <script src="frame.js" defer></script>
-<script src="export.js" defer></script>
-<script src="interstitial.js" defer></script>
-<script src="view.js" defer></script>
+<script src="validated-seeds.js?v=poly-starter1" defer></script>
+<script src="starter.js?v=poly-starter1" defer></script>
+<script src="export.js?v=poly-starter1" defer></script>
+<script src="interstitial.js?v=poly-starter1" defer></script>
+<script src="view.js?v=poly-starter1" defer></script>
 </head><body>
 <header class="sf-header"><div class="wrap top"><a class="brand" href="../index.html"><span class="mark" aria-hidden="true">⬡</span>simsForge</a><a href="../custom/index.html">Custom Build</a></div></header>
 <main class="wrap">
@@ -33,10 +35,10 @@
       <div id="seed-field" hidden>
         <label for="seed">Interface seed</label>
         <select id="seed" name="seed" aria-describedby="seed-hint">
-          <option value="benchmark">Fe benchmark seed (shifted)</option>
-          <option value="mirror">Mirror seed (unshifted)</option>
+          <option value="benchmark">Fe reference starter (shifted)</option>
+          <option value="mirror">Fe mirror starter (unshifted)</option>
         </select>
-        <p id="seed-hint">The benchmark seed translates one grain along in-plane x. Both options are unrelaxed.</p>
+        <p id="seed-hint">The shifted starter uses a relative in-plane x translation. Both are starting geometries; minimize with your own potential.</p>
       </div>
     </section>
     <section class="card poly-dof" id="custom-controls" aria-labelledby="custom-title" hidden>
@@ -64,7 +66,11 @@
       <h2 id="cell-title">Simulation cell</h2>
       <form id="cell-form">
         <div class="poly-fields">
-          <label>Element<select id="element" name="element"></select></label>
+          <div class="wide poly-elements">
+            <span id="element-label">Select element</span>
+            <div class="ptable-wrap"><div class="ptable" id="periodic-elements" role="group" aria-labelledby="element-label" aria-describedby="element-hint"></div></div>
+            <p id="element-hint"></p><select id="element" name="element" hidden aria-hidden="true" tabindex="-1"></select>
+          </div>
           <label><span id="a-label">Lattice parameter (Å)</span><input id="a" name="a" type="number" step="any" min="2" max="8" required inputmode="decimal"></label>
           <label class="wide" id="axial-field" hidden>Axial ratio, c/a<input id="c-over-a" name="cOverA" type="number" step="any" min="1.4" max="2.0" inputmode="decimal" disabled></label>
           <label class="preset-size">In-plane x repeats<input id="nx" name="nx" type="number" step="1" min="1" max="16" required inputmode="numeric"></label>
@@ -84,7 +90,7 @@
   <div class="preview">
     <section class="card poly-view" aria-labelledby="preview-title">
       <div class="poly-heading"><div><p class="eyebrow">Atomic preview</p><h2 id="preview-title">Bicrystal</h2></div><p id="count" class="badge" aria-live="polite"></p></div>
-      <div class="canvas-frame"><canvas id="preview" role="img" aria-label="Orthographic projection of the atoms in both grains and periodic cell boundaries">Atomic bicrystal preview</canvas><span class="view-hint">Drag to rotate · use buttons to align</span></div>
+      <div class="canvas-frame"><canvas id="preview" role="img" aria-label="Orthographic projection of the atoms in both grains and periodic cell boundaries">Atomic bicrystal preview</canvas><span class="view-hint">Drag to rotate · scroll to zoom</span></div>
       <div class="poly-toolbar" role="group" aria-label="Preview view controls">
         <button class="secondary" type="button" data-view="iso" aria-pressed="true">3D</button>
         <button class="secondary" type="button" data-view="xz" title="Look along the grain boundary normal (+y)" aria-pressed="false">XZ</button>
@@ -104,7 +110,7 @@
     <section class="card poly-info" aria-labelledby="detail-title">
       <h2 id="detail-title">Boundary and cell details</h2>
       <dl id="details"></dl><p id="description"></p>
-      <p class="poly-caveat" id="preset-caveat">These are ideal, <strong>unrelaxed</strong> starting geometries, not predictions of stable boundary structures. Periodic boundaries in x, y, and z give two interfaces: one inside the cell and a second across the paired normal faces. Minimize or equilibrate and check the structure before measuring grain boundary properties.</p>
+      <p class="poly-caveat" id="preset-caveat">Periodic boundaries in x, y, and z give two interfaces: one inside the cell and a second across the paired normal faces. <strong>Minimize with your own potential</strong> and check the structure before measuring grain boundary properties.</p>
       <p class="poly-caveat" id="custom-caveat" hidden>This is an <strong>unrelaxed</strong> starting geometry. Free surfaces, box size, and initial overlap cleanup can affect the structure and energy. Do not analyze it as a two-interface periodic grain boundary benchmark.</p>
     </section>
     <section class="card poly-info" aria-labelledby="site-title">
@@ -121,11 +127,11 @@
         </div>
         <label class="site-file">Optional relaxed host snapshot (single LAMMPS dump frame)
           <input type="file" id="site-dump" accept=".lammpstrj,.dump,.txt"></label>
-        <p id="site-source" class="site-source">Using the unrelaxed seed. A snapshot is used only for site finding; it does not replace the structure export.</p>
+        <p id="site-source" class="site-source">Using the current starting geometry. A snapshot is used only for site finding; it does not replace the structure export.</p>
         <div class="poly-actions">
           <button type="submit" class="primary" id="site-find">Find interstitial sites</button>
           <button type="button" class="secondary" id="site-download" disabled>Download site manifest</button>
-          <button type="button" class="secondary" id="site-clear" hidden>Use unrelaxed seed</button>
+          <button type="button" class="secondary" id="site-clear" hidden>Use starting geometry</button>
         </div>
       </form>
       <p id="site-status" role="status" aria-live="polite"></p>

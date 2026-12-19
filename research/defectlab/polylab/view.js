@@ -1,7 +1,7 @@
 /* PolyLab projection and user controls. Coordinates come from the generator, not a schematic. */
 (() => {
 'use strict';
-const $=id=>document.getElementById(id), engine=window.PolyLab, custom=window.PolyLabCustom, exporter=window.PolyLabExport, frames=window.PolyLabFrame;
+const $=id=>document.getElementById(id), engine=window.PolyLab, custom=window.PolyLabCustom, exporter=window.PolyLabExport, frames=window.PolyLabFrame, starter=window.PolyLabStarter;
 const status=$('status'), form=$('cell-form'), canvas=$('preview');
 const cardList=$('catalog'), el=$('element'), note=$('description'), panel=$('details'), seed=$('seed');
 const outputButtons=[...document.querySelectorAll('[data-export],#continue')];
@@ -25,10 +25,10 @@ let activeParent, mode='catalog';
 const inCustom=()=>mode==='custom';
 const draftKey=(parent=activeParent)=>mode+':'+parent;
 const family=w=>w.parent??'FCC';
-const views={iso:[0.55,1.04],xz:[0,0],yz:[Math.PI/2,0],xy:[0,Math.PI/2]};
+const views={iso:[.35,.25],xz:[0,0],yz:[-Math.PI/2,0],xy:[0,-Math.PI/2]};
 const colors=['#426f9a','#ab6038'];
 const maxPreviewAtoms=6000;
-let preset, model, builtElement, builtA, view='iso', angles=views.iso.slice(), zoom=1, frame, previewAtoms=[], pointer, changed=false;
+let preset, model, builtElement, builtA, fitView='iso', view='iso', angles=views.iso.slice(), zoom=1, frame, previewAtoms=[], pointer, changed=false;
 let latestStage=0;
 let siteResult=null, siteSnapshot=null, siteWorker=null, siteEpoch=0;
 const interstitial=window.PolyLabInterstitial;
@@ -58,13 +58,15 @@ function settings(){
   return config;
 }
 const parentDefaults=()=>frames.presetDefaults(activeParent);
+const referenceDefaults=(id,element=el.value)=>!inCustom()&&starter?.defaults(id,element,seed.value);
 const defaultA=()=>exporter?.elements?.[el.value]?.a??(activeParent==='BCC'?2.8553:parentDefaults().a);
 const defaultAxial=()=>exporter?.elements?.[el.value]?.cOverA??parentDefaults().cOverA??1.624;
 function setDimensions(){
-  const d=inCustom()?frames.customDefaults(activeParent):parentDefaults();
+  const reference=referenceDefaults(preset?.id??parentDefaults().presetId);
+  const d=inCustom()?frames.customDefaults(activeParent):(reference??parentDefaults());
   for(const key of inCustom()?customKeys:presetSizeKeys)setNumber(key,d[key]);
-  setNumber('a',defaultA());
-  if(activeParent==='HCP')setNumber('cOverA',defaultAxial());
+  setNumber('a',reference?.a??defaultA());
+  if(activeParent==='HCP')setNumber('cOverA',reference?.cOverA??defaultAxial());
 }
 function saveDraft(){
   if(activeParent)drafts.set(draftKey(),{values:settings(),symbol:el.value,seed:seed.value,valid:form.checkValidity()});
@@ -94,6 +96,31 @@ function setMode(next){
   }
   setParent(parent);
 }
+const symbolsByNumber='H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og'.split(' ');
+const longPeriod=Array.from({length:18},(_,i)=>i+1);
+const positions=[];
+[[1,18],[1,2,13,14,15,16,17,18],[1,2,13,14,15,16,17,18],longPeriod,longPeriod].forEach((cols,r)=>cols.forEach(c=>positions.push([r+1,c])));
+for(let r=6;r<=7;r++){
+  positions.push([r,1],[r,2]);
+  for(let j=0;j<15;j++)positions.push([r+3,j+3]);
+  for(let c=4;c<=18;c++)positions.push([r,c]);
+}
+const elementButtons=symbolsByNumber.map((symbol,i)=>{
+  const button=E('button',symbol),[row,col]=positions[i];
+  button.type='button';button.style.gridRow=row;button.style.gridColumn=col;
+  button.onclick=()=>{if(symbol!==el.value){el.value=symbol;el.onchange();}};
+  $('periodic-elements').append(button);
+  return [symbol,button];
+});
+function refreshElementTable(){
+  const enabled=new Set([...el.options].map(o=>o.value));
+  for(const [symbol,button] of elementButtons){
+    button.disabled=!enabled.has(symbol);
+    button.setAttribute('aria-pressed',String(symbol===el.value));
+    button.classList.toggle('active',symbol===el.value);
+  }
+  $('element-hint').textContent=activeParent+' pure-element builders: '+[...enabled].join(', ')+'.';
+}
 function setParent(parent){
   if(parent===activeParent)return;
   const entries=engine.catalog.filter(item=>family(item)===parent);
@@ -114,6 +141,15 @@ function setParent(parent){
   seed.value=draft?.seed??'benchmark';
   const initialElement=defaultSymbols[parent];
   el.value=(symbols.includes(draft?.symbol)?draft.symbol:symbols.includes(initialElement)?initialElement:symbols[0]);
+  refreshElementTable();
+  requestAnimationFrame(()=>{
+    const active=elementButtons.find(([symbol])=>symbol===el.value)?.[1];
+    const wrap=$('periodic-elements').parentElement;
+    if(active){
+      const middle=active.getBoundingClientRect().left+active.clientWidth/2-wrap.getBoundingClientRect().left;
+      wrap.scrollLeft+=middle-wrap.clientWidth/2;
+    }
+  });
   if(draft?.valid){
     for(const key of [...(inCustom()?customKeys:presetSizeKeys),'a',...(hcp?['cOverA']:[])])setNumber(key,draft.values[key]);
   }else setDimensions();
@@ -131,13 +167,15 @@ function setParent(parent){
     button.onclick=()=>catalogSelect(item);cardList.append(button);
   }
   const first=entries.find(item=>item.id===draft?.values?.presetId)||entries.find(item=>item.id===parentDefaults().presetId)||entries[0];
-  catalogSelect(first);
+  catalogSelect(first,!draft?.valid);
 }
-function catalogSelect(item){
+function catalogSelect(item,forceDefaults=false){
+  const previous=referenceDefaults(preset?.id);
+  const onReference=previous&&Object.entries(previous).every(([k,v])=>Math.abs(form.elements.namedItem(k).valueAsNumber-v)<1e-10);
   preset=item;
   $('seed-field').hidden=item.id!=='bcc-sigma3-112';
   for(const button of cardList.querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.dataset.preset===item.id));
-  if(!form.checkValidity())setDimensions();
+  if(forceDefaults||onReference||!form.checkValidity())setDimensions();
   build();
 }
 function detail(name,value){panel.append(E('dt',name),E('dd',value));}
@@ -179,7 +217,7 @@ function describe(){
       if(preset.id==='hcp-sigma13-0001')detail('In-plane CSL cell','Rectangular supercell of the basal-plane CSL');
       const bench=mgBenchmarks[preset.id];
       if(bench){
-        detail('Mg reference run (0 K)',bench.value+' mJ/m², Liu EAM, relaxed 2 × 2 × 6 cell. Not the energy of this preview.');
+        detail('Mg validation reference (0 K)',bench.value+' mJ/m², Liu EAM, 2 × 2 × 6 reference cell. Not a result for your potential.');
         const link=E('a',bench.reported.replace(',', ' mJ/m²,')); link.href=bench.url; link.target='_blank'; link.rel='noopener noreferrer';
         detail('Published comparison',''); panel.lastElementChild.append(link);
       }
@@ -194,10 +232,14 @@ function describe(){
     }
     detail('Rotation axis',`[${asText(preset.axis)}] along cell ${model.metadata.polylab.misorientation_axis_lab}`);
   }
+  if(!inCustom()){
+    const source=model.metadata.polylab.starting_geometry;
+    detail('Starting geometry',source?'Derived from the '+source.potential+' validation cell. Minimize with your own potential.':'Ideal lattice geometry for these settings. Minimize with your own potential.');
+  }
   detail('Cell dimensions',axes);
   detail('Cell axes','+y is normal to the boundary; z is in-plane depth.');
   detail('Boundary conditions',inCustom()?'Nonperiodic x, y, z; one interior interface':'Periodic x, y, z; y is the boundary normal');
-  detail('Ideal interface positions',model.boundaryPositions.map(v=>v.toFixed(2)).join(', ')+' Å along y');
+  detail('Nominal interface positions',model.boundaryPositions.map(v=>v.toFixed(2)).join(', ')+' Å along y');
   if(Number.isFinite(model.minDistance))detail(inCustom()?'Closest pair':'Closest periodic pair',model.minDistance.toFixed(3)+' Å');
   if(Number.isSafeInteger(model.overlapRemovals))detail('Overlap removals',model.overlapRemovals.toLocaleString()+' atoms');
   detail('Atoms by grain',model.atoms.reduce((acc,atom)=>{acc[atom.grain-1]++;return acc;},[0,0]).map(n=>n.toLocaleString()).join(' / '));
@@ -209,7 +251,7 @@ function build(){
   setOutputs(false);
   try{
     const config=settings();
-    model=(inCustom()?frames.custom:frames.preset)(config);
+    model=inCustom()?frames.custom(config):starter?starter.build(config,el.value,seed.value):frames.preset(config);
     builtA=config.a;
     builtElement=el.value;
     previewAtoms=sourceAtoms(model);
@@ -228,12 +270,12 @@ function build(){
   }
 }
 function setView(key,resetZoom=false){
-  view=key;angles=views[key].slice();
+  view=key;fitView=key;angles=views[key].slice();
   for(const button of viewButtons)button.setAttribute('aria-pressed',String(button.dataset.view===key));
   if(resetZoom)zoom=1;
   schedule();
 }
-function changeZoom(factor){zoom=Math.min(3,Math.max(.55,zoom*factor));schedule();}
+function changeZoom(factor){zoom=Math.min(8,Math.max(.25,zoom*factor));schedule();}
 function schedule(){if(frame)cancelAnimationFrame(frame);frame=requestAnimationFrame(draw);}
 function draw(){
   frame=0;
@@ -252,13 +294,17 @@ function draw(){
   const a=angles[0], b=angles[1], sa=Math.sin(a), ca=Math.cos(a), sb=Math.sin(b), cb=Math.cos(b);
   const raw=(x,y,z)=>{
     x-=cx;y-=cy;z-=cz;
-    const q=-x*sa+y*ca;
-    return [x*ca+y*sa,q*sb+z*cb,q*cb-z*sb];
+    const q=x*sa+y*ca;
+    return [x*ca-y*sa,z*cb-q*sb,q*cb+z*sb];
   };
   const corners=[];
   for(const x of [lo[0],hi[0]])for(const y of [lo[1],hi[1]])for(const z of [lo[2],hi[2]])corners.push(raw(x,y,z));
-  const extent=j=>Math.max(...corners.map(p=>Math.abs(p[j])));
-  const scale=zoom*Math.min((w-54)/(2*extent(0)),(h-58)/(2*extent(1)));
+  // Fit each named view once; drag changes orientation, not magnification.
+  const [fitA,fitB]=views[fitView];
+  const spans=hi.map((v,i)=>v-lo[i]);
+  const fitWidth=Math.abs(Math.cos(fitA))*spans[0]+Math.abs(Math.sin(fitA))*spans[1];
+  const fitHeight=Math.abs(Math.sin(fitB))*(Math.abs(Math.sin(fitA))*spans[0]+Math.abs(Math.cos(fitA))*spans[1])+Math.abs(Math.cos(fitB))*spans[2];
+  const scale=zoom*Math.min((w-54)/fitWidth,(h-58)/fitHeight);
   const px=p=>[w/2+p[0]*scale,h/2-p[1]*scale];
   const path=(points,close=false)=>{
     ctx.beginPath();
@@ -277,7 +323,7 @@ function draw(){
     const j=i^bit;if(i<j){path([corners[i],corners[j]]);ctx.stroke();}
   }
   const projected=(display===model?previewAtoms:sourceAtoms(display)).map(({x,y,z,grain})=>({p:raw(x,y,z),grain}));
-  projected.sort((a,b)=>b.p[2]-a.p[2]);
+  projected.sort((a,b)=>a.p[2]-b.p[2]);
   const radius=Math.max(1.25,Math.min(4.2,scale*builtA*.17));
   for(const {p,grain} of projected){
     const [x,y]=px(p);
@@ -304,15 +350,36 @@ function draw(){
       ctx.lineWidth=0.9;ctx.strokeStyle='#fff';ctx.stroke();
     }
   }
+  // Screen-space triad is projected with the same orientation as the cell.
+  drawAxes(ctx,w,h,raw,[cx,cy,cz]);
   if(faceOn){
     ctx.fillStyle='#526477';ctx.font='12px system-ui';ctx.fillText(model.boundaryPositions.length===2?'Looking along y: the two interfaces overlap in projection.':'Looking along y, perpendicular to the interior interface.',12,18);
   }
+}
+function drawAxes(ctx,w,h,raw,center){
+  const x0=w-40,y0=h-36, arm=21;
+  ctx.beginPath();ctx.arc(x0,y0,32,0,Math.PI*2);ctx.fillStyle='rgba(255,255,255,.88)';ctx.fill();
+  ctx.font='bold 11px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.lineWidth=1.6;
+  let collapsed=0;
+  ['x','y','z'].forEach((axis,i)=>{
+    const [dx,dy]=raw(...center.map((v,j)=>v+(i===j?1:0)));
+    const length=Math.hypot(dx,dy);
+    ctx.strokeStyle=ctx.fillStyle=['#a13232','#2b6745','#275e99'][i];
+    if(length<.12){
+      ctx.beginPath();ctx.arc(x0,y0,2.6,0,Math.PI*2);ctx.stroke();
+      ctx.fillText(axis,x0-14,y0+15+collapsed*10);collapsed++;
+    }else{
+      ctx.beginPath();ctx.moveTo(x0,y0);ctx.lineTo(x0+dx*arm,y0-dy*arm);ctx.stroke();
+      ctx.fillText(axis,x0+dx*(arm+7)/Math.max(length,.78),y0-dy*(arm+7)/Math.max(length,.78));
+    }
+  });
+  ctx.textAlign='start';ctx.textBaseline='alphabetic';
 }
 function clearSiteResult(clearSnapshot=false){
   siteEpoch++;siteWorker?.terminate();siteWorker=null;siteResult=null;
   if(clearSnapshot){
     siteSnapshot=null;$('site-dump').value='';$('site-clear').hidden=true;
-    $('site-source').textContent='Using the unrelaxed seed. A snapshot is used only for site finding; it does not replace the structure export.';
+    $('site-source').textContent='Using the current starting geometry. A snapshot is used only for site finding; it does not replace the structure export.';
   }
   $('site-find').disabled=!model||changed||!interstitial;
   $('site-download').disabled=true;$('site-results').hidden=true;
@@ -360,7 +427,7 @@ $('site-form').onsubmit=event=>{
     catch(error){ settle({error:error.message}); }
   },0);
   try{
-    siteWorker=new Worker('interstitial-worker.js');
+    siteWorker=new Worker('interstitial-worker.js?v=poly-starter1');
     siteWorker.onmessage=e=>settle(e.data);
     siteWorker.onerror=e=>{e.preventDefault();if(siteEpoch!==token)return;siteWorker?.terminate();siteWorker=null;fallback();};
     siteWorker.postMessage({model:source,options});
@@ -395,7 +462,12 @@ for(const name of orientationKeys)form.elements.namedItem(name).disabled=true;
 $('custom-controls').addEventListener('input',markDraft);
 form.addEventListener('input',markDraft);
 form.onsubmit=e=>{e.preventDefault();build();};
-el.onchange=()=>{setNumber('a',defaultA());if(activeParent==='HCP')setNumber('cOverA',defaultAxial());build();};
+el.onchange=()=>{
+  const reference=referenceDefaults(preset?.id);
+  setNumber('a',reference?.a??defaultA());
+  if(activeParent==='HCP')setNumber('cOverA',reference?.cOverA??defaultAxial());
+  refreshElementTable();build();
+};
 seed.onchange=()=>build();
 $('reset-cell').onclick=()=>{seed.value='benchmark';setDimensions();build();};
 for(const b of viewButtons)b.onclick=()=>setView(b.dataset.view);
@@ -411,10 +483,15 @@ canvas.addEventListener('pointermove',e=>{
   if(pointer?.id!==e.pointerId)return;
   view='orbit';
   for(const v of viewButtons)v.setAttribute('aria-pressed','false');
-  angles=[angles[0]+(e.clientX-pointer.x)*0.012,Math.max(-1.5,Math.min(1.5,angles[1]+(e.clientY-pointer.y)*0.012))];
+  angles=[angles[0]-(e.clientX-pointer.x)*0.01,angles[1]+(e.clientY-pointer.y)*0.01];
   pointer={x:e.clientX,y:e.clientY,id:e.pointerId};schedule();
 });
 for(const type of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(type,()=>{pointer=null;});
+canvas.addEventListener('wheel',e=>{
+  e.preventDefault();
+  const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?canvas.clientHeight:1);
+  changeZoom(Math.exp(-delta*.001));
+},{passive:false});
 if(window.ResizeObserver)new ResizeObserver(schedule).observe($('preview'));
 else window.addEventListener('resize',schedule);
 async function submit(kind){

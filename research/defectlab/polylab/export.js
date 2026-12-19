@@ -61,7 +61,8 @@ function serialize(model,element){
   if(groups.some(g=>!g.length))throw Error('Both grains must contain atoms.');
   const id=custom?'custom-'+parent.toLowerCase():getPreset(model,parent);
   const name='polylab-'+(id&&fileToken.test(id)?id:'bicrystal')+'-'+element;
-  const lmp=[`PolyLab unrelaxed ${parent} ${custom?'custom nonperiodic':'CSL'} bicrystal (${id??'preset'}, ${element})`,'',
+  const benchmark=metadata.polylab?.starting_geometry?.kind==='benchmark-derived';
+  const lmp=[`PolyLab ${benchmark?'starting geometry':'unrelaxed'} ${parent} ${custom?'custom nonperiodic':'CSL'} bicrystal (${id??'preset'}, ${element})`,'',
     atoms.length+' atoms','1 atom types','',
     ...axis.map((c,i)=>asText(bounds.lo[i])+' '+asText(bounds.hi[i])+' '+c+'lo '+c+'hi'),
     '', 'Masses','',`1 ${elements[element].mass} # ${element}`,'','Atoms # atomic',''];
@@ -82,7 +83,7 @@ function serialize(model,element){
     composition:{[element]:atoms.length},atom_types:{1:element},defect_inserted:false,frozen_atom_ids:[],
     polylab_export:{
       schema_version:2,
-      status:'unrelaxed',
+      status:benchmark?'requires-relaxation':'unrelaxed',
       grain_atom_ids:{1:[1,groups[0].length],2:[groups[0].length+1,atoms.length]},
       grain_atom_id_convention:'Inclusive ranges of file atom IDs; grain is not an atom type.',
       interface_normal:'y',
@@ -93,7 +94,7 @@ function serialize(model,element){
         'The lower-y face and its periodic upper-y image are one interface; the other is the box midpoint.',
       ...(custom?{lammps_boundary_recommendation:['m','m','m']}:{}),
       caveat:custom?'Unrelaxed finite seed. Free surfaces and their edges contribute to total energy; a periodic two-boundary excess-energy formula does not apply.':
-        'Nominal geometry only; the two interfaces need not be equivalent or minimum-energy after relaxation.'
+        'Minimize with the intended potential before analysis. The two interfaces need not be equivalent or minimum-energy.'
     }
   };
   return {name,data:lmp.join('\n')+'\n',metadata:md,extxyz:ext.join('\n')+'\n'};

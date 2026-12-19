@@ -17,3 +17,15 @@
 .image-table th,.image-table td{text-align:left;padding:6px 5px;border-bottom:1px solid var(--line)}
 .image-table button{color:var(--accent);border:1px solid var(--line);background:#edf3f6;font:inherit;border-radius:5px;padding:4px 9px;cursor:pointer}
 @media(max-width:450px){#drop .button{margin:4px 0}.image-table table{font-size:12px}}
+.batch-table{max-width:100%;overflow-x:auto;margin-bottom:24px}
+.batch-table table{width:100%;border-collapse:collapse;font-size:14px}
+.batch-table th,.batch-table td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
+.batch-table td:first-child{overflow-wrap:anywhere}
+.batch-table td:nth-child(n+3){font-variant-numeric:tabular-nums}
+.path-button{color:var(--accent);border:1px solid #b3c7d3;background:#f9fbfc;font:inherit;font-weight:600;text-align:left;border-radius:5px;padding:5px 8px;cursor:pointer}
+.path-button[aria-pressed="true"]{background:#e3edf2;border-color:#5b889f}
+.batch-path-detail{padding-top:14px;border-top:1px solid var(--line)}
+@media(max-width:450px){.batch-table table{font-size:12px}.batch-table th,.batch-table td{padding:6px 4px}}
+.batch-path-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 14px}
+.batch-path-controls label{font-weight:650}
+.batch-path-controls select{max-width:100%;padding:7px;border:1px solid #b3c7d3;border-radius:5px;background:#f9fbfc;color:inherit;font:inherit}

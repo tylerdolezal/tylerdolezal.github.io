@@ -105,12 +105,69 @@ function renderNEB(r,dataset,into){
  table.append(body);wrap.append(table);into.append(wrap);
  into.append(make('p','The profile is potential energy along the sampled path, not a free-energy barrier or a diffusion coefficient.'));
 }
+const batchStatus={converged:'Converged',candidate:'No verified barrier',pending:'Pending',running:'In progress',
+ failed:'Execution failed',missing:'Profile missing',invalid:'Invalid profile'};
+function renderBatch(entries,into){
+ const converged=entries.filter(e=>e.status==='converged').length;
+ into.append(make('h3',entries.length+' NEB '+(entries.length===1?'path':'paths')),
+  box([['Converged',String(converged)],['Without a verified barrier',String(entries.length-converged)]]));
+ const hint=make('p','Choose a path to see its energy profile, convergence details, and available image structures. Barriers are only shown for verified results.');
+ into.append(hint);
+ const wrap=make('div');wrap.className='batch-table';
+ const table=make('table'),head=make('thead'),hdr=make('tr'),body=make('tbody');
+ for(const col of ['Path','Status','Forward (eV)','Reverse (eV)']){
+  const th=make('th',col);th.scope='col';hdr.append(th);
+ }
+ head.append(hdr);table.append(head,body);wrap.append(table);into.append(wrap);
+ const detail=make('div');detail.className='batch-path-detail';detail.setAttribute('role','region');detail.setAttribute('aria-label','Selected NEB path');
+ const detailPicker=make('select');detailPicker.id='batch-path-picker';
+ detailPicker.replaceChildren(...entries.map(({path},i)=>new Option(path.label,String(i))));
+ const batchControls=make('div');batchControls.className='batch-path-controls';
+ const quickLabel=make('label','Jump to a path');quickLabel.htmlFor=detailPicker.id;
+ const back=make('button','Back to path table');back.type='button';back.className='path-button';
+ const pathContent=make('div');
+ batchControls.append(quickLabel,detailPicker,back);detail.append(batchControls,pathContent);
+ const buttons=[];
+ back.onclick=()=>buttons[Number(detailPicker.value)]?.focus();
+ const selectPath=(i)=>{
+  const {path,result,status,message}=entries[i];
+  buttons.forEach((button,j)=>button.setAttribute('aria-pressed',String(j===i)));
+  const title=make('h3',path.label);title.tabIndex=-1;
+  detailPicker.value=String(i);
+  pathContent.replaceChildren(title);
+  const statusText=make('p',batchStatus[status]+(message?' · '+message:''));
+  statusText.className=status==='converged'?'result-pass':status==='pending'||status==='running'?'':'warn';
+  pathContent.append(statusText);
+  if(result)renderNEB(result,path,pathContent);
+  return title;
+ };
+ for(const [i,{path,result,status}] of entries.entries()){
+  const tr=make('tr'),td=make('td');
+  const button=make('button',path.label);button.type='button';button.className='path-button';
+  button.onclick=()=>selectPath(i).focus();
+  td.append(button);buttons.push(button);
+  const accepted=status==='converged'&&result?.confirmed;
+  const statusCell=make('td',batchStatus[status]);
+  if(status==='converged')statusCell.className='result-pass';
+  tr.append(td,statusCell,make('td',accepted?fmt(result.forward):'—'),make('td',accepted?fmt(result.reverse):'—'));
+  body.append(tr);
+ }
+ detailPicker.onchange=()=>selectPath(Number(detailPicker.value));
+ into.append(detail);selectPath(Math.max(0,entries.findIndex(e=>e.result)));
+}
 async function select(){
  const d=sets[Number($('resultCase').value)], u=++version, target=$('caseContent');
  if(!d)return;
- $('customTitle').textContent=d.kind==='neb'?'NEB results':'Monte Carlo results';
+ $('customTitle').textContent=d.kind==='neb-batch'?'NEB batch results':d.kind==='neb'?'NEB results':'Monte Carlo results';
  target.replaceChildren(make('p','Reading this result set…'));
  try{
+  if(d.kind==='neb-batch'){
+   const results=await Promise.all(d.paths.map(SFCustomResults.readBatchPath));
+   if(u!==version)return;
+   const overview=make('div');target.replaceChildren(overview);
+   renderBatch(results,overview);
+   return;
+  }
   const r=await SFCustomResults.read(d);
   if(u!==version)return;
   const overview=make('div');overview.append(make('h3',r.label));target.replaceChildren(overview);

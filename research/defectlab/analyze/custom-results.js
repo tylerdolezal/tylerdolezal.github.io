@@ -158,22 +158,25 @@ function neb(text,summary=null){
  return {type:'neb',points,confirmed,warnings,climber,tol,standard,climb,regularSteps,climbingSteps,forward,reverse,path:summary?.path_id??null,
     yLabel:'Energy relative to initial image (eV)',label:confirmed?'Converged NEB energy profile':'Candidate NEB energy profile'};
 }
-function discover(files){
+function resultGroups(files){
  const groups=new Map(),seen=new Set();
  for(const file of files){
   const path=file.webkitRelativePath||file.resultsRelativePath||file.name;
   if(!path||path.includes('\\')||path.split('/').some(p=>!p||p==='.'||p==='..'))fail('Invalid result file path.');
   const ix=path.lastIndexOf('/'),dir=path.slice(0,ix+1),name=path.slice(ix+1);
-  if(!/^(?:moves\.csv|summary\.json|swap-thermo\.csv|neb_profile\.csv|neb_summary\.json|neb_image_\d+\.data)$/.test(name))continue;
+  if(!/^(?:moves\.csv|summary\.json|swap-thermo\.csv|neb_profile\.csv|neb_summary\.json|neb-batch\.json|neb_image_\d+\.data)$/.test(name))continue;
   if(seen.has(path))fail('Duplicate result file paths. Select one folder or one matching pair of files.');
   seen.add(path);
   if(!groups.has(dir))groups.set(dir,new Map());
   groups.get(dir).set(name,file);
  }
+ return groups;
+}
+function buildMenu(groups,claimed=new Set()){
  const menu=[];
  for(const [dir,g] of groups){
   const folder=dir?dir.slice(0,-1):'Selected files';
-  if(g.has('neb_profile.csv')||g.has('neb_summary.json'))menu.push({kind:'neb',folder,g,title:folder+' · NEB'});
+  if(!claimed.has(dir)&&(g.has('neb_profile.csv')||g.has('neb_summary.json')))menu.push({kind:'neb',folder,g,title:folder+' · NEB'});
   if(g.has('moves.csv'))menu.push({kind:'mc',folder,g,title:folder+' · MC moves'});
   if(g.has('swap-thermo.csv'))menu.push({kind:'sampled',folder,g,title:folder+' · canonical thermo'});
  }
@@ -191,12 +194,59 @@ async function json(file,name){
  try{const obj=JSON.parse(text);if(!obj||typeof obj!=='object'||Array.isArray(obj))throw 0;return obj;}
  catch{fail(name+' is not a result JSON object.');}
 }
+function discover(files){return buildMenu(resultGroups(files));}
+
+async function discoverWithBatches(files){
+ const groups=resultGroups(files),batches=[],claimed=new Set();
+ for(const [dir,g] of groups){
+  const manifestFile=g.get('neb-batch.json');
+  if(!manifestFile)continue;
+  const m=await json(manifestFile,'neb-batch.json');
+  if(m.schema!=='simsforge.neb-batch-results.v1'||!Array.isArray(m.paths)||!m.paths.length||m.paths.length>200)
+   fail('Invalid NEB batch manifest: expected 1–200 paths and a supported schema.');
+  const paths=[],ids=new Set();
+  for(const [i,p] of m.paths.entries()){
+   if(!p||typeof p.id!=='string'||!p.id.trim()||ids.has(p.id)
+    ||typeof p.directory!=='string'||!p.directory.split('/').every(k=>/^[a-z0-9_-][a-z0-9_.-]*$/i.test(k))
+    ||!['pending','completed','failed','running'].includes(p.status))
+    fail('Invalid entry '+(i+1)+' in NEB batch manifest.');
+   const child=dir+p.directory+'/';
+   if(claimed.has(child))fail('Duplicate path directory in NEB batch manifest.');
+   ids.add(p.id);claimed.add(child);
+   paths.push({kind:'neb',id:p.id,label:typeof p.label==='string'&&p.label.trim()?p.label:p.id,
+    folder:child.slice(0,-1),status:p.status,returnCode:Number.isInteger(p.returnCode)?p.returnCode:null,error:typeof p.error==='string'?p.error.slice(0,400):null,g:groups.get(child)||new Map()});
+  }
+  const folder=dir?dir.slice(0,-1):'Selected files';
+  batches.push({kind:'neb-batch',folder,title:folder+' · NEB batch',paths});
+ }
+ return [...batches,...buildMenu(groups,claimed)];
+}
+
+async function readBatchPath(path){
+ if(path.status==='pending'||path.status==='running')
+  return {path,status:path.status,result:null,message:path.status==='pending'?'Not run yet.':'Still running when this manifest was saved.'};
+ if(!path.g.has('neb_profile.csv'))
+  return {path,status:path.status==='failed'?'failed':'missing',result:null,message:path.status==='failed'?
+   ('The job failed'+(path.returnCode===null?'':` (exit ${path.returnCode})`)+'. No profile was available.'+(path.error?' '+path.error:'')):
+   'No profile was imported. Select the whole results folder to include the path subfolders.'};
+ try{
+  // A failed execution cannot supply an accepted barrier, even if stale files are still present.
+  const failed=path.status==='failed';
+  const result=failed?neb(await fileText(path.g.get('neb_profile.csv'),'neb_profile.csv')):await read(path);
+  if(result.path!=null&&result.path!==path.id)
+   fail('The NEB summary path ID does not match the batch manifest.');
+  return {path,result,status:failed?'failed':result.confirmed?'converged':'candidate',
+   message:failed?'The job failed. Its profile is shown for diagnosis only.':null};
+ }catch(e){
+  return {path,status:path.status==='failed'?'failed':'invalid',result:null,message:e.message};
+ }
+}
 async function read(dataset){
  const f=dataset.g;
  if(dataset.kind==='neb')return neb(await fileText(f.get('neb_profile.csv'),'neb_profile.csv'),await json(f.get('neb_summary.json'),'neb_summary.json'));
  if(dataset.kind==='sampled')return mc(await fileText(f.get('swap-thermo.csv'),'swap-thermo.csv'),null,true);
  return mc(await fileText(f.get('moves.csv'),'moves.csv'),await json(f.get('summary.json'),'summary.json'));
 }
-const api={mc,neb,discover,read};root.SFCustomResults=api;
+const api={mc,neb,discover,discoverWithBatches,readBatchPath,read};root.SFCustomResults=api;
 if(typeof module!=='undefined')module.exports=api;
 })(globalThis);

@@ -26,6 +26,19 @@ async function build(p,c,submit,execute,exportId,nebRunner){if(!p?.data||!p.desi
     (c.nodes??1)*(c.mpi_processes_per_node??1)!==n||!c.launch_command.endsWith(' -partition '+n+'x1 -in sims_file/main.in')||
     typeof nebRunner!=='string'||!nebRunner.trim())throw Error('NEB needs its reporting module and exactly one MPI rank per image.');
  add('neb_report.py',nebRunner);
+ const nebPlan=JSON.parse(files['neb_plan.json']);
+ if(nebPlan.schema==='simsforge.neb-batch.v1'){
+  if(nebPlan.paths.length!==p.nebPaths?.length)throw Error('NEB selection changed. Recompile the batch.');
+  add('README.md',`# ${c.job_name}: climbing-image NEB batch
+
+This archive contains ${nebPlan.paths.length} trial paths from one host. Each path uses the same potential, box and NEB settings, including ${n} images (one MPI rank per image). Paths run sequentially and reuse those MPI ranks. Size scheduler wall time and disk space for the entire batch.
+
+Extract the archive and run \`python3 execute.py\` locally (\`python execute.py\` on Windows), or submit \`submit.sh\` on your cluster. Requires Python 3 and MPI-enabled LAMMPS with REPLICA. Do not launch main.in directly; the runner selects each path and keeps its outputs separate.
+
+Open **one** results/ folder in simsForge → Analyze Results. The manifest results/neb-batch.json tracks all requested paths, including failed or unfinished paths, and each path's directory contains its logs, available image snapshots and energy profile. Force-nonconverged profiles are not verified barriers. The runner continues after individual failures and exits nonzero unless all paths pass the NEB checks. Archive or empty results/ before launching again. Check endpoints and the final mechanism before interpreting potential-energy barriers.
+`);
+  return zip(entries);
+ }
  add('README.md',`# ${c.job_name}: climbing-image NEB
 
 Extract the archive and run \`python3 execute.py\` locally (\`python execute.py\` on Windows), or submit \`submit.sh\` on your cluster. Requires Python 3 and MPI-enabled LAMMPS with REPLICA. The job uses ${n} MPI ranks and one rank per image, including endpoints.

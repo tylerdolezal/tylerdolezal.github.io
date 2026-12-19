@@ -130,8 +130,8 @@ requireThat(Array.isArray(d.protocol)&&d.protocol.length,'Empty protocol');let i
  const neb=root.SFNEB??(typeof module!=='undefined'?require('./neb'):null);
  requireThat(neb,'Reload Simulation Designer to load the NEB compiler.');
  delete files['initialize.in'];
- return {...files,...neb.build({stage:d.protocol[0],seed:p.metadata?.diffusion_seed,structure:d.structure,
-  dataText,parsed:mcAtoms(dataText),boundary:b,guided:!!p.quickStart})};
+ return {...files,...neb.buildBatch({stage:d.protocol[0],seed:p.metadata?.diffusion_seed,structure:d.structure,
+  dataText,parsed:mcAtoms(dataText),boundary:b,guided:!!p.quickStart},p.nebPaths)};
 }
 const fixed=p.metadata?.frozen_atom_ids??[];requireThat(Array.isArray(fixed),'Invalid frozen atom IDs');requireThat(!(fixed.length&&p.metadata?.mechanical?.enabled),'Frozen end caps cannot be combined with automatic shear grips');if(fixed.length){const count=Number(dataText.match(/^\s*(\d+)\s+atoms\s*$/m)?.[1]);requireThat(Number.isSafeInteger(count)&&fixed.length<count&&new Set(fixed).size===fixed.length&&fixed.every(x=>Number.isSafeInteger(x)&&x>0&&x<=count),'Invalid frozen atom IDs');requireThat(b[2]!=='p','Frozen slab requires nonperiodic z');const ids=[...fixed].sort((a,b)=>a-b),ranges=[];for(let i=0;i<ids.length;){let j=i;while(j+1<ids.length&&ids[j+1]===ids[j]+1)j++;ranges.push(i===j?String(ids[i]):ids[i]+':'+ids[j]);i=j+1;}files['initialize.in']+='\ngroup dl_frozen empty\n';for(let i=0;i<ranges.length;i+=100)files['initialize.in']+='group dl_frozen id '+ranges.slice(i,i+100).join(' ')+'\n';files['initialize.in']+='group dl_mobile subtract all dl_frozen\nvelocity dl_frozen set 0 0 0\nfix dl_hold dl_frozen setforce 0 0 0\ncompute dl_mobile_temp dl_mobile temp\nthermo_modify temp dl_mobile_temp\n';}const hasVelocities=/^\s*Velocities\s*(?:#.*)?$/m.test(dataText);const includes=[];
 const mc=await buildMC(p,d,b,dataText), planStages=[];

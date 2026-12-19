@@ -69,6 +69,56 @@ function build({stage:s,seed,structure,dataText,parsed,boundary,guided}){
   seed_endpoints_A:[wrapped[0],wrapped.at(-1)],seed_hop_distance_A:Math.hypot(...delta)},null,2)+'\n';
  return files;
 }
-const api=Object.freeze({defaults,errors,build});root.SFNEB=api;
+const batchSchema='simsforge.neb-batch.v1';
+function batchPaths(primary, seeds){
+ if(seeds==null)return null;
+ if(!Array.isArray(seeds)||seeds.length<2||seeds.length>80||
+    !primary||JSON.stringify(primary)!==JSON.stringify(seeds[0]))
+   throw Error('The NEB selection no longer matches the project. Transfer the paths again from DiffusionLab.');
+ const ids=new Set();
+ for(const seed of seeds){
+  const id=seed?.path_id;
+  if(typeof id!=='string'||! /^[A-Za-z0-9_-]{1,64}$/.test(id)||ids.has(id)||
+    seed.origin!==primary.origin||seed.source!==primary.source||
+    seed.probe?.id!==primary.probe?.id||seed.probe?.type!==primary.probe?.type||seed.probe?.element!==primary.probe?.element||
+    JSON.stringify(seed.atom_types)!==JSON.stringify(primary.atom_types))
+    throw Error('NEB paths need distinct IDs and the same host and probe. Transfer the selection again.');
+  ids.add(id);
+ }
+ return seeds;
+}
+function buildBatch(input,seeds){
+ const paths=batchPaths(input.seed,seeds);
+ if(!paths)return build(input);
+ let files={};
+ const plans=paths.map((seed,index)=>{
+  const slot=String(index+1).padStart(3,'0');
+  const position=seed.image_positions_wrapped_A?.[0];
+  const id=seed.probe?.id;
+  const atoms=input.parsed.atoms;
+  const original=atoms.get(id);
+  if(!original||!vec(position))throw Error('Invalid NEB probe for '+seed.path_id+'.');
+  let pathFiles;
+  // All paths start from the same host, with the probe set explicitly in each
+  // replica before endpoint minimization. Only the first seed is stored in data.
+  try{
+   if(index)atoms.set(id,{...original,position});
+   pathFiles=build({...input,seed});
+  }catch(err){throw Error(seed.path_id+': '+err.message);}
+  finally{if(index)atoms.set(id,original);}
+  const plan=JSON.parse(pathFiles['neb_plan.json']);
+  for(let j=1;j<=plan.image_count;j++)files['neb_'+slot+'_seed_'+j+'.in']=pathFiles['neb_seed_'+j+'.in'];
+  if(!index){
+   files['main.in']=pathFiles['main.in'].replace('sims_file/neb_seed_', 'sims_file/neb_${sfnebslot}_seed_')
+    .replaceAll('results/', '${sfnebout}/');
+   files['postprocess.in']=pathFiles['postprocess.in'].replaceAll('results/', '${sfnebout}/');
+  }
+  const idLabel=typeof seed.family==='string'&&seed.family?seed.path_id+' · '+seed.family:seed.path_id;
+  return {id:seed.path_id,label:idLabel,slot,directory:'neb-paths/'+slot+'-'+seed.path_id,plan};
+ });
+ files['neb_plan.json']=JSON.stringify({schema:batchSchema,image_count:input.stage.images,paths:plans},null,2)+'\n';
+ return files;
+}
+const api=Object.freeze({defaults,errors,build,buildBatch,batchPaths});root.SFNEB=api;
 if(typeof module!=='undefined')module.exports=api;
 })(globalThis);

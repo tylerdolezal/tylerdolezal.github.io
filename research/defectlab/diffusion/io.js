@@ -137,7 +137,7 @@ function interpolate(points,count){
  }
  return out;
 }
-function encode(model,path,opts={}){
+function seedManifest(model,path,opts={}){
  const el=opts.element??'H',images=opts.images??7;
  if(!own(probes,el))fail('Choose H, B, C, N, or O as the trial probe.');
  if(!path||path.mechanism==='vacancy'||path.vacancy_atom_id!=null)fail('This preview exports interstitial trial paths only.');
@@ -153,16 +153,7 @@ function encode(model,path,opts={}){
  const host=model.atoms,maxID=host[host.length-1]?.id;
  if(!Number.isSafeInteger(maxID+1)||maxID+1>2147483647)fail('No supported portable atom ID can be appended.');
  const id=maxID+1,type=model.atomicTypes+1;
- const lines=['DiffusionLab trial starting image (metal units; unrelaxed)','',
-  (host.length+1)+' atoms',type+' atom types','',
-  ...axes.map((k,i)=>[lo[i],hi[i],k+'lo',k+'hi'].join(' ')), '', 'Masses',''];
- for(let i=1;i<type;i++){
-  const a=model.masses[i];lines.push(i+' '+clean(a.mass)+(a.element?' # '+a.element:''));
- }
- lines.push(type+' '+probes[el]+' # '+el,'','Atoms # atomic','');
- for(const p of host)lines.push([p.id,p.type,p.x,p.y,p.z].map(clean).join(' '));
- lines.push([id,type,...positions[0]].map(clean).join(' '),'');
- const manifest={schema:'simsforge.diffusion-seed.v1',status:'trial_geometry_only',optimized:false,
+ return {schema:'simsforge.diffusion-seed.v1',status:'trial_geometry_only',optimized:false,
   mechanism:'interstitial',source:model.source,origin:model.origin,parent:model.metadata.parent??null,
   source_lattice_parameter_A:model.latticeParameter,pbc:[...pbc],lammps_boundary:[...model.boundary],
   bounds:{lo:[...lo],hi:[...hi]},units:'angstrom',number_of_host_atoms:host.length,number_of_images:positions.length,
@@ -172,6 +163,35 @@ function encode(model,path,opts={}){
   image_positions_unwrapped_A:r,image_positions_wrapped_A:positions,
   geometric_clearance_A:finite(path.clearance_A)?path.clearance_A:null,
   waypoint_note:'Images trace a piecewise-linear seed. Host atom IDs, positions, and chemistry are identical across output replicas. No endpoint has been relaxed.'};
+}
+function makeNEBProject(model,paths,opts,id){
+ if(!Array.isArray(paths)||!paths.length)fail('Select at least one route.');
+ const first=encode(model,paths[0],opts);
+ const seed=JSON.parse(first.find(([name])=>name==='path.json')[1]);
+ const manifests=[seed,...paths.slice(1).map(path=>{
+  try{return seedManifest(model,path,opts)}
+  catch(error){fail(String(path.id??path.family??'Route')+': '+error.message)}
+ })];
+ if(new Set(manifests.map(s=>s.path_id)).size!==manifests.length)fail('The selected routes do not have unique path IDs.');
+ const metadata={count:seed.number_of_host_atoms+1,pbc:seed.pbc,lammps_boundary:seed.lammps_boundary,
+   parent:seed.parent,diffusion_seed:seed,geometry:seed.region==='grain-boundary'?'bicrystal':null};
+ const origin=manifests.length>1?manifests.length+' selected paths':seed.family+' · '+seed.path_id;
+ return {schema_version:1,id,data:new File([first.find(([name])=>name==='configuration/start.data')[1]],'diffusion-seed.data'),
+  metadata,configuration_origin:'DiffusionLab · '+origin,...(manifests.length>1?{nebPaths:manifests}:{})};
+}
+function encode(model,path,opts={}){
+ const manifest=seedManifest(model,path,opts);
+ const {lo,hi}=manifest.bounds, {element:el,id,type}=manifest.probe, host=model.atoms;
+ const positions=manifest.image_positions_wrapped_A;
+ const lines=['DiffusionLab trial starting image (metal units; unrelaxed)','',
+  (host.length+1)+' atoms',type+' atom types','',
+  ...axes.map((k,i)=>[lo[i],hi[i],k+'lo',k+'hi'].join(' ')), '', 'Masses',''];
+ for(let i=1;i<type;i++){
+  const a=model.masses[i];lines.push(i+' '+clean(a.mass)+(a.element?' # '+a.element:''));
+ }
+ lines.push(type+' '+probes[el]+' # '+el,'','Atoms # atomic','');
+ for(const p of host)lines.push([p.id,p.type,p.x,p.y,p.z].map(clean).join(' '));
+ lines.push([id,type,...positions[0]].map(clean).join(' '),'');
  const deck=['# Example only. Supply your potential, relax endpoints, and replace the endpoint coordinates.',
   '# Run from this folder with one replica per partition (see README).',
   'units metal','atom_style atomic','atom_modify map yes','boundary '+model.boundary.join(' '),
@@ -185,7 +205,7 @@ function encode(model,path,opts={}){
   'path.json records the units, atom types, periodic flags, exact waypoints, and both continuous and wrapped probe positions.','',
   'To run a physical NEB, supply a validated potential.in for all '+type+' atom types (the last type is the probe even if it duplicates a host element), independently relax both endpoints, and reseed the images if relaxation moves those sites. Keep the same box, IDs, and chemistry for every replica.',
   'neb.in.example shows how to read the explicit seeds so that LAMMPS does not replace a bent trial path with straight endpoint interpolation. Review it, rename it to neb.in, add your potential and endpoint updates, then run with MPI-enabled LAMMPS with its REPLICA package:',
-  '', '    mpirun -np '+images+' lmp -partition '+images+'x1 -in neb.in', '',
+  '', '    mpirun -np '+positions.length+' lmp -partition '+positions.length+'x1 -in neb.in', '',
   'The example uses all atoms in the band and illustrative spring/timestep/minimizer settings; converge image count, cell size, endpoint relaxation and optimizer settings for the real system.',
   'See [LAMMPS NEB documentation](https://docs.lammps.org/neb.html).',''].join('\n');
  return [['README.md',text],['configuration/start.data',lines.join('\n')],['path.json',JSON.stringify(manifest,null,2)+'\n'],
@@ -196,7 +216,7 @@ async function bundle(model,path,opts){
  if(!pkg?.zip)fail('The export packager did not load.');
  return pkg.zip(encode(model,path,opts));
 }
-const api=Object.freeze({parse,readProject,generate,interpolate,encode,bundle,probes});
+const api=Object.freeze({parse,readProject,generate,interpolate,encode,bundle,makeNEBProject,probes});
 root.DiffusionIO=api;
 if(node)module.exports=api;
 })(globalThis);

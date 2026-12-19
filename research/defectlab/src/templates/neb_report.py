@@ -5,8 +5,8 @@ import math
 import re
 
 
-def run_report(root, plan):
-    results = root / 'results'
+def run_report(root, plan, results=None):
+    results = root / 'results' if results is None else results
     n = plan['image_count']
     logfile = (results / 'initialize.log').read_text(encoding='utf-8', errors='replace')
     climbing = None
