@@ -96,3 +96,14 @@ header div,main{max-width:1260px}
 @media(max-width:550px){#customOutput:has(.ra-dashboard){padding:12px}.ra-dashboard .ra-toolbar{align-items:stretch;flex-direction:column}.ra-panel{padding:12px}.ra-metric{padding:10px}.ra-metric strong{font-size:17px}.ra-chart{padding:7px}.ra-field input{width:115px}.ra-controls{gap:7px}}
 
 @media(max-width:550px){#customOutput .ra-chart svg text{font-size:19px}}
+
+/* SGC condition matrix */
+.sgc-conditions{display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:12px;margin:16px 0 22px}
+.sgc-condition{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:7px;padding:15px 17px;border:1px solid #dbe5e9;border-radius:12px;background:#fff;color:#273c47;cursor:pointer;min-height:110px;white-space:normal}
+.sgc-condition:hover,.sgc-condition[aria-pressed=true]{border-color:#267d83;background:#f1f8f8;box-shadow:0 0 0 1px #267d83}
+.sgc-condition-title{font-size:1rem;font-weight:700}
+.sgc-condition small{font-size:.82rem;color:#536575;line-height:1.5;overflow-wrap:anywhere}
+.sgc-state{font-size:.78rem;font-weight:600;margin-top:auto;color:#a4772a}
+.sgc-state.good{color:#478568}.sgc-state.bad{color:#b84d48}
+.sgc-provenance{white-space:pre-wrap;overflow-wrap:anywhere}
+.sgc-dashboard .ra-panel{margin-bottom:20px}

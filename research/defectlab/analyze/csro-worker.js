@@ -57,7 +57,7 @@ function matrix(frame,parent,a,shell,expected){
  const counts=new Map();for(const t of types)counts.set(t,(counts.get(t)||0)+1);
  if(expected){
   const active=Object.entries(expected).filter(([,v])=>v>0);
-  check(active.length===counts.size&&active.every(([t,v])=>counts.get(Number(t))===v),'Snapshot populations differ from the canonical stage summary.');
+  check(active.length===counts.size&&active.every(([t,v])=>counts.get(Number(t))===v),'Snapshot populations differ from the accepted state at this attempt.');
  }
  const species=[...counts.keys()].sort((a,b)=>a-b);
  check(species.length<=32,'CSRO supports at most 32 populated atom types.');

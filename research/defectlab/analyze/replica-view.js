@@ -93,8 +93,9 @@ function lineChart(title,units,lines,mean,{bounded=null,zero=false,xLabel='Attem
  for(const g of groups){
   const p=g.points.filter(p=>p.n),bands=[];let b=[];
   for(const q of p){if(q.n>1)b.push(q);else if(b.length){bands.push(b);b=[];}}if(b.length)bands.push(b);
-  for(const a of bands)if(a.length>1)s.append(svgNode('polygon',{points:a.map(q=>xy(q.x,q.mean+q.sd)).concat([...a].reverse().map(q=>xy(q.x,q.mean-q.sd))).join(' '),fill:g.color,'fill-opacity':.12}));
-  if(p.length>1)s.append(poly(p.map(q=>({x:q.x,y:q.mean})),g.color,2.8));else if(p.length)s.append(svgNode('circle',{cx:px(p[0].x),cy:py(p[0].mean),r:4,fill:g.color}));
+  for(const a of bands)if(!g.scatter&&a.length>1)s.append(svgNode('polygon',{points:a.map(q=>xy(q.x,q.mean+q.sd)).concat([...a].reverse().map(q=>xy(q.x,q.mean-q.sd))).join(' '),fill:g.color,'fill-opacity':.12}));
+  if(g.scatter){for(const q of p){if(q.n>1&&q.sd!==null){s.append(svgNode('line',{x1:px(q.x),x2:px(q.x),y1:py(q.mean-q.sd),y2:py(q.mean+q.sd),stroke:g.color,'stroke-width':2}));for(const v of [q.mean-q.sd,q.mean+q.sd])s.append(svgNode('line',{x1:px(q.x)-4,x2:px(q.x)+4,y1:py(v),y2:py(v),stroke:g.color,'stroke-width':2}));}const dot=svgNode('circle',{cx:px(q.x),cy:py(q.mean),r:4.5,fill:g.color});dot.append(svgNode('title',{},g.label+' · '+plus(q)+' · N='+q.n));s.append(dot);}}
+  else if(p.length>1)s.append(poly(p.map(q=>({x:q.x,y:q.mean})),g.color,2.8));else if(p.length)s.append(svgNode('circle',{cx:px(p[0].x),cy:py(p[0].mean),r:4,fill:g.color}));
  }
  if(mean.length){
   const p=mean.filter(p=>p.n).map(p=>({x:p.x,y:p.mean}));
@@ -182,7 +183,7 @@ function csroPanel(data,selection,into){
  stop.hidden=true;const status=make('p','','ra-muted'),output=make('div');
  tools.append(shell.l,parent.l,alatLabel,mode.l,run,stop);panel.append(tools,status,output);
  let calculatedSettings=null;
- const files=byRow.flatMap(({row,frames})=>frames.map(f=>({...f,id:row.id,periodic:Array.isArray(system.boundary)&&system.boundary.join(' ')==='p p p',expected:row.result.summary.type_populations_final})));
+ const files=byRow.flatMap(({row,frames})=>frames.map(f=>({...f,id:row.id,periodic:Array.isArray(system.boundary)&&system.boundary.join(' ')==='p p p',expected:row.result.populationAt?row.result.populationAt(f.attempt):row.result.summary.type_populations_final})));
  const finalNum=files.filter(f=>f.final).length;
  status.textContent=finalNum+' verified stage-end structure'+(finalNum===1?'':'s')+' · '+files.filter(f=>!f.final).length+' earlier snapshot'+(files.filter(f=>!f.final).length===1?'':'s')+' available. Shell distances must match the selected parent within ±5%.';
  let activeToken=0;
@@ -196,7 +197,7 @@ function csroPanel(data,selection,into){
   worker?.terminate();worker=null;output.replaceChildren();delete output.analysisProvenance;run.disabled=true;stop.hidden=false;
   const token=++activeToken,gen=generation,results=[];
   const currentShell=Number(shell.s.value);
-  try{worker=new Worker('csro-worker.js?v=0164');}catch(e){status.textContent='Browser worker could not start: '+e.message;run.disabled=false;stop.hidden=true;return;}
+  try{worker=new Worker('csro-worker.js?v=0180');}catch(e){status.textContent='Browser worker could not start: '+e.message;run.disabled=false;stop.hidden=true;return;}
   status.textContent='Calculating '+tasks.length+' structures…';
   worker.onmessage=e=>{
    if(token!==activeToken||gen!==generation||!panel.isConnected)return;
@@ -213,7 +214,7 @@ function csroPanel(data,selection,into){
   const good=frames.filter(f=>f.result),errors=frames.filter(f=>f.error),finals=good.filter(f=>f.final);
   if(!good.length)output.append(make('p','No saved structure passed the shell validation.','warn'));
   if(good.length){
-   const species=good[0].result.species,labels=species.map(t=>label(system,t)),pair=(f,i,j)=>{
+   const species=[...new Set(good.flatMap(f=>f.result.species))].sort((a,b)=>a-b),labels=species.map(t=>label(system,t)),pair=(f,i,j)=>{
     const a=f.result.species.indexOf(species[i]),b=f.result.species.indexOf(species[j]);return a>=0&&b>=0?f.result.alpha[a][b]:NaN;
    };
    if(finals.length){
@@ -374,5 +375,10 @@ function render(data,into){
  };
  scope.s.onchange=paint;paint();
 }
-window.SFReplicaView={clear,render};
+function captureExports(container,files){
+ const prior=archiveCapture;archiveCapture=files;archiveErrors=[];
+ try{for(const b of container.querySelectorAll('button'))if(b.textContent.startsWith('Export ')||b.textContent==='SVG')b.click();
+ if(archiveErrors.length)throw Error(archiveErrors.join('; '));}finally{archiveCapture=prior;}
+}
+window.SFReplicaView={clear,render,tools:{make,fmt,plus,button,table,heading,metric,lineChart,tile,select,csvCell,zipFiles,csroPanel,captureExports,palette}};
 })();

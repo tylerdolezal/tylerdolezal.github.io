@@ -11,8 +11,9 @@ async function importFiles(files) {
   $('status').className = '';
   $('status').textContent = 'Reading results…';
   try {
-    const legacy = await SFCustomResults.discoverWithBatches(files);
-    const sets = await SFReplicaResults.discover(files, legacy);
+    const sgc = await SFSGCResults.discover(files);
+    const legacy = await SFCustomResults.discoverWithBatches(sgc.remaining);
+    const sets = [...sgc.sets, ...await SFReplicaResults.discover(sgc.remaining, legacy)];
     if (sets.length) {
       if (request !== turn) return;
       $('status').textContent = 'Found ' + sets.length + (sets.length === 1 ? ' supported result set.' : ' supported result sets.');
