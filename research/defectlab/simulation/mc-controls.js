@@ -1,9 +1,11 @@
 /* Validation and labels for the discrete Python Monte Carlo stage controls. */
 (function (root){
 'use strict';
-const names=Object.freeze({canonical_swap:'Canonical identity swaps (MC)',sgc_transmute:'Semi-grand transmutation (SGC MC)',fixed_site_gcmc:'Fixed-site insertion / deletion (GCMC)',hybrid_c_gcmc:'Canonical + fixed-site GC (MC)',hybrid_sgc_gcmc:'Semi-grand + fixed-site GC (MC)'});
+const names=Object.freeze({hybrid_c_sgc:"Canonical + semi-grand (MC)",hybrid_c_sgc_gcmc:"Canonical + semi-grand + fixed-site GC (MC)",canonical_swap:'Canonical identity swaps (MC)',sgc_transmute:'Semi-grand transmutation (SGC MC)',fixed_site_gcmc:'Fixed-site insertion / deletion (GCMC)',hybrid_c_gcmc:'Canonical + fixed-site GC (MC)',hybrid_sgc_gcmc:'Semi-grand + fixed-site GC (MC)'});
 const limits=Object.freeze({maxAttempts:2000000,maxSeed:2147483647,maxCatalogBytes:20*1024*1024});
 const defaults=Object.freeze({
+ hybrid_c_sgc:{attempts:10000,temperature_K:900,seed:492845,swap_types:[1,2],active_types:[1,2],reference_type:1,delta_mu_eV:{1:0},swap_move_fraction:.5},
+ hybrid_c_sgc_gcmc:{attempts:10000,temperature_K:900,seed:492845,swap_types:[1,2],active_types:[1,2],reference_type:1,delta_mu_eV:{1:0},swap_move_fraction:.5,gc_move_fraction:.33,interstitial_type:null,mu_eV:null},
   canonical_swap:Object.freeze({attempts:10000,temperature_K:900,seed:492845,swap_types:Object.freeze([1,2])}),
   sgc_transmute:Object.freeze({attempts:10000,temperature_K:900,seed:492845,
     active_types:Object.freeze([1,2]),reference_type:1,delta_mu_eV:Object.freeze({1:0})}),
@@ -12,15 +14,16 @@ const defaults=Object.freeze({
   hybrid_sgc_gcmc:Object.freeze({attempts:10000,temperature_K:900,seed:492845,active_types:Object.freeze([1,2]),reference_type:1,delta_mu_eV:Object.freeze({1:0}),interstitial_type:null,mu_eV:null,gc_move_fraction:.5})
 });
 const isMC=kind=>Object.hasOwn(names,kind);
-const hasSGC=kind=>kind==='sgc_transmute'||kind==='hybrid_sgc_gcmc';
-const hasC=kind=>kind==='canonical_swap'||kind==='hybrid_c_gcmc';
-const hasGC=kind=>kind==='fixed_site_gcmc'||kind==='hybrid_sgc_gcmc'||kind==='hybrid_c_gcmc';
+const hasSGC=kind=>kind==='sgc_transmute'||kind==='hybrid_sgc_gcmc'||kind==='hybrid_c_sgc'||kind==='hybrid_c_sgc_gcmc';
+const hasC=kind=>kind==='canonical_swap'||kind==='hybrid_c_gcmc'||kind==='hybrid_c_sgc'||kind==='hybrid_c_sgc_gcmc';
+const hasGC=kind=>kind==='fixed_site_gcmc'||kind==='hybrid_sgc_gcmc'||kind==='hybrid_c_gcmc'||kind==='hybrid_c_sgc_gcmc';
 function kindForMoves(substitutional,gc){
+ if(substitutional==='both')return gc?'hybrid_c_sgc_gcmc':'hybrid_c_sgc';
  if(substitutional==='canonical')return gc?'hybrid_c_gcmc':'canonical_swap';
  if(substitutional==='semi-grand')return gc?'hybrid_sgc_gcmc':'sgc_transmute';
  return substitutional==='off'&&gc?'fixed_site_gcmc':null;
 }
-function movesOf(kind){return {substitutional:hasSGC(kind)?'semi-grand':hasC(kind)?'canonical':'off',gc:hasGC(kind)};}
+function movesOf(kind){return {substitutional:hasSGC(kind)&&hasC(kind)?'both':hasSGC(kind)?'semi-grand':hasC(kind)?'canonical':'off',gc:hasGC(kind)};}
 function populatedSGC(structure,reserved=[]){
  const active_types=structure?Array.from({length:structure.t},(_,i)=>i+1).filter(id=>structure.counts[id]>0&&!reserved.includes(id)):[];
  const reference_type=active_types[0]??null;
@@ -111,6 +114,7 @@ function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,guided,metada
       }
     }
   }
+  if(hasC(s.kind)&&hasSGC(s.kind)){if(!s.swap_types?.every(t=>s.active_types?.includes(t)))messages.push("Swap species must belong to the SGC pool.");if(!(s.swap_move_fraction>0&&s.swap_move_fraction<1))messages.push("Invalid swap fraction.");}
   if(hasGC(s.kind)){
     if(index!==0||totalGCMC!==1)messages.push('add exactly one fixed-site GCMC stage and put it first. Start from an already relaxed, empty-site host.');
     if(!validType(s.interstitial_type)||structure&&structure.counts[s.interstitial_type]>0)messages.push('choose a declared but initially unoccupied interstitial type.');

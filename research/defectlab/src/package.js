@@ -9,7 +9,7 @@ function newExportId(){
  if(typeof module!=='undefined')return require('node:crypto').randomUUID();
  throw Error('Secure export ID generation is unavailable.');
 }
-const pythonKinds=new Set(['canonical_swap','fixed_site_gcmc','sgc_transmute','hybrid_sgc_gcmc','hybrid_c_gcmc']);
+const pythonKinds=new Set(['canonical_swap','fixed_site_gcmc','sgc_transmute','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc','hybrid_c_sgc_gcmc']);
 function replicaEligible(p){
  const protocol=p?.design?.protocol;
  return !p?.quickStart&&typeof p?.compiled?.files?.['mc_plan.json']==='string'&&
