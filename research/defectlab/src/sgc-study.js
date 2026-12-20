@@ -43,9 +43,9 @@ function make(design,metadata,settings){
  const list=expand(stage);
  const replicas=settings?.replicas;if(!Number.isSafeInteger(replicas)||replicas<1||replicas>20)throw Error('Choose 1–20 independent replicas per condition.');
  if(cal){
-  if(index!==0)throw Error('Calibration starts from an already relaxed bulk structure; remove preceding stages.');
+  if(index!==0)throw Error('Calibration automatically performs one initial fixed-volume CG relaxation; remove preceding stages.');
   const g=metadata?.geometry;
-  if((g&&g!=='bulk')||metadata?.defect_inserted||metadata?.defect||metadata?.frozen_atom_ids?.length||metadata?.mechanical?.enabled||(!g&&!o.confirmBulk))throw Error('Calibration requires an already-relaxed, defect-free bulk configuration. Confirm manual bulk if needed.');
+  if((g&&g!=='bulk')||metadata?.defect_inserted||metadata?.defect||metadata?.frozen_atom_ids?.length||metadata?.mechanical?.enabled||(!g&&!o.confirmBulk))throw Error('Calibration requires a defect-free bulk configuration. Confirm manual bulk if needed.');
   if(design.structure?.boundary?.join(' ')!=='p p p')throw Error('Calibration requires three periodic boundaries.');
   if(Object.entries(design.structure?.counts??{}).some(([t,n])=>n>0&&!stage.active_types.includes(+t)))throw Error('Calibration requires all occupied species in the substitutional pool.');
   if(!Number.isInteger(replicas)||replicas<2||replicas>16)throw Error('Calibration requires 2–16 independent sampling replicas per condition.');

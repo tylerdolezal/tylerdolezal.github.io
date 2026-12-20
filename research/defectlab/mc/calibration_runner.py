@@ -6,6 +6,9 @@ import hashlib
 import json
 import math
 import os
+import re
+import shutil
+import tempfile
 from pathlib import Path
 import sys
 
@@ -15,6 +18,9 @@ from .calibration import calibrate
 from .engine import LammpsState, SemiGrandCanonical, CombinedMoves, SharedRandom
 
 SCHEMA='simsforge.sgc-calibration-input.v1'
+# Match the standard Simulation Designer CG minimization defaults. These are
+# iteration/evaluation caps, not a fixed number of steps.
+INITIAL_RELAXATION={'algorithm':'cg','etol':1e-10,'ftol_eV_A':1e-8,'max_iterations':10000,'max_evaluations':100000,'fixed_volume':True}
 
 
 def require(ok, message):
@@ -88,19 +94,19 @@ def bind_config(p, design, metadata):
         require(isinstance(swap,list) and len(swap)==2 and len(set(swap))==2 and all(type(t) is int and t in act for t in swap),
                 'Calibration swap types must be two distinct active species.')
         require(type(fraction) in (int,float) and 0<fraction<1,'Calibration swap fraction must be strictly between zero and one.')
-    return {**p,'sampling':sampling,'block_samples':block,'min_blocks':minimum,'element_by_type':names}
+    return {**p,'sampling':sampling,'block_samples':block,'min_blocks':minimum,'element_by_type':names,'initial_relaxation':dict(INITIAL_RELAXATION)}
 
 
 @contextmanager
-def launch(comm=None):
+def launch(comm=None,initialize='sims_file/initialize.in',log='none'):
     try:
         from lammps import lammps
     except (ImportError,OSError) as e:
         raise RuntimeError('Install the LAMMPS Python module and its shared library; an lmp executable alone is not enough.') from e
-    lmp=lammps(**({'comm':comm} if comm is not None else {}),cmdargs=['-screen','none','-log','none'])
+    lmp=lammps(**({'comm':comm} if comm is not None else {}),cmdargs=['-screen','none','-log',str(log)])
     try:
         # Do not execute the supplied job's main file or any protocol stages.
-        lmp.file('sims_file/initialize.in')
+        lmp.file(str(initialize))
         lmp.file('sims_file/potential.mod')
         state=LammpsState(lmp,comm=comm)
         require(state.size==(comm.Get_size() if comm is not None else 1),'Unexpected LAMMPS rank count.')
@@ -111,9 +117,76 @@ def launch(comm=None):
         lmp.close()
 
 
+def prepare_relaxed_bulk(config, work, out, comm=None):
+    """Minimize the imported chemistry once, at fixed box, before any MC.
+
+    Every sampler then reads the same saved atomic coordinates. Reinitializing
+    LAMMPS or randomizing the substitutional labels does not minimize again.
+    work is a private, relative path inside the extracted job.
+    """
+    rank=comm.Get_rank() if comm is not None else 0
+    snapshot=work/'relaxed.data'
+    log=work/'relaxation.log'
+    initialize=work/'initialize.in'
+    options=config['initial_relaxation']
+    if rank==0:
+        print('Initial fixed-volume CG minimization (once per condition)',flush=True)
+    try:
+        with launch(comm,log=log) as (lmp,state):
+            ids,labels,_=state.arrays()
+            active_count=int(np.count_nonzero(np.isin(labels,config['active_types'])))
+            require(active_count>0,'None of the selected calibration species are populated.')
+            require(active_count==len(labels),'This bulk calibrator requires all occupied substitutional types to participate. Do not include fixed spectators or interstitials.')
+            require(all(t<=state.ntypes for t in config['active_types']),'At least one active species is not declared in the data file.')
+            lo,hi,periodic=state.box
+            initial_energy=state.score()
+            lmp.command('min_style cg')
+            lmp.command(f"minimize {options['etol']} {options['ftol_eV_A']} {options['max_iterations']} {options['max_evaluations']}")
+            final_energy=state.score()
+            ids_after,labels_after,_=state.arrays()
+            require(np.array_equal(ids_after,ids) and np.array_equal(labels_after,labels),'Initial relaxation changed atom IDs or species.')
+            lo_after,hi_after,periodic_after=state.read_box()
+            require(np.array_equal(periodic,periodic_after) and np.allclose(lo,lo_after,atol=1e-10,rtol=0)
+                    and np.allclose(hi,hi_after,atol=1e-10,rtol=0),'Initial relaxation unexpectedly changed the simulation box.')
+            require(final_energy<=initial_energy+max(1e-8,abs(initial_energy)*1e-10),'CG relaxation increased the potential energy.')
+            lmp.command(f'write_data {snapshot.as_posix()} nocoeff')
+            cell={'atom_count':len(labels),'active_atom_count':active_count,'pbc':periodic.tolist(),
+                  'volume_A3':float(np.prod(hi-lo)),'box_lengths_A':(hi-lo).tolist(),
+                  'lammps_version':lmp.version()}
+    finally:
+        if rank==0 and log.is_file():
+            shutil.copyfile(log,out/'relaxation.log')
+    if rank==0:
+        require(snapshot.is_file() and snapshot.stat().st_size>0,'LAMMPS did not save the relaxed bulk structure.')
+        shutil.copyfile(snapshot,out/'relaxed.data')
+        # Preserve the original generated initialization, changing only its
+        # read_data command to address the one-time, force-relaxed snapshot.
+        original=Path('sims_file/initialize.in').read_text(encoding='utf-8')
+        prepared,n=re.subn(r'(?m)^read_data configuration/structure\.data[ \t]*$',
+                          'read_data '+snapshot.as_posix(),original)
+        require(n==1,'Cannot bind the relaxed structure to the generated initialization script.')
+        initialize.write_text(prepared,encoding='utf-8')
+        match=re.search(r'Stopping criterion\s*=\s*([^\r\n]+)',log.read_text(encoding='utf-8',errors='replace')) if log.is_file() else None
+        criterion=match[1].strip() if match else 'not reported'
+        converged=criterion.lower() in ('energy tolerance','force tolerance')
+        report={**options,'minimization_count':1,'status':'converged' if converged else 'warning',
+                'stopping_criterion':criterion,'initial_energy_eV':initial_energy,'final_energy_eV':final_energy,
+                'relaxed_structure':'relaxed.data','relaxed_structure_sha256':digest(out/'relaxed.data'),
+                'log':'relaxation.log','sampling_positions':'same fixed relaxed coordinates for every replica and iteration'}
+        atomic_json(out/'relaxation.json',report)
+        if not converged:
+            print('WARNING: initial CG did not report an energy/force tolerance stop: '+criterion+
+                  '. Inspect relaxation.log; composition convergence is conditional on the saved geometry.',flush=True)
+    else:
+        report=None
+    if comm is not None:
+        report=comm.bcast(report,root=0)
+    return initialize,active_count,cell,report
+
+
 class BulkSampler:
-    def __init__(self,config,output,active_count,comm=None):
-        self.c=config;self.output=output;self.active_count=active_count
+    def __init__(self,config,output,active_count,comm=None,initialize=None):
+        self.c=config;self.output=output;self.active_count=active_count;self.initialize=initialize
         self.comm=comm;self.rank=comm.Get_rank() if comm is not None else 0
         self.active=config['active_types'];self.reference=config['reference_type']
         self.expected=np.array([config['target_fractions'][str(t)] for t in self.active],dtype=float)
@@ -134,11 +207,11 @@ class BulkSampler:
             sample_rng=np.random.default_rng(seed ^ 0x5A77D113)
             spec={'active_types':self.active,'reference_type':self.reference,
                   'delta_mu_eV':{str(t):delta_mu[str(t)] for t in self.active}}
-            with launch(self.comm) as (lmp,state):
+            with (launch(self.comm,self.initialize) if self.initialize is not None else launch(self.comm)) as (lmp,state):
                 ids,labels,coords=state.arrays()
                 pool=np.flatnonzero(np.isin(labels,self.active))
                 require(len(pool)==self.active_count,'Active substitutional count changed between replicas.')
-                initial='imported labels' if index==0 else 'independently randomized target mixture'
+                initial='relaxed input labels' if index==0 else 'independently randomized target mixture'
                 if index:
                     desired=sample_rng.choice(self.active,size=len(pool),p=self.expected)
                     for pos,new in zip(pool,desired):
@@ -201,24 +274,24 @@ def execute(job, config_path, out):
           job/'sims_file/initialize.in',job/'sims_file/potential.mod',*potential_paths]
     fingerprints={str(f.relative_to(job)):digest(f) for f in refs}
     old_cwd=Path.cwd()
+    temporary=None
     os.chdir(job)
     try:
-        with launch(comm) as (lmp,state):
-            _,labels,_=state.arrays()
-            active_count=int(np.count_nonzero(np.isin(labels,config['active_types'])))
-            require(active_count>0,'None of the selected calibration species are populated.')
-            require(active_count==len(labels),'This bulk calibrator requires all occupied substitutional types to participate. Do not include fixed spectators or interstitials.')
-            lo,hi,periodic=state.box
-            problems=[t for t in config['active_types'] if t>state.ntypes]
-            require(not problems,'At least one active species is not declared in the data file.')
-            cell={'atom_count':len(labels),'active_atom_count':active_count,'pbc':periodic.tolist(),
-                  'volume_A3':float(np.prod(hi-lo)),'box_lengths_A':(hi-lo).tolist(),
-                  'lammps_version':lmp.version()}
-        config['active_atom_count']=active_count
         if rank==0:
             out.mkdir(parents=True,exist_ok=False)
             atomic_json(out/'calibration-config.json',config)
-            atomic_json(out/'bulk-provenance.json',{'ensemble':'frozen_bulk_fixed_volume_SGC','cell':cell,'input_sha256':fingerprints})
+            temporary=tempfile.TemporaryDirectory(prefix='.simsforge-relaxation-',dir=job)
+            work=Path(temporary.name).relative_to(job)
+        else:
+            work=None
+        if comm is not None:
+            work=comm.bcast(work,root=0)
+        initialize,active_count,cell,relaxation=prepare_relaxed_bulk(config,work,out,comm)
+        config['active_atom_count']=active_count
+        if rank==0:
+            atomic_json(out/'calibration-config.json',config)
+            atomic_json(out/'bulk-provenance.json',{'ensemble':'frozen_bulk_fixed_volume_SGC','cell':cell,
+                        'input_sha256':fingerprints,'initial_relaxation':relaxation})
         if comm is not None: comm.Barrier()
         def progress(record):
             with (out/'iteration-trace.jsonl').open('a',encoding='utf-8') as fh:
@@ -227,7 +300,7 @@ def execute(job, config_path, out):
             guarded=record.get('max_error_with_uncertainty')
             note=f' (worst guarded error {100*guarded:.2f} percentage points)' if guarded is not None else ''
             print(f"calibration iteration {record.get('iteration','?')}: {decision}{note}",flush=True)
-        provider=BulkSampler(config,out,active_count,comm)
+        provider=BulkSampler(config,out,active_count,comm,initialize)
         if rank!=0:
             while True:
                 task=comm.bcast(None,root=0)
@@ -242,6 +315,7 @@ def execute(job, config_path, out):
         require(all(digest(f)==fingerprints[str(f.relative_to(job))] for f in refs),'A bulk input changed during calibration.')
         result['calibration_type']='fixed_volume_frozen_bulk_SGC'
         result['cell']=cell
+        result['initial_relaxation']=relaxation
         result['mpi_ranks']=expected
         result['move_families']=['canonical','sgc'] if 'swap_types' in config else ['sgc']
         result['element_by_type']=config['element_by_type']
@@ -263,6 +337,7 @@ def execute(job, config_path, out):
         return code
     finally:
         os.chdir(old_cwd)
+        if temporary is not None: temporary.cleanup()
 
 
 def cli(argv=None):
