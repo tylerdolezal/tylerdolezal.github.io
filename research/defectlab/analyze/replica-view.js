@@ -268,7 +268,7 @@ function csroPanel(data,selection,into){
     if(finals.length)add('final','',finals);
     csv('mc_'+g.stage+'_csro_shell_'+sh+'_statistics.csv',['scope','attempt','shell','central_type','neighbor_type','mean_alpha','sample_sd','N'],values);
    }));
-   output.append(plot,legend,actions);legend.style.cssText='justify-content:center;margin:-4px 0 12px;gap:6px';
+   output.append(legend,plot,actions);legend.style.cssText='justify-content:center;margin:12px 0 4px;gap:6px';
   }
   if(errors.length){
    const details=make('details',null,'ra-errors');details.append(make('summary',errors.length+' rejected structure'+(errors.length===1?'':'s')+' (view reasons)'));
