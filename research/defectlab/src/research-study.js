@@ -14,6 +14,7 @@ function validate(p){
  if(!s||!['diagnostics','csro'].includes(s.intent)||!integer(s.replicas,1,20)||!integer(s.seed,1,MAX_SEED))return ['Enter 1–20 replicas and a positive integer base seed below 2147483647.'];
  if(p.quickStart||p.nebPaths||p.design?.protocol?.some(q=>q.kind==='neb'))return ['Research study settings are currently available for non-NEB Custom Build jobs only.'];
  if(s.replicas>1&&!eligible(p.design))return ['Independent replicas currently support protocols containing Python Monte Carlo; native-only MD and NEB are not yet supported.'];
+ try{(root.SFSGCStudy??(typeof module!=='undefined'?require('./sgc-study.js'):null))?.make(p.design,p.metadata,s)}catch(e){return [e.message];}
  if(s.intent!=='csro')return [];
  const meta=p.metadata,d=p.design,proto=d?.protocol??[], m=mapping(d), n=d?.structure?.atom_count;
  if(meta?.geometry!=='bulk'||!['FCC','BCC'].includes(meta.parent)||!Number.isFinite(meta.lattice_parameter)||meta.lattice_parameter<=0||
@@ -44,7 +45,7 @@ function create(p,exportId){
    geometry:meta?.geometry??null,parent:meta?.parent??null,latticeParameterA:meta?.lattice_parameter??null},
   replicas:Array.from({length:s.replicas},(_,i)=>({id:'R'+String(i+1).padStart(2,'0'),seed:seeded?1+((s.seed-1+i*7919)%MAX_SEED):null})),
   protocol:d.protocol.map((q,i)=>({id:stageId(i),kind:q.kind,
-   ...(mc.has(q.kind)?{attempts:q.attempts,temperatureK:q.temperature_K}:{}),
+   ...(mc.has(q.kind)?{attempts:q.attempts,temperatureK:q.temperature_K,...(q.delta_mu_eV?{deltaMuEV:q.delta_mu_eV,referenceType:q.reference_type,activeTypes:q.active_types}:{})}:{}),
    ...(q.ensemble?{ensemble:q.ensemble}:{}),outputs:(q.tokens??[]).map(t=>t.kind)
   }))};
  if(s.intent==='csro')Object.assign(study.objective,{stageId:stageId(d.protocol.length-1),observable:'Warren–Cowley short-range order',

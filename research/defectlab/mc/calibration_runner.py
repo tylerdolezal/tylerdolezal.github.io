@@ -7,13 +7,12 @@ import json
 import math
 import os
 from pathlib import Path
-import random
 import sys
 
 import numpy as np
 
 from .calibration import calibrate
-from .engine import LammpsState, SemiGrandCanonical
+from .engine import LammpsState, SemiGrandCanonical, CombinedMoves, SharedRandom
 
 SCHEMA='simsforge.sgc-calibration-input.v1'
 
@@ -84,21 +83,27 @@ def bind_config(p, design, metadata):
     require(chunks>=2 and chunks*sampling['replicas']>=minimum,'Use more production sweeps or smaller sampling blocks.')
     temp=p.get('temperature_K')
     require(type(temp) in (int,float) and math.isfinite(temp) and 1e-6<=temp<=1e6,'Enter a positive temperature in K.')
+    if 'swap_types' in p or 'swap_move_fraction' in p:
+        swap=p.get('swap_types');fraction=p.get('swap_move_fraction')
+        require(isinstance(swap,list) and len(swap)==2 and len(set(swap))==2 and all(type(t) is int and t in act for t in swap),
+                'Calibration swap types must be two distinct active species.')
+        require(type(fraction) in (int,float) and 0<fraction<1,'Calibration swap fraction must be strictly between zero and one.')
     return {**p,'sampling':sampling,'block_samples':block,'min_blocks':minimum,'element_by_type':names}
 
 
 @contextmanager
-def launch():
+def launch(comm=None):
     try:
         from lammps import lammps
     except (ImportError,OSError) as e:
         raise RuntimeError('Install the LAMMPS Python module and its shared library; an lmp executable alone is not enough.') from e
-    lmp=lammps(cmdargs=['-screen','none','-log','none'])
+    lmp=lammps(**({'comm':comm} if comm is not None else {}),cmdargs=['-screen','none','-log','none'])
     try:
         # Do not execute the supplied job's main file or any protocol stages.
         lmp.file('sims_file/initialize.in')
         lmp.file('sims_file/potential.mod')
-        state=LammpsState(lmp)
+        state=LammpsState(lmp,comm=comm)
+        require(state.size==(comm.Get_size() if comm is not None else 1),'Unexpected LAMMPS rank count.')
         return_box=state.box
         require(return_box[2].all(),'Bulk calibration requires a fully periodic box.')
         yield lmp,state
@@ -107,8 +112,9 @@ def launch():
 
 
 class BulkSampler:
-    def __init__(self,config,output,active_count):
+    def __init__(self,config,output,active_count,comm=None):
         self.c=config;self.output=output;self.active_count=active_count
+        self.comm=comm;self.rank=comm.Get_rank() if comm is not None else 0
         self.active=config['active_types'];self.reference=config['reference_type']
         self.expected=np.array([config['target_fractions'][str(t)] for t in self.active],dtype=float)
         self.expected/=self.expected.sum()
@@ -117,17 +123,18 @@ class BulkSampler:
         c=self.c;p=c['sampling']
         nth=positive_int(iteration,'calibration iteration',0)
         folder=self.output/f'iteration-{nth:03d}'
-        folder.mkdir(exist_ok=False)
+        if self.rank==0: folder.mkdir(exist_ok=False)
+        if self.comm is not None: self.comm.Barrier()
         traces=[];summary=[]
         burn=p['burn_sweeps']*self.active_count
         finish=p['production_sweeps']*self.active_count
         stride=p['sample_every_sweeps']*self.active_count
         for index in range(p['replicas']):
             seed=int(np.random.SeedSequence([p['seed'],nth,index]).generate_state(1)[0])
-            rng=random.Random(seed);sample_rng=np.random.default_rng(seed ^ 0x5A77D113)
+            sample_rng=np.random.default_rng(seed ^ 0x5A77D113)
             spec={'active_types':self.active,'reference_type':self.reference,
                   'delta_mu_eV':{str(t):delta_mu[str(t)] for t in self.active}}
-            with launch() as (lmp,state):
+            with launch(self.comm) as (lmp,state):
                 ids,labels,coords=state.arrays()
                 pool=np.flatnonzero(np.isin(labels,self.active))
                 require(len(pool)==self.active_count,'Active substitutional count changed between replicas.')
@@ -137,37 +144,51 @@ class BulkSampler:
                     for pos,new in zip(pool,desired):
                         old=int(labels[pos])
                         if old!=int(new):state.transmute(int(ids[pos]),old,int(new))
-                strategy=SemiGrandCanonical(state,spec)
+                if 'swap_types' in c:
+                    strategy=CombinedMoves(state,{**spec,'kind':'hybrid_c_sgc','swap_types':c['swap_types'],'swap_move_fraction':c['swap_move_fraction']})
+                    sgc=strategy.sgc
+                else:
+                    strategy=sgc=SemiGrandCanonical(state,spec)
+                rng=SharedRandom(seed,state)
                 energy=state.score()
                 strategy.audit(strategy.labels)
-                initial_counts={str(t):strategy.population[t] for t in self.active}
+                initial_counts={str(t):sgc.population[t] for t in self.active}
                 local=[]
                 for n in range(1,burn+finish+1):
                     u=rng.random()
                     energy,_ = strategy.trial(n,energy,math.log(u) if u else -math.inf,rng,c['temperature_K'])
                     if n>burn and (n-burn)%stride==0:
-                        local.append([strategy.population[t]/self.active_count for t in self.active])
+                        local.append([sgc.population[t]/self.active_count for t in self.active])
                 strategy.audit(strategy.labels)
                 traces.append(local)
                 summary.append({'replica':index+1,'seed':seed,'start':initial,'initial_counts':initial_counts,
-                    'final_counts':{str(t):strategy.population[t] for t in self.active},'burn_attempts':burn,
-                    'production_attempts':finish,'samples':len(local),'accepted_transmutations_including_burn':strategy.accepted,
-                    'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback})
+                    'final_counts':{str(t):sgc.population[t] for t in self.active},'burn_attempts':burn,
+                    'production_attempts':finish,'samples':len(local),'accepted_transmutations_including_burn':sgc.accepted,
+                    'canonical_attempts':getattr(strategy,'swap_attempts',0),'accepted_swaps':getattr(strategy,'swap_accepted',0),'transmutation_attempts':sgc.proposals,'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback})
         x=np.asarray(traces,dtype=float)
-        with (folder/'occupancy.csv').open('x',newline='',encoding='utf-8') as fh:
-            writer=csv.writer(fh);writer.writerow(['replica','post_burn_attempt',*map(str,self.active)])
-            for r,trace in enumerate(x,1):
-                for j,row in enumerate(trace,1):writer.writerow([r,j*stride,*row.tolist()])
-        atomic_json(folder/'sampling.json',{'delta_mu_eV':delta_mu,'replicas':summary})
+        if self.rank==0:
+            with (folder/'occupancy.csv').open('x',newline='',encoding='utf-8') as fh:
+                writer=csv.writer(fh);writer.writerow(['replica','post_burn_attempt',*map(str,self.active)])
+                for r,trace in enumerate(x,1):
+                    for j,row in enumerate(trace,1):writer.writerow([r,j*stride,*row.tolist()])
+            atomic_json(folder/'sampling.json',{'delta_mu_eV':delta_mu,'replicas':summary})
         return x
 
 
 def execute(job, config_path, out):
     job=Path(job).resolve();config_path=Path(config_path).resolve();out=Path(out).resolve()
-    for k in ['OMPI_COMM_WORLD_SIZE','PMI_SIZE','PMIX_SIZE','MV2_COMM_WORLD_SIZE','SLURM_NTASKS']:
-        if os.environ.get(k,'').isdigit():
-            require(int(os.environ[k])<=1,'Launch bulk calibration as a single process.')
     compiled=read_json(job/'config.json'); design=compiled['design']; raw=read_json(config_path)
+    resources=compiled.get('job',{})
+    expected=int(resources.get('nodes',1))*int(resources.get('mpi_processes_per_node',1))
+    comm=None
+    if expected>1:
+        from mpi4py import MPI
+        comm=MPI.COMM_WORLD
+        require(comm.Get_size()==expected,'MPI rank count does not match exported job.')
+    else:
+        for k in ('OMPI_COMM_WORLD_SIZE','PMI_SIZE','PMIX_SIZE','MV2_COMM_WORLD_SIZE'):
+            require(not os.environ.get(k,'').isdigit() or int(os.environ[k])<=1,'Expected a single MPI process.')
+    rank=comm.Get_rank() if comm is not None else 0
     require(isinstance(raw,dict),'Calibration input must be a JSON object.')
     metadata=read_json(job/'configuration/metadata.json')
     config=bind_config(raw,design,metadata)
@@ -182,7 +203,7 @@ def execute(job, config_path, out):
     old_cwd=Path.cwd()
     os.chdir(job)
     try:
-        with launch() as (lmp,state):
+        with launch(comm) as (lmp,state):
             _,labels,_=state.arrays()
             active_count=int(np.count_nonzero(np.isin(labels,config['active_types'])))
             require(active_count>0,'None of the selected calibration species are populated.')
@@ -194,9 +215,11 @@ def execute(job, config_path, out):
                   'volume_A3':float(np.prod(hi-lo)),'box_lengths_A':(hi-lo).tolist(),
                   'lammps_version':lmp.version()}
         config['active_atom_count']=active_count
-        out.mkdir(parents=True,exist_ok=False)
-        atomic_json(out/'calibration-config.json',config)
-        atomic_json(out/'bulk-provenance.json',{'ensemble':'frozen_bulk_fixed_volume_SGC','cell':cell,'input_sha256':fingerprints})
+        if rank==0:
+            out.mkdir(parents=True,exist_ok=False)
+            atomic_json(out/'calibration-config.json',config)
+            atomic_json(out/'bulk-provenance.json',{'ensemble':'frozen_bulk_fixed_volume_SGC','cell':cell,'input_sha256':fingerprints})
+        if comm is not None: comm.Barrier()
         def progress(record):
             with (out/'iteration-trace.jsonl').open('a',encoding='utf-8') as fh:
                 fh.write(json.dumps(record,allow_nan=False)+'\n')
@@ -204,11 +227,23 @@ def execute(job, config_path, out):
             guarded=record.get('max_error_with_uncertainty')
             note=f' (worst guarded error {100*guarded:.2f} percentage points)' if guarded is not None else ''
             print(f"calibration iteration {record.get('iteration','?')}: {decision}{note}",flush=True)
-        provider=BulkSampler(config,out,active_count)
-        result=calibrate(config,provider,on_iteration=progress)
+        provider=BulkSampler(config,out,active_count,comm)
+        if rank!=0:
+            while True:
+                task=comm.bcast(None,root=0)
+                if task is None: break
+                provider(*task)
+            return comm.bcast(None,root=0)
+        def sample(mu,iteration):
+            if comm is not None: comm.bcast((mu,iteration),root=0)
+            return provider(mu,iteration)
+        result=calibrate(config,sample,on_iteration=progress)
+        if comm is not None: comm.bcast(None,root=0)
         require(all(digest(f)==fingerprints[str(f.relative_to(job))] for f in refs),'A bulk input changed during calibration.')
         result['calibration_type']='fixed_volume_frozen_bulk_SGC'
         result['cell']=cell
+        result['mpi_ranks']=expected
+        result['move_families']=['canonical','sgc'] if 'swap_types' in config else ['sgc']
         result['element_by_type']=config['element_by_type']
         result['temperature_K']=config['temperature_K']
         result['input_sha256']=fingerprints
@@ -223,7 +258,9 @@ def execute(job, config_path, out):
             result['delta_mu_eV']=None
         atomic_json(out/'calibration.json',result)
         print(f"Calibration result: {result['status']}",flush=True)
-        return 0 if result['status']=='converged' else 2
+        code=0 if result['status']=='converged' else 2
+        if comm is not None: comm.bcast(code,root=0)
+        return code
     finally:
         os.chdir(old_cwd)
 
@@ -236,6 +273,13 @@ def cli(argv=None):
     args=parser.parse_args(argv)
     try:
         return execute(args.job,args.config,args.out)
-    except (ValueError,RuntimeError,OSError,KeyError,TypeError) as e:
+    except Exception as e:
         print('Calibration input or LAMMPS error: '+str(e),file=sys.stderr)
+        if any(os.environ.get(k,'').isdigit() and int(os.environ[k])>1 for k in ('OMPI_COMM_WORLD_SIZE','PMI_SIZE','PMIX_SIZE','MV2_COMM_WORLD_SIZE')):
+            from mpi4py import MPI
+            MPI.COMM_WORLD.Abort(1)
         return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli())

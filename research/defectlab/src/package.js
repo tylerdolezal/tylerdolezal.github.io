@@ -30,14 +30,36 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource){if(!
  const studyProblem=studyError(p);
  if(studyProblem)throw Error(studyProblem);
  const plannedReplicas=!!p.studySettings&&replicaEligible(p);
- if(p.studySettings){
+ const sgc=root.SFSGCStudy??(typeof module!=='undefined'?require('./sgc-study.js'):null);
+ const matrix=sgc?.make(p.design,p.metadata,p.studySettings);
+ if(matrix){
+  if(!plannedReplicas)throw Error('Recompile the SGC study before exporting.');
+  const rs=root.SFResearchStudy??(typeof module!=='undefined'?require('./research-study.js'):null);
+  const baseId=exportId??newExportId(), maxSeed=2147483646;
+  matrix.exportId=baseId;
+  for(const [i,cond] of matrix.conditions.entries()){
+   const conditionDesign=structuredClone(p.design),stage=conditionDesign.protocol[Number(matrix.stageId)-1];
+   stage.temperature_K=cond.temperature_K;
+   if(matrix.mode==='known')stage.delta_mu_eV=cond.delta_mu_eV;
+   const settings={...p.studySettings,seed:1+((p.studySettings.seed-1+i*matrix.replicas*7919)%maxSeed)};
+   if(cond.calibration)cond.calibration.sampling.seed=settings.seed;
+   else cond.researchStudy=rs.create({...p,design:conditionDesign,studySettings:settings},baseId+'-'+cond.id);
+   add('results/conditions/'+cond.id+'/condition.json',json({schema:'simsforge.sgc-condition.v1',mode:matrix.mode,id:cond.id,temperature_K:cond.temperature_K,delta_mu_eV:cond.delta_mu_eV,target_fractions:cond.target_fractions,calibration:cond.calibration}));
+   if(matrix.mode==='known'){
+    add('results/conditions/'+cond.id+'/research-study.json',json(cond.researchStudy));
+    add('results/conditions/'+cond.id+'/metadata.json',json({schema:'simsforge.results.v1',exportId:cond.researchStudy.exportId,design:conditionDesign,configuration:p.metadata??{},replicas:matrix.replicas}));
+   }
+  }
+  add('configuration/sgc-study.json',json(matrix));add('results/sgc-study.json',json(matrix));
+ }
+ if(p.studySettings&&!matrix){
   const rs=root.SFResearchStudy??(typeof module!=='undefined'?require('./research-study.js'):null);
   if(!rs?.create)throw Error('Research study metadata is missing. Reload Job Builder.');
   const metadata=json(rs.create(p,exportId??newExportId()));
   add('configuration/research-study.json',metadata);
   add('results/research-study.json',metadata);
  }
- add('results/metadata.json',json({schema:'simsforge.results.v1',exportId:exportId??null,design:p.design,configuration:p.metadata??{},replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.16.1",job:c,design:p.design}));if(usesMC){
+ if(!matrix)add('results/metadata.json',json({schema:'simsforge.results.v1',exportId:exportId??null,design:p.design,configuration:p.metadata??{},replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.17.0",job:c,design:p.design}));if(usesMC){
  if(p.quickStart)throw Error('Python Monte Carlo export is available in Custom Build only.');
 
  const pure=root.SimsForgeMCPython??(typeof module!=='undefined'?require('./mc-python-assets.js'):null);
@@ -49,7 +71,7 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource){if(!
  }
  if(pure['calibration.py']&&pure['calibration_runner.py'])add('calibrate_sgc.py','from mc.calibration_runner import cli\n\nif __name__ == "__main__":\n    raise SystemExit(cli())\n');
  if(plannedReplicas&&!pure['replica_runner.py'])throw Error('The independent-replica runner is missing. Reload Job Builder.');
- add('_execute_impl.py','from mc.'+(plannedReplicas?'replica_runner':'launcher')+' import cli\n\nif __name__ == "__main__":\n    raise SystemExit(cli())\n');
+ add('_execute_impl.py','from mc.'+(matrix?'condition_runner':plannedReplicas?'replica_runner':'launcher')+' import cli\n\nif __name__ == "__main__":\n    raise SystemExit(cli())\n');
 }else add('_execute_impl.py',execute);if(typeof configureSource!=='string'||!configureSource.trim())throw Error('System configuration runtime missing');add('configure.py',configureSource);add('execute.py',`import sys
 from configure import check
 import subprocess
@@ -61,7 +83,8 @@ if __name__ == '__main__':
         sys.exit(2)
     sys.exit(subprocess.call([sys.executable, str(Path(__file__).resolve().with_name('_execute_impl.py')), *sys.argv[1:]]))
 `);if(c.environment==='hpc')add('submit.sh',submit);add('results/','');let guidedNote=usesMC?'\nThis is a Python-orchestrated MPI-capable preview job. Install NumPy, MPI-compatible mpi4py for multiple ranks, and a working LAMMPS Python module with its shared library (the command-line lmp binary alone is not enough). Launch execute.py, not main.in. MC steps share the live LAMMPS state with native steps. MC attempts do not advance MD time; velocities are reinitialized at the first MD step after MC. For each stage, see results/mc_NNN for trial logs, summary and an end-of-stage data/restart snapshot. Fixed-site GCMC retains an immutable catalog, and the imported host must be the exact host used to find those sites. This preview has no in-place restart for mixed protocols. A separate calibrate_sgc.py command can calibrate coupled chemical potentials from a bulk snapshot and JSON settings; it is not automatically executed as part of the simulation protocol.\n':'';
- if(plannedReplicas)guidedNote+='\nThis study runs '+p.studySettings.replicas+' independent replica(s) '+(c.replica_execution==='array'?'via scheduler job array':'sequentially')+' using the configured MPI ranks per replica. Every replica reloads the original structure and uses its own recorded seed. Its output is under results/replicas/RNN/. Open the outer results/ folder once to compare the whole study. replica-status.json records progress and failures; a failed replica is not part of completed-run statistics. Allow wall time for all replicas and use a fresh extraction to rerun.\n';
+ if(matrix)guidedNote+='\nSGC '+matrix.mode+' study: '+matrix.conditions.length+' condition(s), '+matrix.replicas+' independent sampling replicas per condition. Results are isolated in results/conditions/CNNN/. For known chemical potentials, analyze each condition folder independently. For calibration, inspect calibration/calibration.json; nonconvergence never supplies a usable Δμ. HPC job arrays assign one known-Δμ replica or one whole adaptive calibration condition per allocation.\n';
+ else if(plannedReplicas)guidedNote+='\nThis study runs '+p.studySettings.replicas+' independent replica(s) '+(c.replica_execution==='array'?'via scheduler job array':'sequentially')+' using the configured MPI ranks per replica. Every replica reloads the original structure and uses its own recorded seed. Its output is under results/replicas/RNN/. Open the outer results/ folder once to compare the whole study. replica-status.json records progress and failures; a failed replica is not part of completed-run statistics. Allow wall time for all replicas and use a fresh extraction to rerun.\n';
  if(typeof files['neb_plan.json']==='string'){
  const n=p.design.protocol[0]?.images;
  if(!Number.isSafeInteger(n)||n<3||n>33||p.design.protocol.length!==1||p.quickStart||usesMC||
@@ -111,7 +134,7 @@ if(p.quickStart){
  add('configuration/'+qs.MANIFEST_NAME,manifest);
  add('results/'+qs.MANIFEST_NAME,manifest);
  guidedNote='\nFor guided analysis, keep the project manifest in results/ and import that folder in SimsForge → Analyze Results. The manifest is present before execution; its presence does not mean the simulation finished.\n';
-}add('README.md',`# ${c.job_name}\n\nGenerated by SimsForge v0.16.1.\n\nExtract the archive and open a terminal in this directory. Requires Python 3 and a compatible LAMMPS installation.\n\n${c.environment==='hpc'?`Run \`${c.scheduler==='slurm'?'sbatch':'qsub'} submit.sh\` on your HPC login node.`:'Run `python3 execute.py` (or `python execute.py` on Windows).'}\n\nVerify your launch command and scheduler resources before running. The launch command is trusted user-supplied shell code.\n\n## Simulation results
+}add('README.md',`# ${c.job_name}\n\nGenerated by SimsForge v0.17.0.\n\nExtract the archive and open a terminal in this directory. Requires Python 3 and a compatible LAMMPS installation.\n\n${c.environment==='hpc'?`Run \`${c.scheduler==='slurm'?'sbatch':'qsub'} submit.sh\` on your HPC login node.`:'Run `python3 execute.py` (or `python execute.py` on Windows).'}\n\nVerify your launch command and scheduler resources before running. The launch command is trusted user-supplied shell code.\n\n## Simulation results
 
 If configuration/metadata.json includes mechanical boundary preparation, sims_file/mechanical_groups.in defines the upper, lower, grip and mobile groups by atom ID. Stress-controlled grips are integrated with NVE and retain unconstrained y velocities and forces. Applied force uses the face area at the start of each loading stage (lx*lz for periodic x; atomic x span times lz for nonperiodic x), then remains constant. Strain control prescribes grip displacement using reference separation. NPT controls only selected periodic normal axes; pressure includes any box vacuum. Nonperiodic x (m m p) may permit rigid-body rotation. Nonperiodic x/y boundaries use minimum shrink-wrap (m).
 
