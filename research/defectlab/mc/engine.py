@@ -98,6 +98,11 @@ class LammpsState:
         self.max_drift = 0.0
         self.audits = 0
         self.max_rollback = 0.0
+        self.rollback_interval = 0
+        self.validation = False
+        self.rollback_count = 0
+        self.rollback_energy_audits = 0
+        self.dirty_energy = False
 
     def read_box(self):
         lower, upper, xy, yz, xz, periodic, _ = self.lmp.extract_box()
@@ -141,6 +146,7 @@ class LammpsState:
         require(math.isfinite(pe), 'Nonfinite whole-cell potential energy')
         if self.comm is not None: pe=self.comm.bcast(pe if self.rank==0 else None,root=0)
         self.score_seconds+=time.perf_counter()-start; self.score_calls+=1
+        self.dirty_energy = False
         return pe
 
     def check_positions(self, found, expected):
@@ -214,6 +220,18 @@ class LammpsState:
         finally:
             self.lmp.command(f'group {DELETE_GROUP} delete')
 
+    def rejected_trial(self, energy):
+        # The caller has restored the accepted atomic state.
+        self.rollback_count += 1
+        self.dirty_energy = True
+        if self.rollback_interval and self.rollback_count % self.rollback_interval == 0:
+            self.verify_accepted_energy(energy)
+
+    def verify_accepted_energy(self, energy):
+        restored = self.score()
+        self.check_rollback(restored, energy)
+        self.rollback_energy_audits += 1
+
     def check_rollback(self, restored, energy):
         error = abs(restored - energy)
         self.max_rollback = max(self.max_rollback, error)
@@ -259,7 +277,7 @@ class Canonical:
         expected[i], expected[j] = expected[j], expected[i]
         state.swap(a, b)
         trial_energy = state.score()
-        self.audit(expected)
+        if state.validation: self.audit(expected)
         delta = trial_energy - energy
         alpha = log_acceptance(delta, 0, 0, temperature)
         require(math.isfinite(delta) and not math.isnan(alpha), 'Nonfinite canonical energy difference')
@@ -271,11 +289,10 @@ class Canonical:
             energy, decision = trial_energy, 'accepted'
         else:
             state.swap(a, b)
-            restored = state.score()
-            self.audit(self.labels)
-            state.check_rollback(restored, energy)
+            if state.validation: self.audit(self.labels)
+            state.rejected_trial(energy)
             self.rejected += 1
-            energy, decision = restored, 'rejected'
+            decision = 'rejected'
         return energy, [attempt,a,self.types[0],b,self.types[1],decision,delta,alpha,ln_u,energy]
 
     def finish(self, out):
@@ -365,7 +382,7 @@ class SemiGrandCanonical:
         dm=self.mu[new]-self.mu[old]
         state.transmute(atom_id,old,new)
         trial_energy=state.score()
-        self.audit(expected)
+        if state.validation: self.audit(expected)
         delta=trial_energy-energy
         alpha=log_acceptance(delta,1,dm,temperature)
         require(math.isfinite(delta) and not math.isnan(alpha),'Nonfinite SGC energy difference')
@@ -386,11 +403,10 @@ class SemiGrandCanonical:
             energy,decision,state_type=trial_energy,'accepted',new
         else:
             state.transmute(atom_id,new,old)
-            restored=state.score()
-            self.audit(self.labels)
-            state.check_rollback(restored,energy)
+            if state.validation: self.audit(self.labels)
+            state.rejected_trial(energy)
             self.rejected+=1
-            energy,decision,state_type=restored,'rejected',old
+            decision,state_type='rejected',old
         self.proposals+=1
         return energy,[attempt,atom_id,old,new,state_type,decision,delta,dm,alpha,ln_u,energy,
                        self.population[old],self.population[new]]
@@ -619,7 +635,7 @@ class FixedSites:
         atom_id=int(self.reserved[i])
         delta=alpha=''
         if not filled and self.conflicts[i]&self.occupied:
-            self.audit(self.occupied)
+            if state.validation: self.audit(self.occupied)
             tally['hard_exclusions']+=1
             decision='excluded'
         else:
@@ -628,7 +644,7 @@ class FixedSites:
             if filled: state.delete(atom_id)
             else: state.insert(atom_id,self.atom_type,self.xyz[i])
             trial_energy=state.score()
-            self.audit(proposed)
+            if state.validation: self.audit(proposed)
             delta=trial_energy-energy
             alpha=log_acceptance(delta,dn,self.mu,temperature)
             require(math.isfinite(delta) and not math.isnan(alpha),'Nonfinite fixed-site energy difference')
@@ -640,10 +656,9 @@ class FixedSites:
             else:
                 if filled: state.insert(atom_id,self.atom_type,self.xyz[i],old=original)
                 else: state.delete(atom_id)
-                restored=state.score()
-                self.audit(self.occupied)
-                state.check_rollback(restored,energy)
-                energy,decision=restored,'rejected'
+                if state.validation: self.audit(self.occupied)
+                state.rejected_trial(energy)
+                decision='rejected'
         after=len(self.occupied)
         require(after-before==(dn if decision=='accepted' else 0),'Invalid occupancy transition')
         self.proposals+=1
@@ -796,7 +811,8 @@ class CombinedMoves(HybridSGCGCMC):
             return energy,[attempt,'canonical','swap','unavailable','','',t,u,'',n,n,len(a),len(b),0,0,'',ln_u,energy,'']
         i,j=int(rng.choice(a)),int(rng.choice(b)); ai,aj=int(h.ids[i]),int(h.ids[j])
         expected=h.labels.copy(); expected[i],expected[j]=expected[j],expected[i]
-        h.state.swap(ai,aj); trial=h.state.score(); h.audit(expected)
+        h.state.swap(ai,aj); trial=h.state.score()
+        if h.state.validation: h.audit(expected)
         dE=trial-energy; alpha=log_acceptance(dE,0,0,temperature)
         require(math.isfinite(dE) and not math.isnan(alpha),'Nonfinite swap energy')
         if ln_u<alpha:
@@ -804,7 +820,9 @@ class CombinedMoves(HybridSGCGCMC):
             if self.gc is not None:self.gc.host_types=expected
             self.swap_accepted+=1; energy=trial; decision='accepted'
         else:
-            h.state.swap(ai,aj); restored=h.state.score(); h.audit(h.labels); h.state.check_rollback(restored,energy); energy=restored; decision='rejected'
+            h.state.swap(ai,aj)
+            if h.state.validation: h.audit(h.labels)
+            h.state.rejected_trial(energy); decision='rejected'
         return energy,[attempt,'canonical','swap',decision,ai,'',t,u,u if decision=='accepted' else t,n,n,len(a),len(b),dE,0,alpha,ln_u,energy,aj]
     def finish(self,out):
         s=self.sgc.finish(out)
@@ -818,7 +836,7 @@ def run_stage(lmp, spec, output_dir, comm=None):
     """Run one audited MC stage; raises on failure and does not close LAMMPS.
 
     A failed stage is not resumable in the same in-memory instance. Normal
-    Metropolis/hard rejections are fully audited; an unexpected LAMMPS exception
+    Production audits stage boundaries; validation audits every trial. An unexpected LAMMPS exception
     can leave an inconsistent engine, so the caller must abort the exported job.
     """
     require(isinstance(spec,dict),'MC stage specification must be an object')
@@ -840,6 +858,9 @@ def run_stage(lmp, spec, output_dir, comm=None):
     state=None
     try:
         state=LammpsState(lmp,comm)
+        state.validation = spec.get('validation_mode', False)
+        require(type(state.validation) is bool, 'validation_mode must be boolean')
+        state.rollback_interval = 1 if state.validation else 0
         if state.comm is not None: state.comm.Barrier()
         rng=SharedRandom(seed,state)
         handler=strategies[kind](state,spec)
@@ -866,7 +887,9 @@ def run_stage(lmp, spec, output_dir, comm=None):
                     trace.sample(attempt,handler.labels)
                 completed=attempt
                 if snapshot_every and attempt % snapshot_every == 0:
+                    if state.dirty_energy: state.verify_accepted_energy(energy)
                     lmp.command(f'write_dump all custom {out}/snapshot_{attempt:09d}.dump id type x y z modify sort id')
+        state.verify_accepted_energy(energy)
         extra=handler.finish(out)
         if trace is not None:
             trace.finish()
@@ -876,6 +899,9 @@ def run_stage(lmp, spec, output_dir, comm=None):
                  'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback,**extra}
         if kind in ('sgc_transmute','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc','hybrid_c_sgc_gcmc') and spec.get('element_by_type'):
             summary['element_by_type'] = spec['element_by_type']
+        summary.update(validation_mode=state.validation, rollback_audit_every=state.rollback_interval,
+                       rollback_count=state.rollback_count,
+                       rollback_energy_audits=state.rollback_energy_audits)
         elapsed=time.perf_counter()-start
         summary.update(mpi_ranks=state.size,wall_seconds=elapsed,attempts_per_second=attempts/max(elapsed,1e-12),energy_evaluation_seconds=state.score_seconds,energy_evaluations=state.score_calls)
         if state.rank==0: _write_json(out/'summary.json',summary)
