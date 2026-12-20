@@ -5,7 +5,7 @@ const $=id=>document.getElementById(id), NS='http://www.w3.org/2000/svg';
 const make=(tag,text)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;return n;};
 const fmt=(n,digits=6)=>new Intl.NumberFormat(undefined,{maximumSignificantDigits:digits}).format(n);
 let sets=[],version=0;
-function clear(){version++;sets=[];$('customOutput').hidden=true;$('caseContent').replaceChildren();}
+function clear(){SFReplicaView.clear();version++;sets=[];$('customOutput').hidden=true;$('caseContent').replaceChildren();}
 function display(available){
  sets=available;const input=$('resultCase');input.replaceChildren(...sets.map((s,i)=>new Option(s.title,String(i))));
  $('customOutput').hidden=false;$('casePicker').hidden=sets.length<2;
@@ -249,9 +249,14 @@ function renderBatch(entries,into){
 async function select(){
  const d=sets[Number($('resultCase').value)], u=++version, target=$('caseContent');
  if(!d)return;
- $('customTitle').textContent=d.kind==='neb-batch'?'NEB batch results':d.kind==='neb'?'NEB results':d.kind==='calibration'?'SGC-MC calibration results':'Monte Carlo results';
+ SFReplicaView.clear();
+ $('customTitle').textContent=d.kind==='canonical-dashboard'?'Simulation dashboard':d.kind==='neb-batch'?'NEB batch results':d.kind==='neb'?'NEB results':d.kind==='calibration'?'SGC-MC calibration results':'Monte Carlo results';
  target.replaceChildren(make('p','Reading this result set…'));
  try{
+  if(d.kind==='canonical-dashboard'){
+   const data=await SFReplicaResults.read(d);if(u!==version)return;
+   target.replaceChildren();SFReplicaView.render(data,target);return;
+  }
   if(d.kind==='neb-batch'){
    const results=await Promise.all(d.paths.map(SFCustomResults.readBatchPath));
    if(u!==version)return;
@@ -271,3 +276,4 @@ async function select(){
 $('resultCase').onchange=select;
 window.SFCustomView={clear,display};
 })();
+

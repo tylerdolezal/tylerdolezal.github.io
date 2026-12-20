@@ -11,7 +11,8 @@ async function importFiles(files) {
   $('status').className = '';
   $('status').textContent = 'Reading results…';
   try {
-    const sets = await SFCustomResults.discoverWithBatches(files);
+    const legacy = await SFCustomResults.discoverWithBatches(files);
+    const sets = await SFReplicaResults.discover(files, legacy);
     if (sets.length) {
       if (request !== turn) return;
       $('status').textContent = 'Found ' + sets.length + (sets.length === 1 ? ' supported result set.' : ' supported result sets.');
@@ -155,3 +156,4 @@ drop.addEventListener('drop', async e => {
   }
 });
 for (const input of [$('folder'),$('resultFiles')]) input.addEventListener('change', e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) importFiles(files); });
+

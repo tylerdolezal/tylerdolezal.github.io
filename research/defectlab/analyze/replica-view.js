@@ -1,0 +1,283 @@
+/* Replica-aware canonical MC dashboard. Separate from the simulation engine. */
+(()=>{
+'use strict';
+const R=window.SFReplicaResults,NS='http://www.w3.org/2000/svg';
+const make=(tag,txt,cls)=>{const n=document.createElement(tag);if(txt!=null)n.textContent=txt;if(cls)n.className=cls;return n;};
+const fmt=(x,d=5)=>Number.isFinite(x)?Number(x.toPrecision(d)).toLocaleString('en-US',{maximumSignificantDigits:d}):'—';
+const plus=s=>s.n?fmt(s.mean,7)+(s.sd===null?'':' ± '+fmt(s.sd,3)):'—';
+const csvCell=x=>x==null||typeof x==='number'&&!Number.isFinite(x)?'':String(x).replace(/"/g,'""').replace(/^(.*[,\r\n"].*)$/s,'"$1"');
+let worker=null, generation=0,cache=new Map();
+function clear(){generation++;worker?.terminate();worker=null;cache=new Map();}
+function save(name,txt,type='text/csv'){
+ const url=URL.createObjectURL(new Blob([txt],{type})),link=make('a');link.href=url;link.download=name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function button(label,fn,primary=false){const b=make('button',label,primary?'ra-button primary':'ra-button');b.type='button';b.onclick=fn;return b;}
+function csv(name,header,rows){save(name,[header,...rows].map(r=>r.map(csvCell).join(',')).join('\n')+'\n');}
+function select(label,choices,v){
+ const l=make('label',label,'ra-field'),s=make('select');for(const [value,text] of choices)s.add(new Option(text,String(value)));s.value=String(v);l.append(s);return {l,s};
+}
+function segmented(choices,value,onchange){
+ const row=make('div',null,'ra-segment');row.setAttribute('role','group');
+ const items=choices.map(([v,label])=>{const b=button(label,()=>{items.forEach(([key,x])=>x.setAttribute('aria-pressed',String(key===v)));onchange(v);});b.setAttribute('aria-pressed',String(v===value));row.append(b);return [v,b];});return row;
+}
+function table(headers,rows,cls=''){
+ const wrap=make('div',null,'ra-table '+cls),t=make('table'),thead=make('thead'),tr=make('tr');
+ for(const h of headers){const th=make('th',h);th.scope='col';tr.append(th);}
+ thead.append(tr);const tbody=make('tbody');
+ for(const r of rows){const row=make('tr');for(const [i,v] of r.entries()){
+  const cell=make(i===0?'th':'td');if(i===0)cell.scope='row';if(v instanceof Node)cell.append(v);else cell.textContent=v;row.append(cell);
+ }tbody.append(row);}t.append(thead,tbody);wrap.append(t);return wrap;
+}
+function heading(title,desc){const h=make('div',null,'ra-heading');h.append(make('h3',title));if(desc)h.append(make('p',desc));return h;}
+function metric(label,value,note){const b=make('div',null,'ra-metric');b.append(make('p',label),make('strong',value));if(note)b.append(make('small',note));return b;}
+function svgNode(tag,attrs={},txt){const n=document.createElementNS(NS,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);if(txt!=null)n.textContent=txt;return n;}
+const palette=['#91a7ad','#b6a29b','#a5af95','#a79db5','#8c9fb5','#b8a77c','#92acaa','#b3a0ae'];
+function lineChart(title,units,lines,mean,{bounded=null,zero=false,xLabel='Attempted MC moves',exportName='plot',note=''}={}){
+ const fig=make('figure',null,'ra-chart'),head=make('div',null,'ra-chart-head');
+ head.append(make('figcaption',title));fig.append(head);
+ const all=lines.flatMap(l=>l.points).concat(mean.flatMap(p=>p.n>1?[{x:p.x,y:p.mean-p.sd},{x:p.x,y:p.mean+p.sd}]:[{x:p.x,y:p.mean}])).filter(p=>Number.isFinite(p.y));
+ if(!all.length){fig.append(make('p','No valid samples for this selection.'));return fig;}
+ let min=Infinity,max=-Infinity,xmin=Infinity,xmax=-Infinity;
+ for(const p of all){min=Math.min(min,p.y);max=Math.max(max,p.y);xmin=Math.min(xmin,p.x);xmax=Math.max(xmax,p.x);}
+ if(zero){min=Math.min(min,0);max=Math.max(max,0);}
+ const pad=(max-min)*.075||Math.max(.001,Math.abs(max)*.02);min-=pad;max+=pad;
+ if(bounded){min=Math.max(min,bounded[0]);max=Math.min(max,bounded[1]);if(min===max){min=bounded[0];max=bounded[1];}}
+ const W=650,H=276,left=92,right=620,top=25,bottom=222;
+ const px=x=>xmin===xmax?(left+right)/2:left+(x-xmin)/(xmax-xmin)*(right-left),py=y=>bottom-(y-min)/(max-min)*(bottom-top);
+ const s=svgNode('svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':title,xmlns:NS,style:'font-family:system-ui,sans-serif;font-size:15px;color:#536575'});
+ const txt=(x,y,t,anchor='middle')=>svgNode('text',{x,y,'text-anchor':anchor,fill:'#536575','font-size':15},t);
+ for(let j=0;j<=4;j++){
+  const y=min+(max-min)*j/4;s.append(svgNode('line',{x1:left,x2:right,y1:py(y),y2:py(y),stroke:'#e3e9ed','stroke-width':1}),txt(left-9,py(y)+4,fmt(y,5),'end'));
+ }
+ for(let j=0;j<=(xmin===xmax?0:4);j++){
+  const x=xmin===xmax?xmin:xmin+(xmax-xmin)*j/4;
+  s.append(txt(px(x),bottom+19,fmt(x,7)));
+ }
+ s.append(svgNode('path',{d:'M'+left+' '+top+'V'+bottom+'H'+right,stroke:'#a8b6bf',fill:'none'}),txt((left+right)/2,H-8,xLabel));
+ if(zero)s.append(svgNode('line',{x1:left,x2:right,y1:py(0),y2:py(0),stroke:'#8798a4','stroke-dasharray':'4 5'}));
+ const xy=(x,y)=>px(x).toFixed(2)+','+py(y).toFixed(2);
+ const poly=(p,color,width)=>svgNode('polyline',{points:p.map(t=>xy(t.x,t.y)).join(' '),fill:'none',stroke:color,'stroke-width':width,'stroke-linecap':'round','stroke-linejoin':'round'});
+ const subsets=[];let block=[];
+ // Do not connect a standard deviation band across points with n<2.
+ for(const p of mean){if(p.n>1)block.push(p);else{if(block.length)subsets.push(block);block=[];}}if(block.length)subsets.push(block);
+ for(const b of subsets){
+  if(b.length>1)s.append(svgNode('polygon',{points:b.map(p=>xy(p.x,p.mean+p.sd)).concat([...b].reverse().map(p=>xy(p.x,p.mean-p.sd))).join(' '),fill:'#267d83','fill-opacity':.14}));
+  else s.append(svgNode('line',{x1:px(b[0].x),x2:px(b[0].x),y1:py(b[0].mean-b[0].sd),y2:py(b[0].mean+b[0].sd),stroke:'#267d83','stroke-opacity':.5,'stroke-width':3}));
+ }
+ for(const [i,l] of lines.entries()){
+  const p=l.points.filter(p=>Number.isFinite(p.y)),color=lines.length===1&&mean.length===0?'#267d83':palette[i%palette.length];
+  if(p.length>1){const line=poly(p,color,1.15);line.append(svgNode('title',{},l.label));s.append(line);}
+  if(p.length===1)s.append(svgNode('circle',{cx:px(p[0].x),cy:py(p[0].y),r:3.2,fill:color}));
+ }
+ if(mean.length){
+  const p=mean.filter(p=>p.n).map(p=>({x:p.x,y:p.mean}));
+  if(p.length>1)s.append(poly(p,'#176e75',2.9));else if(p.length)s.append(svgNode('circle',{cx:px(p[0].x),cy:py(p[0].y),r:4,fill:'#176e75'}));
+ }
+ fig.append(s);
+ head.append(button('SVG',()=>save(exportName+'.svg',new XMLSerializer().serializeToString(s),'image/svg+xml')));
+ const legend=make('div',null,'ra-legend');
+ if(lines.length)legend.append(make('span',lines.length===1?lines[0].label:'Individual replicas','ra-key individual'));
+ if(mean.length){legend.append(make('span','Replica mean','ra-key average'));if(mean.some(p=>p.n>1))legend.append(make('span','±1 sample SD','ra-key spread'));}
+ if(units)legend.append(make('span',units,'ra-unit'));fig.append(legend);
+ // Inspect the nearest actual displayed sample without modifying the data.
+ const info=make('p',note||'Move over the plot to inspect samples.','ra-chart-note');fig.append(info);
+ const probe=svgNode('line',{y1:top,y2:bottom,stroke:'#8195a1','stroke-dasharray':'3 4',visibility:'hidden'});s.append(probe);
+ const xpoints=[...new Set((mean.length?mean:lines.flatMap(l=>l.points)).map(p=>p.x))].sort((a,b)=>a-b),byX=new Map(mean.map(p=>[p.x,p]));
+ s.addEventListener('pointermove',e=>{
+  if(!xpoints.length)return;const rect=s.getBoundingClientRect(),v=xmin+(xmax-xmin)*((e.clientX-rect.left)*W/rect.width-left)/(right-left);
+  let l=0,r=xpoints.length-1;while(l<r){const k=(l+r)>>1;if(xpoints[k]<v)l=k+1;else r=k;}
+  if(l>0&&Math.abs(xpoints[l-1]-v)<Math.abs(xpoints[l]-v))l--;
+  const x=xpoints[l],p=byX.get(x);probe.setAttribute('x1',px(x));probe.setAttribute('x2',px(x));probe.setAttribute('visibility','visible');
+  const raw=lines.map(line=>({id:line.label,v:line.points.find(t=>t.x===x)?.y})).filter(t=>Number.isFinite(t.v));
+  info.textContent='Attempt '+fmt(x,12)+(p?' · Mean '+plus(p)+' · N='+p.n:raw.length?' · '+raw.map(t=>t.id+' '+fmt(t.v,6)).join(' · '):'');
+ });
+ s.addEventListener('pointerleave',()=>{probe.setAttribute('visibility','hidden');info.textContent=note||'Move over the plot to inspect samples.';});
+ return fig;
+}
+function gridSteps(n,stride){const x=[];for(let i=0;i<=n;i+=stride)x.push(i);if(x.at(-1)!==n)x.push(n);return x;}
+function tracePoints(r,metric,window,mode){
+ const stride=Math.max(1,Math.ceil(r.n/850)),out=[];
+ const at=x=>R.sampleAt(r,x,metric,window,mode);
+ if(metric==='acceptance'||stride===1)return gridSteps(r.n,stride).map(x=>({x,y:at(x)})).filter(p=>Number.isFinite(p.y));
+ // Retain min/max of each energy bucket, including discontinuous jumps.
+ for(let start=0;start<=r.n;start+=stride){
+  const end=Math.min(r.n,start+stride-1);let low=start,high=start;
+  for(let i=start;i<=end;i++){if(!Number.isFinite(at(low))||at(i)<at(low))low=i;if(!Number.isFinite(at(high))||at(i)>at(high))high=i;}
+  for(const x of [...new Set([start,low,high,end])].sort((a,b)=>a-b))if(Number.isFinite(at(x)))out.push({x,y:at(x)});
+ }return out;
+}
+function meanPoints(rows,metric,window,mode){
+ if(!rows.length)return [];
+ const n=Math.min(...rows.map(r=>r.result.n));
+ const stride=Math.max(1,Math.ceil(n/1000));
+ return gridSteps(n,stride).map(x=>({x,...R.stats(rows.map(r=>R.sampleAt(r.result,x,metric,window,mode)))})).filter(p=>p.n);
+}
+function exportTrace(rows,eligible,window,mode,stage){
+ const max=Math.max(0,...rows.map(r=>r.result.n));
+ const esc=mode==='atom'?'eV_per_atom':mode==='relative'?'delta_eV':'eV';
+ const header=['attempt',...rows.flatMap(r=>[r.id+'_energy_'+esc,r.id+'_acceptance_pct']),'energy_mean_'+esc,'energy_sample_sd_'+esc,'energy_N','acceptance_mean_pct','acceptance_sample_sd_pct','acceptance_N','acceptance_window_attempts'];
+ const chunks=[header.join(',')+'\n'];let chunk=[];
+ for(let x=0;x<=max;x++){
+  const en=r=>R.sampleAt(r.result,x,'energy',window,mode),ac=r=>R.sampleAt(r.result,x,'acceptance',window,mode);
+  const e=R.stats(eligible.map(en)),a=R.stats(eligible.map(ac));
+  chunk.push([x,...rows.flatMap(r=>[en(r),ac(r)]),e.mean,e.sd,e.n,a.mean,a.sd,a.n,window].map(csvCell).join(','));
+  if(chunk.length===2000){chunks.push(chunk.join('\n')+'\n');chunk=[];}
+ }
+ if(chunk.length)chunks.push(chunk.join('\n')+'\n');
+ // Blob accepts chunks without making another complete copy of the CSV.
+ const url=URL.createObjectURL(new Blob(chunks,{type:'text/csv'})),a=make('a');a.href=url;a.download='mc_'+stage+'_trajectories.csv';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function label(system,t){const s=system.typeMap?.[t];return typeof s==='string'&&/^[A-Z][a-z]?$/.test(s)?s+(Object.values(system.typeMap).filter(x=>x===s).length>1?' (type '+t+')':''):'Type '+t;}
+function csroPanel(data,selection,into){
+ const {g,system}=data;
+ const verified=selection.filter(r=>r.eligible);
+ const byRow=verified.map(r=>({row:r,frames:R.structureFiles(r)}));
+ const available=byRow.filter(r=>r.frames.length);
+ const panel=make('div',null,'ra-panel ra-csro');panel.append(heading('Chemical short-range order','Warren–Cowley α from saved structures. Negative unlike-pair α indicates preferential unlike neighbors; zero is the random-mixing reference.'));
+ into.append(panel);
+ if(!available.length){panel.append(make('p','No verified stage structures or snapshots are available. Import the complete results folder, including mc_'+g.stage+'/end.data or snapshot_*.dump.','ra-muted'));return;}
+ if(system.geometry&&system.geometry!=='bulk'){panel.append(make('p','Bulk shell CSRO is not enabled for this geometry. A grain boundary, surface, defect or multiphase structure needs a spatially resolved method.','ra-muted'));return;}
+ if(Array.isArray(system.boundary)&&system.boundary.join(' ')!=='p p p'){panel.append(make('p','Bulk shell CSRO requires periodic boundaries in all three directions.','ra-muted'));return;}
+ const tools=make('div',null,'ra-controls'), shell=select('Neighbor shell',[[1,'1st shell'],[2,'2nd shell'],[3,'3rd shell']],1);
+ const parent=select('Parent lattice',[['','Choose lattice'],['FCC','FCC'],['BCC','BCC']],system.parent||'');
+ const alatLabel=make('label','Lattice parameter (Å)','ra-field'),alat=make('input');alat.type='number';alat.min='0.01';alat.step='any';alat.placeholder='e.g. 3.52';if(Number.isFinite(system.latticeParameterA))alat.value=system.latticeParameterA;alatLabel.append(alat);
+ const mode=select('Structures',[['final','Final states'],['all','Final + evolution']],'all');
+ const run=button('Calculate CSRO',calculate,true),stop=button('Cancel',()=>{activeToken++;worker?.terminate();worker=null;run.disabled=false;stop.hidden=true;status.textContent='Calculation canceled.';});
+ stop.hidden=true;const status=make('p','','ra-muted'),output=make('div');
+ tools.append(shell.l,parent.l,alatLabel,mode.l,run,stop);panel.append(tools,status,output);
+ const files=byRow.flatMap(({row,frames})=>frames.map(f=>({...f,id:row.id,periodic:system.boundary?.join(' ')==='p p p',expected:row.result.summary.type_populations_final})));
+ const finalNum=files.filter(f=>f.final).length;
+ status.textContent=finalNum+' verified stage-end structure'+(finalNum===1?'':'s')+' · '+files.filter(f=>!f.final).length+' earlier snapshot'+(files.filter(f=>!f.final).length===1?'':'s')+' available. Shell distances must match the selected parent within ±5%.';
+ let activeToken=0;
+ function calculate(){
+  if(!['FCC','BCC'].includes(parent.s.value)||!(Number(alat.value)>0)){status.textContent='Choose the parent lattice and enter its lattice parameter in Å.';return;}
+  const tasks=files.filter(f=>mode.s.value==='all'||f.final);
+  if(!tasks.length){status.textContent='No stage-end structure was saved. Choose Final + evolution for the available snapshots.';return;}
+  const key=JSON.stringify([g.base,g.stage,selection.map(r=>r.id),parent.s.value,Number(alat.value),shell.s.value,mode.s.value]);
+  if(cache.has(key)){renderFrames(cache.get(key),Number(shell.s.value),output);status.textContent='Loaded cached CSRO calculations for these structures.';return;}
+  worker?.terminate();worker=null;output.replaceChildren();run.disabled=true;stop.hidden=false;
+  const token=++activeToken,gen=generation,results=[];
+  const currentShell=Number(shell.s.value);
+  try{worker=new Worker('csro-worker.js?v=0164');}catch(e){status.textContent='Browser worker could not start: '+e.message;run.disabled=false;stop.hidden=true;return;}
+  status.textContent='Calculating '+tasks.length+' structures…';
+  worker.onmessage=e=>{
+   if(token!==activeToken||gen!==generation||!panel.isConnected)return;
+   const m=e.data;
+   if(m.type==='frame'){results.push(m);status.textContent='Analyzed '+m.done+' of '+m.total+' structures.';}
+   if(m.type==='done'){worker?.terminate();worker=null;run.disabled=false;stop.hidden=true;cache.set(key,results);status.textContent=results.filter(x=>x.result).length+' of '+results.length+' structures validated.';renderFrames(results,currentShell,output);}
+  };
+  worker.onerror=e=>{if(gen!==generation||token!==activeToken)return;worker?.terminate();worker=null;run.disabled=false;stop.hidden=true;status.textContent='CSRO worker failed: '+(e.message||'Could not process snapshots.');};
+  worker.postMessage({tasks,parent:parent.s.value,a:Number(alat.value),shell:currentShell});
+ }
+ function renderFrames(frames,sh,output){
+  output.replaceChildren();
+  const good=frames.filter(f=>f.result),errors=frames.filter(f=>f.error),finals=good.filter(f=>f.final);
+  if(!good.length)output.append(make('p','No saved structure passed the shell validation.','warn'));
+  if(good.length){
+   const species=good[0].result.species,labels=species.map(t=>label(system,t)),pair=(f,i,j)=>{
+    const a=f.result.species.indexOf(species[i]),b=f.result.species.indexOf(species[j]);return a>=0&&b>=0?f.result.alpha[a][b]:NaN;
+   };
+   if(finals.length){
+    const finalWrap=make('div',null,'ra-csro-final');
+    finalWrap.append(heading('Final-state CSRO · shell '+sh,'Mean ± sample standard deviation across '+finals.length+' verified final '+(finals.length===1?'structure':'structures')+'. Rows are central species; columns are neighbor species.'));
+    const matrix=table(['Central / neighbor',...labels],species.map((_,i)=>[labels[i],...species.map((_,j)=>{
+     const st=R.stats(finals.map(f=>pair(f,i,j))),cell=make('div',plus(st),'ra-heat');
+     if(st.n){cell.style.background=st.mean<0?'rgba(38,125,131,'+Math.min(.36,.06+.32*Math.abs(st.mean))+')':'rgba(184,116,77,'+Math.min(.36,.06+.32*Math.abs(st.mean))+')';cell.title='N='+st.n;}
+     return cell;
+    })]),'ra-matrix');
+    finalWrap.append(matrix);output.append(finalWrap);
+   }else output.append(make('p','No verified stage-end structure passed validation; final-state statistics are withheld.','warn'));
+   const pairs=species.flatMap((_,i)=>species.map((_,j)=>[i+':'+j,labels[i]+' → '+labels[j]])),chosen=select('Species pair',pairs,species.length>1?'0:1':'0:0');
+   const plot=make('div'),draw=()=>{
+    const [i,j]=chosen.s.value.split(':').map(Number),by=new Map();
+    for(const f of good){if(!by.has(f.id))by.set(f.id,[]);by.get(f.id).push({x:f.attempt,y:pair(f,i,j)});}
+    const lines=[...by].map(([id,points])=>({label:id,points:points.sort((a,b)=>a.x-b.x)}));
+    const xs=[...new Set(good.map(f=>f.attempt))].sort((a,b)=>a-b);
+    const means=xs.map(x=>({x,...R.stats(good.filter(f=>f.attempt===x).map(f=>pair(f,i,j)))}));
+    plot.replaceChildren(lineChart('CSRO · '+labels[i]+' → '+labels[j],'α',lines,lines.length>1?means:[],{zero:true,exportName:'csro_shell_'+sh,note:'Saved attempts only. Mean and sample SD use available structures at identical attempts; no interpolation or assumed equilibrium.'}));
+   };
+   chosen.s.onchange=draw;draw();
+   const actions=make('div',null,'ra-controls');
+   actions.append(button('Export CSRO CSV',()=>{
+    const arr=good.flatMap(f=>species.flatMap((t,i)=>species.map((u,j)=>[f.id,f.attempt,f.final,sh,t,u,pair(f,i,j)])));
+    csv('mc_'+g.stage+'_csro_shell_'+sh+'.csv',['replica','attempt','is_final','shell','central_type','neighbor_type','alpha'],arr);
+   }),button('Export CSRO statistics CSV',()=>{
+    const times=[...new Set(good.map(f=>f.attempt))].sort((a,b)=>a-b),values=[];
+    const add=(scope,x,frames)=>species.forEach((t,i)=>species.forEach((u,j)=>{
+     const st=R.stats(frames.map(f=>pair(f,i,j)));values.push([scope,x,sh,t,u,st.mean,st.sd,st.n]);
+    }));
+    for(const x of times)add('attempt',x,good.filter(f=>f.attempt===x));
+    if(finals.length)add('final','',finals);
+    csv('mc_'+g.stage+'_csro_shell_'+sh+'_statistics.csv',['scope','attempt','shell','central_type','neighbor_type','mean_alpha','sample_sd','N'],values);
+   }));
+   output.append(chosen.l,plot,actions);
+  }
+  if(errors.length){
+   const details=make('details',null,'ra-errors');details.append(make('summary',errors.length+' rejected structure'+(errors.length===1?'':'s')+' (view reasons)'));
+   const ul=make('ul');for(const f of errors)ul.append(make('li',f.id+' · attempt '+f.attempt+': '+f.error));details.append(ul);output.append(details);
+  }
+ }
+}
+function render(data,into){
+ const {g,rows,system}=data;const shell=make('div',null,'ra-dashboard');into.append(shell);
+ const controls=make('div',null,'ra-toolbar'),scope=select('Replica view',[['all','All replicas'],...rows.map(r=>[r.id,r.id+' · '+r.status])],'all');
+ const stages=rows.filter(r=>r.result),verified=rows.filter(r=>r.eligible);
+ const title=make('div');title.append(make('h3','Canonical MC'+(g.stage?' · Stage '+g.stage:'')),make('p',g.ctx.study?.exportId?'Study '+g.ctx.study.exportId:'Imported stage records','ra-muted'));
+ controls.append(title,scope.l);shell.append(controls);
+ const out=make('div');shell.append(out);
+ let energyMode='atom',windowSize=Math.max(1,Math.min(1000,Math.round((Math.max(1,...stages.map(r=>r.result.n))*.01)/10)*10));
+ if(!stages.some(r=>r.result.summary?.atom_count))energyMode='total';
+ const paint=()=>{
+  worker?.terminate();worker=null;generation++;out.replaceChildren();
+  const selected=scope.s.value==='all'?rows:rows.filter(r=>r.id===scope.s.value),visible=selected.filter(r=>r.result),valid=selected.filter(r=>r.eligible);
+  const s=valid[0]?.result.summary??visible[0]?.result.summary;
+  const energy=r=>r.result.energy[r.result.n]/r.result.summary.atom_count;
+  const acceptance=r=>100*r.result.accepted[r.result.n]/r.result.n;
+  const metrics=make('div',null,'ra-metrics'),e=R.stats(valid.map(energy)),a=R.stats(valid.map(acceptance));
+  metrics.append(metric('Verified replicas',valid.length+' / '+selected.length,'Included in statistics'),
+   metric('Final U (eV/atom)',plus(e),e.n>1?'Mean ± sample SD':e.n?'Verified stage endpoint':'No verified stage'),
+   metric('Overall acceptance (%)',plus(a),a.n>1?'Mean ± sample SD':a.n?'Accepted / attempted':'No verified stage'),
+   metric('Temperature',s?fmt(s.temperature_K)+' K':'—',s?fmt(s.atom_count,12)+' atoms · '+fmt(s.attempts,12)+' attempts':''));
+  out.append(metrics);
+  if(selected.some(r=>!r.eligible))out.append(make('p','Only verified, independent, compatible completed stages contribute to statistics. Other traces can be inspected separately; see Replica results.','ra-warning'));
+  const charts=make('div',null,'ra-charts');
+  const toolbar=make('div',null,'ra-controls');const energyPlot=make('div'),acceptPlot=make('div');
+  const windowLabel=make('label','Acceptance window (attempts)','ra-field'),win=make('input');
+  win.type='number';win.min='1';win.max=String(Math.max(1,...visible.map(r=>r.result.n)));win.step='1';windowSize=Math.min(windowSize,Number(win.max));win.value=windowSize;windowLabel.append(win);
+  const overlay=scope.s.value==='all'?valid:visible;
+  // A verified cohort is plotted together; when none are verified show only a chosen replica.
+  const plotted=scope.s.value==='all'?(valid.length?valid:visible.length===1?visible:[]):visible;
+  const draw=()=>{
+   const window=windowSize,unit=energyMode==='atom'?'eV/atom':'eV',energyTitle=energyMode==='relative'?'Change in potential energy':'Potential energy';
+   const means=scope.s.value==='all'&&overlay.length>1?overlay:[];
+   energyPlot.replaceChildren(lineChart(energyTitle,unit,plotted.map(r=>({label:r.id,points:tracePoints(r.result,'energy',window,energyMode)})),meanPoints(means,'energy',window,energyMode),{exportName:'mc_'+g.stage+'_energy',note:'Accepted-state energy after each attempted move. Lines are display-sampled; CSV retains every attempt.'}));
+   acceptPlot.replaceChildren(lineChart('Windowed acceptance','%',plotted.map(r=>({label:r.id,points:tracePoints(r.result,'acceptance',window,energyMode)})),meanPoints(means,'acceptance',window,energyMode),{bounded:[0,100],exportName:'mc_'+g.stage+'_acceptance',note:'Trailing '+window+'-attempt window; uses available earlier moves for the first window.'}));
+  };
+  const opts=[['atom','eV/atom'],['total','Total eV'],['relative','Δ from initial']];
+  toolbar.append(segmented(opts,energyMode,v=>{energyMode=v;draw();}),windowLabel,button('Export trajectories CSV',()=>exportTrace(plotted,valid,windowSize,energyMode,g.stage||'stage')));
+  win.onchange=()=>{if(!win.checkValidity()||!Number.isInteger(win.valueAsNumber))return;windowSize=win.valueAsNumber;draw();};
+  if(plotted.length){draw();charts.append(energyPlot,acceptPlot);out.append(toolbar,charts);}
+  else out.append(make('p','Choose a replica to inspect its trace. No cohort is eligible for an all-replica plot.','ra-muted'));
+  const diagnostics=make('div',null,'ra-panel');
+  diagnostics.append(heading('Replica results','Final values are stage endpoints, not equilibrium averages.'));
+  const records=selected.map(r=>{
+   const q=r.result?.summary,status=make('div',r.status,r.eligible?'ra-status ok':'ra-status other');status.title=r.note;
+   return [r.id,status,q?String(q.seed):'—',r.result?fmt(r.result.n,12):'—',r.result?fmt(acceptance(r),5)+'%':'—',r.result&&q?.atom_count?fmt(energy(r),8):'—',fmt(q?.mpi_ranks,3),q?.wall_seconds!=null?fmt(q.wall_seconds,5)+' s':'—',fmt(q?.attempts_per_second,5)];
+  });
+  diagnostics.append(table(['Replica','Status','Seed','Attempts','Accepted','Final U / atom (eV)','MPI ranks','Wall time','Moves/s'],records));
+  if(selected.some(r=>!r.eligible)){const detail=make('details');detail.append(make('summary','Import and verification notes'));const ul=make('ul');for(const r of selected.filter(r=>!r.eligible))ul.append(make('li',r.id+': '+r.note));detail.append(ul);diagnostics.append(detail);}
+  diagnostics.append(button('Export replica summary CSV',()=>csv('mc_'+g.stage+'_replicas.csv',['replica','status','included','seed','attempts','accepted','acceptance_pct','final_energy_eV','final_energy_eV_per_atom','mpi_ranks','wall_seconds','attempts_per_second','note'],selected.map(r=>[r.id,r.status,r.eligible,r.result?.summary?.seed,r.result?.n,r.result?.accepted[r.result?.n],r.result?acceptance(r):null,r.result?.energy[r.result?.n],r.result?.summary?.atom_count?energy(r):null,r.result?.summary?.mpi_ranks,r.result?.summary?.wall_seconds,r.result?.summary?.attempts_per_second,r.note]))));
+  out.append(diagnostics);
+  if(valid.length&&s){
+   const pop=make('div',null,'ra-panel');pop.append(heading('Composition conservation','Canonical swaps preserve atom-type populations. Verified summaries agree at the initial and final state.'));
+   const counts=Object.entries(s.type_populations_initial).filter(([,n])=>n>0);
+   const bar=make('div',null,'ra-composition-bar');bar.setAttribute('aria-label','Initial and final composition');
+   const legend=make('div',null,'ra-legend');counts.forEach(([t,n],i)=>{const b=make('div');b.style.width=100*n/s.atom_count+'%';b.style.background=palette[i%palette.length];b.title=label(system,t)+' '+fmt(100*n/s.atom_count)+' at.%';bar.append(b);const sw=make('span',label(system,t)+' · '+fmt(n,12)+' atoms ('+fmt(100*n/s.atom_count)+' at.%)');sw.style.borderLeft='4px solid '+palette[i%palette.length];sw.style.paddingLeft='7px';legend.append(sw);});pop.append(bar,legend);out.append(pop);
+  }
+  csroPanel(data,selected,out);
+  out.append(make('p','Replica spread is the sample standard deviation, not a confidence interval. Neither a decreasing energy trace nor an acceptance plateau proves equilibration.','ra-footnote'));
+ };
+ scope.s.onchange=paint;paint();
+}
+window.SFReplicaView={clear,render};
+})();
