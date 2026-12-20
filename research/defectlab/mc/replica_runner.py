@@ -11,7 +11,7 @@ import tempfile
 STUDY_SCHEMA = 'simsforge.research-study.v1'
 STATUS_SCHEMA = 'simsforge.replica-status.v1'
 MAX_SEED = 2147483647
-MC_KINDS = {'canonical_swap', 'fixed_site_gcmc', 'sgc_transmute', 'hybrid_sgc_gcmc', 'hybrid_c_gcmc'}
+MC_KINDS = {'canonical_swap', 'fixed_site_gcmc', 'sgc_transmute', 'hybrid_sgc_gcmc', 'hybrid_c_gcmc','hybrid_c_sgc','hybrid_c_sgc_gcmc'}
 INPUT_DIRS = ('configuration', 'potentials', 'sims_file', 'mc')
 
 
@@ -88,6 +88,8 @@ def initial_status(study, plan):
     return {'schema': STATUS_SCHEMA, 'exportId': export_id, 'replicas': stage_seeds(plan, status)}
 
 
+from .launcher import driver_command
+
 def run_replica(root, plan, row):
     # A fresh process isolates LAMMPS state/working directory. The temporary
     # directory is placed under the job root so moving results is atomic.
@@ -112,8 +114,7 @@ def run_replica(root, plan, row):
         child_results.mkdir()
         # Do not let a repeatedly failing replica flood the outer scheduler log.
         with (child_results / 'driver.log').open('w', encoding='utf-8') as log:
-            proc = subprocess.run([sys.executable, '-c',
-                                   'from mc.execute_plan import cli; raise SystemExit(cli())'],
+            proc = subprocess.run(driver_command(sub),
                                   cwd=sub, stdout=log, stderr=subprocess.STDOUT, check=False)
         dest = root / 'results' / row['directory']
         if dest.exists():
@@ -127,7 +128,7 @@ def run_replica(root, plan, row):
 
 def main(root=None, replica=None):
     root = Path(root or Path(__file__).resolve().parents[1]).resolve()
-    for name in ('OMPI_COMM_WORLD_SIZE', 'PMI_SIZE', 'PMIX_SIZE', 'MV2_COMM_WORLD_SIZE', 'SLURM_NTASKS'):
+    for name in ('OMPI_COMM_WORLD_SIZE', 'PMI_SIZE', 'PMIX_SIZE', 'MV2_COMM_WORLD_SIZE'):
         if os.environ.get(name, '').isdigit() and int(os.environ[name]) > 1:
             raise RuntimeError('Launch the replica study directly with one process, not under a multi-rank MPI launcher.')
     results = root / 'results'

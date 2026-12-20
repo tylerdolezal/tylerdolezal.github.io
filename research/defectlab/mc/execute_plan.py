@@ -9,7 +9,7 @@ import traceback
 THERMO = ('thermo_style custom step atoms temp pe ke etotal v_dl_pepa v_dl_etpa '
           'press pxx pyy pzz pxy pxz pyz vol lx ly lz')
 FORMAT = 'thermo_modify norm no flush yes lost error format float %.12g'
-KINDS = {'canonical_swap', 'fixed_site_gcmc', 'sgc_transmute', 'hybrid_sgc_gcmc', 'hybrid_c_gcmc'}
+KINDS = {'canonical_swap', 'fixed_site_gcmc', 'sgc_transmute', 'hybrid_sgc_gcmc', 'hybrid_c_gcmc', 'hybrid_c_sgc', 'hybrid_c_sgc_gcmc'}
 
 
 def sgc_element_metadata(stage, design):
@@ -22,7 +22,7 @@ def sgc_element_metadata(stage, design):
     if any(type(t) is not int or not 1 <= t <= len(mapping) for t in active):
         return {}
     active = active.copy()
-    if stage.get('kind') in ('hybrid_sgc_gcmc','hybrid_c_gcmc'):
+    if stage.get('kind') in ('hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc_gcmc'):
         interstitial = stage.get('interstitial_type')
         if type(interstitial) is not int or not 1 <= interstitial <= len(mapping) or interstitial in active:
             return {}
@@ -43,11 +43,17 @@ def main():
     job = config['job']
     if plan.get('schema') != 'simsforge.mc-plan.v1' or not plan.get('stages'):
         raise RuntimeError('Invalid compiled Monte Carlo plan.')
-    if int(job.get('nodes', 1)) * int(job.get('mpi_processes_per_node', 1)) != 1:
-        raise RuntimeError('The Python MC preview runs on one MPI rank.')
-    for name in ['OMPI_COMM_WORLD_SIZE', 'PMI_SIZE', 'PMIX_SIZE', 'MV2_COMM_WORLD_SIZE', 'SLURM_NTASKS']:
-        if os.environ.get(name, '').isdigit() and int(os.environ[name]) > 1:
-            raise RuntimeError('Launch this runner with one process, not under a multi-rank MPI launcher.')
+    expected=int(job.get('nodes',1))*int(job.get('mpi_processes_per_node',1))
+    comm=None
+    rank=0
+    if expected==1 and any(int(os.environ.get(k,'1'))>1 for k in ('OMPI_COMM_WORLD_SIZE','PMI_SIZE','PMIX_SIZE') if os.environ.get(k,'1').isdigit()):
+        raise RuntimeError('Single-rank job launched with multiple MPI ranks.')
+    if expected>1:
+        from mpi4py import MPI
+        comm=MPI.COMM_WORLD
+        rank=comm.Get_rank()
+        if comm.Get_size()!=expected:
+            raise RuntimeError('MPI rank count does not match job allocation.')
     stages = plan['stages']
     study_file = Path('configuration/research-study.json')
     study = json.loads(study_file.read_text(encoding='utf-8')) if study_file.is_file() else {}
@@ -62,8 +68,8 @@ def main():
         raise RuntimeError('Unsafe stage ID.')
     if not any(s.get('kind') in KINDS for s in stages):
         raise RuntimeError('No compiled Monte Carlo stages.')
-    fixed=[i for i,s in enumerate(stages) if s.get('kind') in ('fixed_site_gcmc','hybrid_sgc_gcmc','hybrid_c_gcmc')]
-    if any(s.get('kind') in ('hybrid_sgc_gcmc','hybrid_c_gcmc') for s in stages) and fixed != [0]:
+    fixed=[i for i,s in enumerate(stages) if s.get('kind') in ('fixed_site_gcmc','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc_gcmc')]
+    if any(s.get('kind') in ('hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc_gcmc') for s in stages) and fixed != [0]:
         raise RuntimeError('The hybrid MC stage must be first and the only fixed-site GC stage.')
     results = Path('results')
     results.mkdir(exist_ok=True)
@@ -76,16 +82,17 @@ def main():
         from mc.engine import run_stage
     except (ImportError, OSError) as error:
         raise RuntimeError('Install a compatible LAMMPS Python module with its shared library and NumPy; the lmp executable alone is not enough.') from error
-    lmp = lammps(cmdargs=['-screen','results/execution.log','-log','results/initialize.log'])
+    if comm is not None: comm.Barrier()
+    lmp = lammps(**({'comm':comm} if comm is not None else {}),cmdargs=['-screen','results/execution.log','-log','results/initialize.log'])
     run_log = []
     try:
-        if lmp.extract_setting('world_size') != 1:
-            raise RuntimeError('Expected one LAMMPS rank.')
+        if lmp.extract_setting('world_size') != expected:
+            raise RuntimeError('Unexpected LAMMPS rank count.')
         lmp.file('sims_file/initialize.in')
         lmp.file('sims_file/potential.mod')
         for stage in stages:
             id_ = stage['id']; kind = stage.get('kind')
-            print(f'SimsForge stage {id_}: {kind}', flush=True)
+            if rank==0: print(f'SimsForge stage {id_}: {kind}', flush=True)
             if kind == 'lammps_input':
                 file = stage.get('file','')
                 if not re.fullmatch(r'sims_file/'+id_+r'_[a-z_]+\.in', file):
@@ -95,16 +102,16 @@ def main():
                 dest = results/('mc_'+id_)
                 lmp.command('log results/mc_engine_'+id_+'.log')
                 spec = stage
-                if kind in ('sgc_transmute','hybrid_sgc_gcmc','hybrid_c_gcmc'):
+                if kind in ('sgc_transmute','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc','hybrid_c_sgc_gcmc'):
                     element_data=sgc_element_metadata(stage, config.get('design') or {})
-                    if kind in ('hybrid_sgc_gcmc','hybrid_c_gcmc') and not element_data:
+                    if kind in ('hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc_gcmc') and not element_data:
                         raise RuntimeError('The hybrid job needs distinct potential element names for the substitutional pool and GC interstitial.')
                     spec = {**stage, **element_data}
                 if objective.get('id') == 'csro' and objective.get('stageId') == id_:
                     system=study.get('system') or {}
                     spec={**spec,'csro':{**objective,'parent':system.get('parent'),
                           'latticeParameterA':system.get('latticeParameterA'),'output':str(results/'csro.csv')}}
-                run_stage(lmp,spec,dest)
+                run_stage(lmp,spec,dest,comm=comm)
                 lmp.file('sims_file/mc_checkpoint_'+id_+'.in')
                 lmp.command(THERMO)
                 lmp.command(FORMAT)
@@ -116,8 +123,11 @@ def main():
             else:
                 raise RuntimeError(f'Unknown compiled stage: {kind!r}')
         lmp.file('sims_file/postprocess.in')
-        (results/'mc_run.json').write_text(json.dumps({'schema':'simsforge.mc-run.v1',
+        if rank==0: (results/'mc_run.json').write_text(json.dumps({'schema':'simsforge.mc-run.v1',
             'status':'complete','mc_steps':run_log}, indent=2)+'\n',encoding='utf-8')
+    except BaseException:
+        if comm is not None: comm.Abort(1)
+        raise
     finally:
         lmp.close()
     return 0

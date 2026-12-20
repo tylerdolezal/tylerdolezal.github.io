@@ -1,5 +1,8 @@
 """Metropolis sampling on a preinitialized one-rank LAMMPS system."""
 import csv
+import time
+import os
+from contextlib import contextmanager
 from contextlib import ExitStack
 import hashlib
 import itertools
@@ -60,10 +63,29 @@ def _energy_tol(energy):
     return max(2e-8, 64 * math.ulp(energy))
 
 
+@contextmanager
+def output_file(path, state):
+    with (path.open('x', newline='', encoding='utf-8') if state.rank == 0 else open(os.devnull,'w')) as f:
+        yield f
+
+class SharedRandom:
+    def __init__(self, seed, state):
+        self.rng=random.Random(seed); self.state=state
+    def draw(self, method, *args):
+        value=getattr(self.rng,method)(*args) if self.state.rank==0 else None
+        return self.state.comm.bcast(value,root=0) if self.state.comm is not None else value
+    def random(self): return self.draw('random')
+    def randrange(self,*args): return self.draw('randrange',*args)
+    def choice(self,seq): return self.draw('choice',seq)
+
 class LammpsState:
-    def __init__(self, lmp):
+    def __init__(self, lmp, comm=None):
         self.lmp = lmp
-        require(lmp.extract_setting('world_size') == 1, 'Python MC requires one LAMMPS MPI rank')
+        self.size=int(lmp.extract_setting('world_size'))
+        self.comm=comm if self.size>1 else None
+        require(self.size==1 or self.comm is not None,'MPI communicator unavailable')
+        self.rank=self.comm.Get_rank() if self.comm is not None else 0
+        self.score_seconds=0.; self.score_calls=0
         units = lmp.extract_global('units')
         if isinstance(units, bytes):
             units = units.decode()
@@ -98,7 +120,10 @@ class LammpsState:
         ids = self.lmp.numpy.extract_atom('id')[:local]
         types = self.lmp.numpy.extract_atom('type')[:local]
         xyz = self.lmp.numpy.extract_atom('x')[:local, :3]
-        require(self.lmp.get_natoms() == local and local > 0, 'LAMMPS atom count mismatch')
+        if self.comm is not None:
+            chunks=self.comm.allgather((ids.copy(),types.copy(),xyz.copy()))
+            ids,types,xyz=(np.concatenate([c[i] for c in chunks],axis=0) for i in range(3))
+        require(self.lmp.get_natoms() == len(ids) and len(ids)>0, 'LAMMPS atom count mismatch')
         order = np.argsort(ids)
         ids, types, xyz = ids[order].copy(), types[order].copy(), xyz[order].copy()
         require(np.all(np.diff(ids) > 0) and ids[0] > 0 and np.isfinite(xyz).all() and
@@ -110,9 +135,12 @@ class LammpsState:
         # Full preamble rebuilds EAM/neighbors/ghosts after replacing types or
         # creating/deleting atoms. thermo_pe is the whole-cell energy in eV
         # regardless of thermo_modify norm or the displayed thermo columns.
+        start=time.perf_counter()
         self.lmp.command('run 0 post no')
         pe = float(self.lmp.extract_compute('thermo_pe', 0, 0))
         require(math.isfinite(pe), 'Nonfinite whole-cell potential energy')
+        if self.comm is not None: pe=self.comm.bcast(pe if self.rank==0 else None,root=0)
+        self.score_seconds+=time.perf_counter()-start; self.score_calls+=1
         return pe
 
     def check_positions(self, found, expected):
@@ -129,6 +157,11 @@ class LammpsState:
         ids = self.lmp.numpy.extract_atom('id')[:n]
         types = self.lmp.numpy.extract_atom('type')[:n]
         match_a, match_b = np.flatnonzero(ids == a), np.flatnonzero(ids == b)
+        if self.comm is not None:
+            ta,tb=self.comm.allreduce(int(types[match_a[0]]) if len(match_a) else 0),self.comm.allreduce(int(types[match_b[0]]) if len(match_b) else 0)
+            require(self.comm.allreduce(len(match_a))==self.comm.allreduce(len(match_b))==1 and ta!=tb,'Invalid distributed swap')
+            types[match_a]=tb; types[match_b]=ta
+            return
         require(len(match_a) == len(match_b) == 1, 'Could not locate both atoms for a type swap')
         i, j = int(match_a[0]), int(match_b[0])
         require(types[i] != types[j], 'A canonical proposal must swap unlike types')
@@ -139,6 +172,11 @@ class LammpsState:
         ids = self.lmp.numpy.extract_atom('id')[:n]
         types = self.lmp.numpy.extract_atom('type')[:n]
         hit = np.flatnonzero(ids == atom_id)
+        if self.comm is not None:
+            require(self.comm.allreduce(len(hit))==1 and self.comm.allreduce(int(types[hit[0]]) if len(hit) else 0)==old_type,'Invalid distributed transmutation')
+            require(old_type!=new_type and 1<=new_type<=self.ntypes,'Invalid target type')
+            types[hit]=new_type
+            return
         require(len(hit) == 1 and types[int(hit[0])] == old_type,
                 f'Could not find atom {atom_id} with the expected type {old_type}')
         require(old_type != new_type and 1 <= new_type <= self.ntypes, 'Invalid target transmutation type')
@@ -148,13 +186,19 @@ class LammpsState:
         n = int(self.lmp.extract_global('nlocal'))
         ids = self.lmp.numpy.extract_atom('id')[:n]
         match = np.flatnonzero(ids == atom_id)
+        if self.comm is not None:
+            owners=self.comm.allgather(self.rank if len(match) else None)
+            owners=[r for r in owners if r is not None]
+            require(len(owners)==1,'Invalid distributed atom ownership')
+            if self.rank!=owners[0]: return self.comm.bcast(None,root=owners[0])
         require(len(match) == 1, f'Could not locate atom {atom_id}')
         j = int(match[0])
-        return {
+        data = {
             'x': self.lmp.numpy.extract_atom('x')[j, :3].tolist(),
             'v': self.lmp.numpy.extract_atom('v')[j, :3].tolist(),
             'image': [int(self.lmp.numpy.extract_atom('image')[j])],
         }
+        return self.comm.bcast(data,root=self.rank) if self.comm is not None else data
 
     def insert(self, atom_id, atom_type, xyz, old=None):
         opts = {'v': old['v'], 'image': old['image']} if old is not None else {}
@@ -360,7 +404,7 @@ class SemiGrandCanonical:
                 sum(v[1] for v in self.pairs.values())==self.accepted,
                 'SGC directed transition accounting failed')
         means = {}
-        with (out/'species_audit.csv').open('x',newline='',encoding='utf-8') as f:
+        with output_file(out/'species_audit.csv',self.state) as f:
             w=csv.writer(f)
             w.writerow(['atom_type','active','delta_mu_eV','initial_count','final_count','mean_post_attempt_count',*self.counters])
             for t in range(1,self.state.ntypes+1):
@@ -377,7 +421,7 @@ class SemiGrandCanonical:
                 means[str(t)]=mean
                 w.writerow([t,int(active),self.mu.get(t,''),int(self.initial[t]),int(final[t]),mean,
                             *(tally[k] for k in self.counters)])
-        with (out/'transition_audit.csv').open('x',newline='',encoding='utf-8') as f:
+        with output_file(out/'transition_audit.csv',self.state) as f:
             w=csv.writer(f)
             w.writerow(['old_type','new_type','attempts','accepted','rejected'])
             for (old,new),(attempts,accepted) in sorted(self.pairs.items()):
@@ -616,7 +660,7 @@ class FixedSites:
         require(self.initial+in_count-out_count==len(self.occupied),'Final catalog population failed transition accounting')
         require(sum(q['insert_attempts']+q['delete_attempts'] for q in self.tallies)==self.proposals,
                 'Site proposal accounting failed')
-        with (out/'site_audit.csv').open('x',newline='',encoding='utf-8') as f:
+        with output_file(out/'site_audit.csv',self.state) as f:
             w=csv.writer(f)
             w.writerow(['site_id','reserved_atom_id','boundary_index',*self.counters,'occupied_at_end'])
             for i,key in enumerate(self.keys):
@@ -719,7 +763,58 @@ class HybridCanonicalGCMC(HybridSGCGCMC):
         return {**self.sgc.finish(out),**self.gc.finish(out),'gc_move_fraction':self.gc_fraction,'canonical_attempts':self.sgc.accepted+self.sgc.rejected,'gcmc_attempts':self.gc.proposals}
 
 
-def run_stage(lmp, spec, output_dir):
+class CombinedMoves(HybridSGCGCMC):
+    # Fixed probabilities; swaps are symmetric conditional on current counts.
+    header = HybridSGCGCMC.header + ['second_atom_id']
+    def __init__(self,state,spec):
+        self.gc = None
+        self.gc_fraction = 0.0
+        if spec['kind']=='hybrid_c_sgc_gcmc':
+            super().__init__(state,spec)
+        else:
+            self.sgc=SemiGrandCanonical(state,spec)
+        self.swap_fraction=number(spec.get('swap_move_fraction'),'Swap fraction')
+        require(0<self.swap_fraction<1,'Invalid swap fraction')
+        self.swap_types=tuple(spec['swap_types'])
+        require(len(self.swap_types)==2 and len(set(self.swap_types))==2 and all(t in self.sgc.types for t in self.swap_types),'Swap types must belong to SGC pool')
+        self.swap_attempts=self.swap_accepted=self.swap_unavailable=0
+    def trial(self,attempt,energy,ln_u,rng,temperature):
+        if self.gc is not None and rng.random()<self.gc_fraction:
+            energy,row=self.gc.trial(attempt,energy,ln_u,rng,temperature)
+            _,site,atom,proposal,decision,before,after,dE,alpha,_,_,_=row
+            return energy,[attempt,'gcmc',proposal,decision,atom,site,'','','',before,after,'','',dE,self.gc.mu*(1 if proposal=='insert' else -1),alpha,ln_u,energy,'']
+        n=len(self.gc.occupied) if self.gc is not None else 0
+        if rng.random()>=self.swap_fraction:
+            energy,row=self.sgc.trial(self.sgc.proposals+1,energy,ln_u,rng,temperature)
+            _,atom,old,new,current,decision,dE,work,alpha,_,_,oc,nc=row
+            return energy,[attempt,'sgc','transmute',decision,atom,'',old,new,current,n,n,oc,nc,dE,work,alpha,ln_u,energy,'']
+        self.swap_attempts+=1
+        h=self.sgc; t,u=self.swap_types
+        a,b=(np.flatnonzero(h.labels==x) for x in (t,u))
+        if not len(a) or not len(b):
+            self.swap_unavailable+=1
+            return energy,[attempt,'canonical','swap','unavailable','','',t,u,'',n,n,len(a),len(b),0,0,'',ln_u,energy,'']
+        i,j=int(rng.choice(a)),int(rng.choice(b)); ai,aj=int(h.ids[i]),int(h.ids[j])
+        expected=h.labels.copy(); expected[i],expected[j]=expected[j],expected[i]
+        h.state.swap(ai,aj); trial=h.state.score(); h.audit(expected)
+        dE=trial-energy; alpha=log_acceptance(dE,0,0,temperature)
+        require(math.isfinite(dE) and not math.isnan(alpha),'Nonfinite swap energy')
+        if ln_u<alpha:
+            h.labels=expected
+            if self.gc is not None:self.gc.host_types=expected
+            self.swap_accepted+=1; energy=trial; decision='accepted'
+        else:
+            h.state.swap(ai,aj); restored=h.state.score(); h.audit(h.labels); h.state.check_rollback(restored,energy); energy=restored; decision='rejected'
+        return energy,[attempt,'canonical','swap',decision,ai,'',t,u,u if decision=='accepted' else t,n,n,len(a),len(b),dE,0,alpha,ln_u,energy,aj]
+    def finish(self,out):
+        s=self.sgc.finish(out)
+        s['host_mean_after_sgc_attempt_type_populations']=s.pop('mean_post_attempt_type_populations')
+        if self.gc is not None:
+            g=self.gc.finish(out); g['mean_interstitial_occupancy_after_gcmc_attempt']=g.pop('mean_post_attempt_occupancy'); s.update(g)
+        return {**s,'swap_types':list(self.swap_types),'swap_move_fraction':self.swap_fraction,'gc_move_fraction':self.gc_fraction,'canonical_attempts':self.swap_attempts,'accepted_swaps':self.swap_accepted,'unavailable_swaps':self.swap_unavailable,'rejected_swaps':self.swap_attempts-self.swap_accepted-self.swap_unavailable,'sgc_attempts':self.sgc.proposals,'gcmc_attempts':self.gc.proposals if self.gc is not None else 0}
+
+
+def run_stage(lmp, spec, output_dir, comm=None):
     """Run one audited MC stage; raises on failure and does not close LAMMPS.
 
     A failed stage is not resumable in the same in-memory instance. Normal
@@ -730,7 +825,7 @@ def run_stage(lmp, spec, output_dir):
     stage_id=spec.get('id')
     require(isinstance(stage_id,str) and stage_id.strip(),'MC stage requires an ID')
     kind=spec.get('kind')
-    strategies={'canonical_swap':Canonical,'fixed_site_gcmc':FixedSites,'sgc_transmute':SemiGrandCanonical,'hybrid_sgc_gcmc':HybridSGCGCMC,'hybrid_c_gcmc':HybridCanonicalGCMC}
+    strategies={'canonical_swap':Canonical,'fixed_site_gcmc':FixedSites,'sgc_transmute':SemiGrandCanonical,'hybrid_sgc_gcmc':HybridSGCGCMC,'hybrid_c_gcmc':HybridCanonicalGCMC,'hybrid_c_sgc':CombinedMoves,'hybrid_c_sgc_gcmc':CombinedMoves}
     require(isinstance(kind,str) and kind in strategies,'Unknown MC stage kind')
     attempts=integer(spec.get('attempts'),'attempt count')
     snapshot_every=integer(spec.get('snapshot_every',0),'snapshot interval',0)
@@ -740,21 +835,24 @@ def run_stage(lmp, spec, output_dir):
     out.mkdir(parents=True,exist_ok=True)
     for name in ('moves.csv','summary.json','summary.json.tmp','site_audit.csv','species_audit.csv','transition_audit.csv','error.json','error.json.tmp'):
         require(not (out/name).exists(),f'MC stage output already exists: {out/name}')
-    rng=random.Random(seed)
     completed=0
+    start=time.perf_counter()
+    state=None
     try:
-        state=LammpsState(lmp)
+        state=LammpsState(lmp,comm)
+        if state.comm is not None: state.comm.Barrier()
+        rng=SharedRandom(seed,state)
         handler=strategies[kind](state,spec)
         energy=state.score()
         initial_energy=energy
         handler.audit(handler.occupied if kind=='fixed_site_gcmc' else handler.labels)
         trace=None
-        if spec.get('csro') is not None:
+        if spec.get('csro') is not None and state.rank==0:
             require(kind=='canonical_swap','CSRO can only sample canonical swaps.')
             from .csro import Trace
             trace=Trace(handler,spec['csro'])
         with ExitStack() as stack:
-            f=stack.enter_context((out/'moves.csv').open('x',newline='',encoding='utf-8'))
+            f=stack.enter_context(output_file(out/'moves.csv',state))
             if trace is not None:
                 trace.attach(stack)
             w=csv.writer(f)
@@ -776,11 +874,13 @@ def run_stage(lmp, spec, output_dir):
                  'temperature_K':temperature,'seed':seed,'lammps_version':lmp.version(),
                  'initial_energy_eV':initial_energy,'final_energy_eV':energy,'state_audits':state.audits,
                  'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback,**extra}
-        if kind in ('sgc_transmute','hybrid_sgc_gcmc','hybrid_c_gcmc') and spec.get('element_by_type'):
+        if kind in ('sgc_transmute','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc','hybrid_c_sgc_gcmc') and spec.get('element_by_type'):
             summary['element_by_type'] = spec['element_by_type']
-        _write_json(out/'summary.json',summary)
+        elapsed=time.perf_counter()-start
+        summary.update(mpi_ranks=state.size,wall_seconds=elapsed,attempts_per_second=attempts/max(elapsed,1e-12),energy_evaluation_seconds=state.score_seconds,energy_evaluations=state.score_calls)
+        if state.rank==0: _write_json(out/'summary.json',summary)
         return summary
     except Exception as exc:
-        _write_json(out/'error.json',{'schema':'simsforge.mc-stage-error.v1','id':stage_id,'kind':kind,
+        if state is None or state.rank==0: _write_json(out/'error.json',{'schema':'simsforge.mc-stage-error.v1','id':stage_id,'kind':kind,
                    'completed_attempts':completed,'error':str(exc),'continue_in_same_instance':False})
         raise
