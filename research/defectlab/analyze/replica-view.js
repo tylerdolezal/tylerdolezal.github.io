@@ -34,6 +34,23 @@ function heading(title,desc){const h=make('div',null,'ra-heading');h.append(make
 function metric(label,value,note){const b=make('div',null,'ra-metric');b.append(make('p',label),make('strong',value));if(note)b.append(make('small',note));return b;}
 function svgNode(tag,attrs={},txt){const n=document.createElementNS(NS,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);if(txt!=null)n.textContent=txt;return n;}
 const palette=['#91a7ad','#b6a29b','#a5af95','#a79db5','#8c9fb5','#b8a77c','#92acaa','#b3a0ae'];
+function niceAxis(lo,hi){
+ lo=Math.min(lo,0);hi=Math.max(hi,0);const raw=(hi-lo||.1)/10,p=10**Math.floor(Math.log10(raw));
+ const step=([1,2,2.5,5,10].find(v=>v*p>=raw-1e-14)||10)*p;
+ const a=Math.floor(lo/step+1e-10),b=Math.max(a+1,Math.ceil(hi/step-1e-10));
+ return {min:a*step,max:b*step,ticks:Array.from({length:b-a+1},(_,i)=>(a+i)*step),digits:Math.max(0,-Math.floor(Math.log10(step))+((step/p===2.5)?1:0))};
+}
+function stationarity(rows){
+ const tolerance=.001,records=rows.map(r=>{
+ const q=r.result,n=q.n,N=q.summary.atom_count,w=Math.floor(n/5),means=[];
+ if(w<100||!(N>0))return {id:r.id,pass:false,reason:'Insufficient samples'};
+ for(let k=2;k<5;k++){let sum=0;for(let x=k*w+1;x<=(k===4?n:(k+1)*w);x++)sum+=q.energy[x]/N;means.push(sum/(k===4?n-k*w:w));}
+ const drift=Math.max(...means)-Math.min(...means);
+ const rates=[3,4].map(k=>100*(q.accepted[k===4?n:(k+1)*w]-q.accepted[k*w])/(k===4?n-k*w:w));
+ return {id:r.id,blockMeans_eV_per_atom:means,range_eV_per_atom:drift,acceptance_pct:rates,pass:Number.isFinite(drift)&&drift<=tolerance&&Math.abs(rates[1]-rates[0])<=2&&rates.every(v=>v>0)};
+ });
+ return {method:'Heuristic: last three fifths energy block mean range ≤1 meV/atom; last two fifths acceptance difference ≤2 percentage points and nonzero acceptance',energyTolerance_eV_per_atom:tolerance,records,pass:records.length>0&&records.every(r=>r.pass)};
+}
 function lineChart(title,units,lines,mean,{bounded=null,zero=false,xLabel='Attempted MC moves',exportName='plot',note='',groups=[]}={}){
  const fig=make('figure',null,'ra-chart'),head=make('div',null,'ra-chart-head');
  head.append(make('figcaption',title));fig.append(head);
@@ -42,21 +59,23 @@ function lineChart(title,units,lines,mean,{bounded=null,zero=false,xLabel='Attem
  let min=Infinity,max=-Infinity,xmin=Infinity,xmax=-Infinity;
  for(const p of all){min=Math.min(min,p.y);max=Math.max(max,p.y);xmin=Math.min(xmin,p.x);xmax=Math.max(xmax,p.x);}
  if(zero){min=Math.min(min,0);max=Math.max(max,0);}
+ const axis=zero?niceAxis(min,max):null;
  const pad=(max-min)*.075||Math.max(.001,Math.abs(max)*.02);min-=pad;max+=pad;
+ if(axis){min=axis.min;max=axis.max;}
  if(bounded){min=Math.max(min,bounded[0]);max=Math.min(max,bounded[1]);if(min===max){min=bounded[0];max=bounded[1];}}
  const W=650,H=276,left=92,right=620,top=25,bottom=222;
  const px=x=>xmin===xmax?(left+right)/2:left+(x-xmin)/(xmax-xmin)*(right-left),py=y=>bottom-(y-min)/(max-min)*(bottom-top);
  const s=svgNode('svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':title,xmlns:NS,style:'font-family:system-ui,sans-serif;font-size:15px;color:#536575'});
  const txt=(x,y,t,anchor='middle')=>svgNode('text',{x,y,'text-anchor':anchor,fill:'#536575','font-size':15},t);
- for(let j=0;j<=4;j++){
-  const y=min+(max-min)*j/4;s.append(svgNode('line',{x1:left,x2:right,y1:py(y),y2:py(y),stroke:'#e3e9ed','stroke-width':1}),txt(left-9,py(y)+4,fmt(y,5),'end'));
+ for(const y of axis?axis.ticks:Array.from({length:5},(_,j)=>min+(max-min)*j/4)){
+  s.append(svgNode('line',{x1:left,x2:right,y1:py(y),y2:py(y),stroke:'#e3e9ed','stroke-width':1}),txt(left-9,py(y)+4,axis?y.toFixed(axis.digits):fmt(y,5),'end'));
  }
  for(let j=0;j<=(xmin===xmax?0:4);j++){
   const x=xmin===xmax?xmin:xmin+(xmax-xmin)*j/4;
   s.append(txt(px(x),bottom+19,fmt(x,7)));
  }
  s.append(svgNode('path',{d:'M'+left+' '+top+'V'+bottom+'H'+right,stroke:'#a8b6bf',fill:'none'}),txt((left+right)/2,H-8,xLabel));
- if(zero)s.append(svgNode('line',{x1:left,x2:right,y1:py(0),y2:py(0),stroke:'#8798a4','stroke-dasharray':'4 5'}));
+ if(zero)s.append(svgNode('line',{x1:left,x2:right,y1:py(0),y2:py(0),stroke:'#8798a4','stroke-width':2.5}));
  const xy=(x,y)=>px(x).toFixed(2)+','+py(y).toFixed(2);
  const poly=(p,color,width)=>svgNode('polyline',{points:p.map(t=>xy(t.x,t.y)).join(' '),fill:'none',stroke:color,'stroke-width':width,'stroke-linecap':'round','stroke-linejoin':'round'});
  const subsets=[];let block=[];
@@ -203,20 +222,19 @@ function csroPanel(data,selection,into){
     const pairs=species.flatMap((_,i)=>species.slice(i).map((_,k)=>({i,j:i+k,name:labels[i]+' – '+labels[i+k]})));
     const records=pairs.map(p=>({...p,values:finals.map(f=>({id:f.id,y:pair(f,p.i,p.j)})).filter(v=>Number.isFinite(v.y))}));
     const values=records.flatMap(p=>{const st=R.stats(p.values.map(v=>v.y));return p.values.map(v=>v.y).concat(st.n?[st.mean-(st.sd??0),st.mean+(st.sd??0)]:[]);});
-    let lo=Math.min(0,...values),hi=Math.max(0,...values);const pad=(hi-lo)*.1||.05;lo-=pad;hi+=pad;
+    const axis=niceAxis(Math.min(0,...values),Math.max(0,...values)),lo=axis.min,hi=axis.max;
     const W=Math.max(650,records.length*90+100),H=310,L=80,B=220,T=20,step=(W-L-20)/records.length;
     const y=v=>B-(v-lo)/(hi-lo)*(B-T),x=i=>L+step*(i+.5);
     const svg=svgNode('svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':'Final-state CSRO by species pair',xmlns:NS,style:'font-family:system-ui,sans-serif;font-size:13px;min-width:'+Math.min(W,records.length*70+100)+'px'});
-    for(let k=0;k<=4;k++){const v=lo+(hi-lo)*k/4;svg.append(svgNode('line',{x1:L,x2:W-20,y1:y(v),y2:y(v),stroke:'#e3e9ed'}),svgNode('text',{x:L-8,y:y(v)+4,'text-anchor':'end',fill:'#536575'},fmt(v,4)));}
-    svg.append(svgNode('line',{x1:L,x2:W-20,y1:y(0),y2:y(0),stroke:'#8798a4','stroke-dasharray':'4 5'}));
+    for(const v of axis.ticks){svg.append(svgNode('line',{x1:L,x2:W-20,y1:y(v),y2:y(v),stroke:'#e3e9ed'}),svgNode('text',{x:L-8,y:y(v)+4,'text-anchor':'end',fill:'#536575'},v.toFixed(axis.digits)));}
+    svg.append(svgNode('line',{x1:L,x2:W-20,y1:y(0),y2:y(0),stroke:'#8798a4','stroke-width':2.5}));
     records.forEach((p,i)=>{
      const c='hsl('+((i*137.508+195)%360)+' 42% 43%)',st=R.stats(p.values.map(v=>v.y));
-     p.values.forEach((v,k)=>{const dot=svgNode('circle',{cx:x(i)-10+(k-(p.values.length-1)/2)*Math.min(5,24/Math.max(1,p.values.length)),cy:y(v.y),r:3.8,fill:c,opacity:.65});dot.append(svgNode('title',{},v.id+': '+fmt(v.y,7)));svg.append(dot);});
-     if(st.n){const cx=x(i)+15;if(st.sd!==null){svg.append(svgNode('line',{x1:cx,x2:cx,y1:y(st.mean-st.sd),y2:y(st.mean+st.sd),stroke:c,'stroke-width':2}));for(const v of [st.mean-st.sd,st.mean+st.sd])svg.append(svgNode('line',{x1:cx-5,x2:cx+5,y1:y(v),y2:y(v),stroke:c,'stroke-width':2}));}const dot=svgNode('circle',{cx,cy:y(st.mean),r:5,fill:c});dot.append(svgNode('title',{},plus(st)+' · N='+st.n));svg.append(dot);}
+     if(st.n){const cx=x(i);if(st.sd!==null){svg.append(svgNode('line',{x1:cx,x2:cx,y1:y(st.mean-st.sd),y2:y(st.mean+st.sd),stroke:c,'stroke-width':2}));for(const v of [st.mean-st.sd,st.mean+st.sd])svg.append(svgNode('line',{x1:cx-5,x2:cx+5,y1:y(v),y2:y(v),stroke:c,'stroke-width':2}));}const dot=svgNode('circle',{cx,cy:y(st.mean),r:5,fill:c});dot.append(svgNode('title',{},plus(st)+' · N='+st.n));svg.append(dot);}
      svg.append(svgNode('text',{x:x(i),y:B+18,'text-anchor':'end',transform:'rotate(-40 '+x(i)+' '+(B+18)+')',fill:'#536575'},p.name));
     });
     svg.append(svgNode('text',{x:18,y:120,transform:'rotate(-90 18 120)','text-anchor':'middle',fill:'#536575'},'Warren–Cowley α'));
-    const fig=make('figure',null,'ra-chart');fig.style.overflowX='auto';fig.append(svg,make('p','Muted points: individual replicas. Solid points and error bars: mean ± sample SD.','ra-muted'),button('SVG',()=>save('csro_shell_'+sh+'_final.svg',new XMLSerializer().serializeToString(svg),'image/svg+xml')));
+    const fig=make('figure',null,'ra-chart');fig.style.overflowX='auto';fig.append(svg,make('p','Mean ± sample SD. Individual replica values are retained in the CSV.','ra-muted'),button('SVG',()=>save('csro_shell_'+sh+'_final.svg',new XMLSerializer().serializeToString(svg),'image/svg+xml')));
     finalWrap.append(fig);
     output.append(finalWrap);
    }else output.append(make('p','No verified stage-end structure passed validation; final-state statistics are withheld.','warn'));
@@ -250,7 +268,7 @@ function csroPanel(data,selection,into){
     if(finals.length)add('final','',finals);
     csv('mc_'+g.stage+'_csro_shell_'+sh+'_statistics.csv',['scope','attempt','shell','central_type','neighbor_type','mean_alpha','sample_sd','N'],values);
    }));
-   output.append(legend,plot,actions);
+   output.append(plot,legend,actions);legend.style.cssText='justify-content:center;margin:-4px 0 12px;gap:6px';
   }
   if(errors.length){
    const details=make('details',null,'ra-errors');details.append(make('summary',errors.length+' rejected structure'+(errors.length===1?'':'s')+' (view reasons)'));
@@ -296,9 +314,9 @@ function render(data,into){
    metric('Overall acceptance (%)',plus(a),a.n>1?'Mean ± sample SD':a.n?'Accepted / attempted':'No verified stage'),
    metric('Temperature',s?fmt(s.temperature_K)+' K':'—',s?fmt(s.atom_count,12)+' atoms · '+fmt(s.attempts,12)+' attempts':''));
   const failed=selected.some(r=>/failed|invalid|error/i.test(r.status));
-  const healthy=selected.length>0&&selected.every(r=>r.eligible);
-  const health=tile('Simulation Statistics & Health',valid.length+' / '+selected.length+' verified · '+(failed?'Execution or validation failure':healthy?'Execution verified; equilibrium not established':'Incomplete or unverified results'),'♥',failed?'#b84d48':healthy?'#478568':'#b58a38');
-  out.append(health.d);const statsBody=health.body;statsBody.append(metrics);
+  const healthy=selected.length>0&&selected.every(r=>r.eligible),eq=stationarity(valid);
+  const health=tile('Simulation Statistics & Health',valid.length+' / '+selected.length+' verified · '+(failed?'Execution or validation failure':healthy?(eq.pass?'Execution verified; stationarity criteria satisfied':'Execution verified; equilibration uncertain'):'Incomplete or unverified results'),'♥',failed?'#b84d48':healthy&&eq.pass?'#478568':'#b58a38');
+  out.append(health.d);const statsBody=health.body;statsBody.append(metrics,heading('Equilibration diagnostic',eq.method+'. This is not proof of equilibrium.'),table(['Replica','Late energy range (meV/atom)','Diagnostic'],eq.records.map(r=>[r.id,fmt(r.range_eV_per_atom*1000),r.pass?'Stationary':'Uncertain'])));
   if(selected.some(r=>!r.eligible))statsBody.append(make('p','Only verified, independent, compatible completed stages contribute to statistics. Other traces can be inspected separately; see Replica results.','ra-warning'));
   const charts=make('div',null,'ra-charts');
   const toolbar=make('div',null,'ra-controls');const energyPlot=make('div'),acceptPlot=make('div');
@@ -347,8 +365,8 @@ function render(data,into){
     if(archiveErrors.length)throw Error(archiveErrors.join('; '));
     const json=(name,value)=>files.set(name,new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));
     json('metadata.json',{system,study:g.ctx.study??null,stage:g.stage,replicas:selected.map(r=>({id:r.id,status:r.status,eligible:r.eligible,note:r.note,summary:r.result?.summary??null}))});
-    json('health_report.json',{execution:failed?'failed':healthy?'verified':'unverified',equilibrium:'not established',replicas:selected.map(r=>({id:r.id,status:r.status,note:r.note,eligible:r.eligible}))});
-    json('analysis_manifest.json',{csroSettings:out.querySelector('.ra-csro-output')?.analysisProvenance??null,version:'0.16.5',scope:scope.s.value,energyMode,acceptanceWindowAttempts:windowSize,statistics:'Sample standard deviation across eligible independent replicas',csro:'Unique reciprocal pairs; periodic FCC/BCC shell analysis; only already calculated results included',files:[...files.keys(),'analysis_manifest.json'],created:new Date().toISOString()});
+    json('health_report.json',{execution:failed?'failed':healthy?'verified':'unverified',equilibrium:'not established',stationarity:eq,replicas:selected.map(r=>({id:r.id,status:r.status,note:r.note,eligible:r.eligible}))});
+    json('analysis_manifest.json',{csroSettings:out.querySelector('.ra-csro-output')?.analysisProvenance??null,version:'0.16.6',scope:scope.s.value,energyMode,acceptanceWindowAttempts:windowSize,statistics:'Sample standard deviation across eligible independent replicas',csro:'Unique reciprocal pairs; periodic FCC/BCC shell analysis; only already calculated results included',files:[...files.keys(),'analysis_manifest.json'],created:new Date().toISOString()});
     const blob=await zipFiles(files),url=URL.createObjectURL(blob),a=make('a');a.href=url;a.download='simsForge_analysis.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);status.textContent='Archive prepared.';
    }catch(e){status.textContent='Export failed: '+e.message;}finally{archiveCapture=null;download.disabled=false;}
   },true);archive.append(download,status);out.append(archive);
