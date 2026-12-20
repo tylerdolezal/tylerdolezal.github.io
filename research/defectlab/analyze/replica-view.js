@@ -8,12 +8,12 @@ const plus=s=>s.n?fmt(s.mean,7)+(s.sd===null?'':' ± '+fmt(s.sd,3)):'—';
 const csvCell=x=>x==null||typeof x==='number'&&!Number.isFinite(x)?'':String(x).replace(/"/g,'""').replace(/^(.*[,\r\n"].*)$/s,'"$1"');
 let worker=null, generation=0,cache=new Map();
 function clear(){generation++;worker?.terminate();worker=null;cache=new Map();}
-let archiveCapture=null;
+let archiveCapture=null,archiveErrors=[];
 function save(name,txt,type='text/csv'){
  if(archiveCapture){archiveCapture.set(name,new Blob([txt],{type}));return;}
  const url=URL.createObjectURL(new Blob([txt],{type})),link=make('a');link.href=url;link.download=name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
-function button(label,fn,primary=false){const b=make('button',label,primary?'ra-button primary':'ra-button');b.type='button';b.onclick=fn;return b;}
+function button(label,fn,primary=false){const b=make('button',label,primary?'ra-button primary':'ra-button');b.type='button';b.onclick=()=>{try{return fn();}catch(e){if(archiveCapture){archiveErrors.push(e.message);return;}throw e;}};return b;}
 function csv(name,header,rows){save(name,[header,...rows].map(r=>r.map(csvCell).join(',')).join('\n')+'\n');}
 function select(label,choices,v){
  const l=make('label',label,'ra-field'),s=make('select');for(const [value,text] of choices)s.add(new Option(text,String(value)));s.value=String(v);l.append(s);return {l,s};
@@ -142,7 +142,7 @@ function tile(title,subtitle,icon,color){
  h.style.cssText='display:flex;align-items:center;gap:12px;cursor:pointer;padding:8px 0;font-size:16px';
  const mark=make('span',icon);mark.style.cssText='font-size:25px;color:'+color;
  const text=make('span');text.append(make('strong',title),make('p',subtitle,'ra-muted'));text.lastChild.style.margin='3px 0 0';
- h.append(mark,text);d.append(h);const body=make('div');body.style.marginTop='16px';d.append(body);return {d,body};
+ const arrow=make('span','▸');arrow.style.marginLeft='auto';d.addEventListener('toggle',()=>arrow.textContent=d.open?'▾':'▸');h.append(mark,text,arrow);d.append(h);const body=make('div');body.style.marginTop='16px';d.append(body);return {d,body};
 }
 function csroPanel(data,selection,into){
  const {g,system}=data;
@@ -162,7 +162,8 @@ function csroPanel(data,selection,into){
  const run=button('Calculate CSRO',calculate,true),stop=button('Cancel',()=>{activeToken++;worker?.terminate();worker=null;run.disabled=false;stop.hidden=true;status.textContent='Calculation canceled.';});
  stop.hidden=true;const status=make('p','','ra-muted'),output=make('div');
  tools.append(shell.l,parent.l,alatLabel,mode.l,run,stop);panel.append(tools,status,output);
- const files=byRow.flatMap(({row,frames})=>frames.map(f=>({...f,id:row.id,periodic:system.boundary?.join(' ')==='p p p',expected:row.result.summary.type_populations_final})));
+ let calculatedSettings=null;
+ const files=byRow.flatMap(({row,frames})=>frames.map(f=>({...f,id:row.id,periodic:Array.isArray(system.boundary)&&system.boundary.join(' ')==='p p p',expected:row.result.summary.type_populations_final})));
  const finalNum=files.filter(f=>f.final).length;
  status.textContent=finalNum+' verified stage-end structure'+(finalNum===1?'':'s')+' · '+files.filter(f=>!f.final).length+' earlier snapshot'+(files.filter(f=>!f.final).length===1?'':'s')+' available. Shell distances must match the selected parent within ±5%.';
  let activeToken=0;
@@ -170,9 +171,10 @@ function csroPanel(data,selection,into){
   if(!['FCC','BCC'].includes(parent.s.value)||!(Number(alat.value)>0)){status.textContent='Choose the parent lattice and enter its lattice parameter in Å.';return;}
   const tasks=files.filter(f=>mode.s.value==='all'||f.final);
   if(!tasks.length){status.textContent='No stage-end structure was saved. Choose Final + evolution for the available snapshots.';return;}
+  calculatedSettings={parent:parent.s.value,latticeParameterA:Number(alat.value),shell:Number(shell.s.value),mode:mode.s.value};
   const key=JSON.stringify([g.base,g.stage,selection.map(r=>r.id),parent.s.value,Number(alat.value),shell.s.value,mode.s.value]);
   if(cache.has(key)){renderFrames(cache.get(key),Number(shell.s.value),output);status.textContent='Loaded cached CSRO calculations for these structures.';return;}
-  worker?.terminate();worker=null;output.replaceChildren();run.disabled=true;stop.hidden=false;
+  worker?.terminate();worker=null;output.replaceChildren();delete output.analysisProvenance;run.disabled=true;stop.hidden=false;
   const token=++activeToken,gen=generation,results=[];
   const currentShell=Number(shell.s.value);
   try{worker=new Worker('csro-worker.js?v=0164');}catch(e){status.textContent='Browser worker could not start: '+e.message;run.disabled=false;stop.hidden=true;return;}
@@ -188,6 +190,7 @@ function csroPanel(data,selection,into){
  }
  function renderFrames(frames,sh,output){
   output.replaceChildren();
+  output.analysisProvenance={...calculatedSettings,frames:frames.map(f=>({replica:f.id,attempt:f.attempt,final:f.final,error:f.error??null}))};output.classList.add('ra-csro-output');
   const good=frames.filter(f=>f.result),errors=frames.filter(f=>f.error),finals=good.filter(f=>f.final);
   if(!good.length)output.append(make('p','No saved structure passed the shell validation.','warn'));
   if(good.length){
@@ -292,7 +295,7 @@ function render(data,into){
    metric('Final U (eV/atom)',plus(e),e.n>1?'Mean ± sample SD':e.n?'Verified stage endpoint':'No verified stage'),
    metric('Overall acceptance (%)',plus(a),a.n>1?'Mean ± sample SD':a.n?'Accepted / attempted':'No verified stage'),
    metric('Temperature',s?fmt(s.temperature_K)+' K':'—',s?fmt(s.atom_count,12)+' atoms · '+fmt(s.attempts,12)+' attempts':''));
-  const failed=selected.some(r=>r.status==='Failed'||r.status==='Invalid');
+  const failed=selected.some(r=>/failed|invalid|error/i.test(r.status));
   const healthy=selected.length>0&&selected.every(r=>r.eligible);
   const health=tile('Simulation Statistics & Health',valid.length+' / '+selected.length+' verified · '+(failed?'Execution or validation failure':healthy?'Execution verified; equilibrium not established':'Incomplete or unverified results'),'♥',failed?'#b84d48':healthy?'#478568':'#b58a38');
   out.append(health.d);const statsBody=health.body;statsBody.append(metrics);
@@ -337,13 +340,15 @@ function render(data,into){
   const download=button('Download analysis ZIP',async()=>{
    download.disabled=true;status.textContent='Preparing archive…';
    try{
-    const files=new Map();archiveCapture=files;
+    const files=new Map();archiveErrors=[];archiveCapture=files;
     try{
      for(const b of out.querySelectorAll('button'))if(b!==download&&(b.textContent.startsWith('Export ')||b.textContent==='SVG'))b.click();
     }finally{archiveCapture=null;}
+    if(archiveErrors.length)throw Error(archiveErrors.join('; '));
     const json=(name,value)=>files.set(name,new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));
     json('metadata.json',{system,study:g.ctx.study??null,stage:g.stage,replicas:selected.map(r=>({id:r.id,status:r.status,eligible:r.eligible,note:r.note,summary:r.result?.summary??null}))});
-    json('analysis_manifest.json',{version:'0.16.5',scope:scope.s.value,energyMode,acceptanceWindowAttempts:windowSize,statistics:'Sample standard deviation across eligible independent replicas',csro:'Unique reciprocal pairs; periodic FCC/BCC shell analysis; only already calculated results included',files:[...files.keys(),'analysis_manifest.json'],created:new Date().toISOString()});
+    json('health_report.json',{execution:failed?'failed':healthy?'verified':'unverified',equilibrium:'not established',replicas:selected.map(r=>({id:r.id,status:r.status,note:r.note,eligible:r.eligible}))});
+    json('analysis_manifest.json',{csroSettings:out.querySelector('.ra-csro-output')?.analysisProvenance??null,version:'0.16.5',scope:scope.s.value,energyMode,acceptanceWindowAttempts:windowSize,statistics:'Sample standard deviation across eligible independent replicas',csro:'Unique reciprocal pairs; periodic FCC/BCC shell analysis; only already calculated results included',files:[...files.keys(),'analysis_manifest.json'],created:new Date().toISOString()});
     const blob=await zipFiles(files),url=URL.createObjectURL(blob),a=make('a');a.href=url;a.download='simsForge_analysis.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);status.textContent='Archive prepared.';
    }catch(e){status.textContent='Export failed: '+e.message;}finally{archiveCapture=null;download.disabled=false;}
   },true);archive.append(download,status);out.append(archive);
