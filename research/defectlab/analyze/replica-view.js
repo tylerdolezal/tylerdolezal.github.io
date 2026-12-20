@@ -8,7 +8,9 @@ const plus=s=>s.n?fmt(s.mean,7)+(s.sd===null?'':' ± '+fmt(s.sd,3)):'—';
 const csvCell=x=>x==null||typeof x==='number'&&!Number.isFinite(x)?'':String(x).replace(/"/g,'""').replace(/^(.*[,\r\n"].*)$/s,'"$1"');
 let worker=null, generation=0,cache=new Map();
 function clear(){generation++;worker?.terminate();worker=null;cache=new Map();}
+let archiveCapture=null;
 function save(name,txt,type='text/csv'){
+ if(archiveCapture){archiveCapture.set(name,new Blob([txt],{type}));return;}
  const url=URL.createObjectURL(new Blob([txt],{type})),link=make('a');link.href=url;link.download=name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function button(label,fn,primary=false){const b=make('button',label,primary?'ra-button primary':'ra-button');b.type='button';b.onclick=fn;return b;}
@@ -131,6 +133,7 @@ function exportTrace(rows,eligible,window,mode,stage){
  }
  if(chunk.length)chunks.push(chunk.join('\n')+'\n');
  // Blob accepts chunks without making another complete copy of the CSV.
+ if(archiveCapture){archiveCapture.set('mc_'+stage+'_trajectories.csv',new Blob(chunks,{type:'text/csv'}));return;}
  const url=URL.createObjectURL(new Blob(chunks,{type:'text/csv'})),a=make('a');a.href=url;a.download='mc_'+stage+'_trajectories.csv';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function label(system,t){const s=system.typeMap?.[t];return typeof s==='string'&&/^[A-Z][a-z]?$/.test(s)?s+(Object.values(system.typeMap).filter(x=>x===s).length>1?' (type '+t+')':''):'Type '+t;}
@@ -252,6 +255,23 @@ function csroPanel(data,selection,into){
   }
  }
 }
+async function zipFiles(files){
+ const enc=new TextEncoder(),parts=[],central=[];let offset=0,size=0;
+ const crcTable=Uint32Array.from({length:256},(_,i)=>{for(let k=0;k<8;k++)i=i&1?0xedb88320^(i>>>1):i>>>1;return i>>>0;});
+ const header=n=>{const bytes=new Uint8Array(n),v=new DataView(bytes.buffer);return {bytes,u16:(i,x)=>v.setUint16(i,x,true),u32:(i,x)=>v.setUint32(i,x,true)};};
+ if(files.size>65535)throw Error('Too many files for ZIP export.');
+ for(const [name,blob] of files){
+  const n=enc.encode(name),data=new Uint8Array(await blob.arrayBuffer());let crc=0xffffffff;
+  for(const b of data)crc=crcTable[(crc^b)&255]^(crc>>>8);crc=(crc^0xffffffff)>>>0;
+  if(offset+data.length+n.length+30>0xffffffff)throw Error('Archive exceeds ZIP32 limit.');
+  const h=header(30);h.u32(0,0x04034b50);h.u16(4,20);h.u16(6,2048);h.u16(12,33);h.u32(14,crc);h.u32(18,data.length);h.u32(22,data.length);h.u16(26,n.length);
+  const c=header(46);c.u32(0,0x02014b50);c.u16(4,20);c.u16(6,20);c.u16(8,2048);c.u16(14,33);c.u32(16,crc);c.u32(20,data.length);c.u32(24,data.length);c.u16(28,n.length);c.u32(42,offset);
+  parts.push(h.bytes,n,data);central.push(c.bytes,n);offset+=30+n.length+data.length;size+=46+n.length;
+ }
+ if(offset+size+22>0xffffffff)throw Error('Archive exceeds ZIP32 limit.');
+ const e=header(22);e.u32(0,0x06054b50);e.u16(8,files.size);e.u16(10,files.size);e.u32(12,size);e.u32(16,offset);
+ return new Blob([...parts,...central,e.bytes],{type:'application/zip'});
+}
 function render(data,into){
  const {g,rows,system}=data;const shell=make('div',null,'ra-dashboard');into.append(shell);
  const controls=make('div',null,'ra-toolbar'),scope=select('Replica view',[['all','All replicas'],...rows.map(r=>[r.id,r.id+' · '+r.status])],'all');
@@ -312,6 +332,21 @@ function render(data,into){
    const legend=make('div',null,'ra-legend');counts.forEach(([t,n],i)=>{const b=make('div');b.style.width=100*n/s.atom_count+'%';b.style.background=palette[i%palette.length];b.title=label(system,t)+' '+fmt(100*n/s.atom_count)+' at.%';bar.append(b);const sw=make('span',label(system,t)+' · '+fmt(n,12)+' atoms ('+fmt(100*n/s.atom_count)+' at.%)');sw.style.borderLeft='4px solid '+palette[i%palette.length];sw.style.paddingLeft='7px';legend.append(sw);});pop.append(bar,legend);statsBody.append(pop);
   }
   csroPanel(data,selected,out);
+  const archive=make('div',null,'ra-panel');archive.append(heading('Want it all?','Download the current analysis, including calculated CSRO, CSV data, SVG figures and provenance. Calculate CSRO first to include it.'));
+  const status=make('p','','ra-muted');
+  const download=button('Download analysis ZIP',async()=>{
+   download.disabled=true;status.textContent='Preparing archive…';
+   try{
+    const files=new Map();archiveCapture=files;
+    try{
+     for(const b of out.querySelectorAll('button'))if(b!==download&&(b.textContent.startsWith('Export ')||b.textContent==='SVG'))b.click();
+    }finally{archiveCapture=null;}
+    const json=(name,value)=>files.set(name,new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));
+    json('metadata.json',{system,study:g.ctx.study??null,stage:g.stage,replicas:selected.map(r=>({id:r.id,status:r.status,eligible:r.eligible,note:r.note,summary:r.result?.summary??null}))});
+    json('analysis_manifest.json',{version:'0.16.5',scope:scope.s.value,energyMode,acceptanceWindowAttempts:windowSize,statistics:'Sample standard deviation across eligible independent replicas',csro:'Unique reciprocal pairs; periodic FCC/BCC shell analysis; only already calculated results included',files:[...files.keys(),'analysis_manifest.json'],created:new Date().toISOString()});
+    const blob=await zipFiles(files),url=URL.createObjectURL(blob),a=make('a');a.href=url;a.download='simsForge_analysis.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);status.textContent='Archive prepared.';
+   }catch(e){status.textContent='Export failed: '+e.message;}finally{archiveCapture=null;download.disabled=false;}
+  },true);archive.append(download,status);out.append(archive);
   out.append(make('p','Replica spread is the sample standard deviation, not a confidence interval. Neither a decreasing energy trace nor an acceptance plateau proves equilibration.','ra-footnote'));
  };
  scope.s.onchange=paint;paint();
