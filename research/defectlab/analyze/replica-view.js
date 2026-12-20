@@ -193,13 +193,26 @@ function csroPanel(data,selection,into){
    };
    if(finals.length){
     const finalWrap=make('div',null,'ra-csro-final');
-    finalWrap.append(heading('Final-state CSRO · shell '+sh,'Mean ± sample standard deviation across '+finals.length+' verified final '+(finals.length===1?'structure':'structures')+'. Rows are central species; columns are neighbor species.'));
-    const matrix=table(['Central / neighbor',...labels],species.map((_,i)=>[labels[i],...species.map((_,j)=>{
-     const st=R.stats(finals.map(f=>pair(f,i,j))),cell=make('div',plus(st),'ra-heat');
-     if(st.n){cell.style.background=st.mean<0?'rgba(38,125,131,'+Math.min(.36,.06+.32*Math.abs(st.mean))+')':'rgba(184,116,77,'+Math.min(.36,.06+.32*Math.abs(st.mean))+')';cell.title='N='+st.n;}
-     return cell;
-    })]),'ra-matrix');
-    finalWrap.append(matrix);output.append(finalWrap);
+    finalWrap.append(heading('Final-state CSRO · shell '+sh,'Mean ± sample standard deviation across '+finals.length+' verified final '+(finals.length===1?'structure':'structures')+'. Each unique pair is shown once.'));
+    const pairs=species.flatMap((_,i)=>species.slice(i).map((_,k)=>({i,j:i+k,name:labels[i]+' – '+labels[i+k]})));
+    const records=pairs.map(p=>({...p,values:finals.map(f=>({id:f.id,y:pair(f,p.i,p.j)})).filter(v=>Number.isFinite(v.y))}));
+    const values=records.flatMap(p=>{const st=R.stats(p.values.map(v=>v.y));return p.values.map(v=>v.y).concat(st.n?[st.mean-(st.sd??0),st.mean+(st.sd??0)]:[]);});
+    let lo=Math.min(0,...values),hi=Math.max(0,...values);const pad=(hi-lo)*.1||.05;lo-=pad;hi+=pad;
+    const W=Math.max(650,records.length*90+100),H=310,L=80,B=220,T=20,step=(W-L-20)/records.length;
+    const y=v=>B-(v-lo)/(hi-lo)*(B-T),x=i=>L+step*(i+.5);
+    const svg=svgNode('svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':'Final-state CSRO by species pair',xmlns:NS,style:'font-family:system-ui,sans-serif;font-size:13px;min-width:'+Math.min(W,records.length*70+100)+'px'});
+    for(let k=0;k<=4;k++){const v=lo+(hi-lo)*k/4;svg.append(svgNode('line',{x1:L,x2:W-20,y1:y(v),y2:y(v),stroke:'#e3e9ed'}),svgNode('text',{x:L-8,y:y(v)+4,'text-anchor':'end',fill:'#536575'},fmt(v,4)));}
+    svg.append(svgNode('line',{x1:L,x2:W-20,y1:y(0),y2:y(0),stroke:'#8798a4','stroke-dasharray':'4 5'}));
+    records.forEach((p,i)=>{
+     const c='hsl('+((i*137.508+195)%360)+' 42% 43%)',st=R.stats(p.values.map(v=>v.y));
+     p.values.forEach((v,k)=>{const dot=svgNode('circle',{cx:x(i)-10+(k-(p.values.length-1)/2)*Math.min(5,24/Math.max(1,p.values.length)),cy:y(v.y),r:3.8,fill:c,opacity:.65});dot.append(svgNode('title',{},v.id+': '+fmt(v.y,7)));svg.append(dot);});
+     if(st.n){const cx=x(i)+15;if(st.sd!==null){svg.append(svgNode('line',{x1:cx,x2:cx,y1:y(st.mean-st.sd),y2:y(st.mean+st.sd),stroke:c,'stroke-width':2}));for(const v of [st.mean-st.sd,st.mean+st.sd])svg.append(svgNode('line',{x1:cx-5,x2:cx+5,y1:y(v),y2:y(v),stroke:c,'stroke-width':2}));}const dot=svgNode('circle',{cx,cy:y(st.mean),r:5,fill:c});dot.append(svgNode('title',{},plus(st)+' · N='+st.n));svg.append(dot);}
+     svg.append(svgNode('text',{x:x(i),y:B+18,'text-anchor':'end',transform:'rotate(-40 '+x(i)+' '+(B+18)+')',fill:'#536575'},p.name));
+    });
+    svg.append(svgNode('text',{x:18,y:120,transform:'rotate(-90 18 120)','text-anchor':'middle',fill:'#536575'},'Warren–Cowley α'));
+    const fig=make('figure',null,'ra-chart');fig.style.overflowX='auto';fig.append(svg,make('p','Muted points: individual replicas. Solid points and error bars: mean ± sample SD.','ra-muted'),button('SVG',()=>save('csro_shell_'+sh+'_final.svg',new XMLSerializer().serializeToString(svg),'image/svg+xml')));
+    finalWrap.append(fig);
+    output.append(finalWrap);
    }else output.append(make('p','No verified stage-end structure passed validation; final-state statistics are withheld.','warn'));
    const pairs=species.flatMap((_,i)=>species.slice(i).map((_,k)=>[i+':'+(i+k),labels[i]+' – '+labels[i+k]]));
    const active=new Set(pairs.map(p=>p[0])),legend=make('div',null,'ra-controls');
@@ -220,12 +233,12 @@ function csroPanel(data,selection,into){
    draw();
    const actions=make('div',null,'ra-controls');
    actions.append(button('Export CSRO CSV',()=>{
-    const arr=good.flatMap(f=>species.flatMap((t,i)=>species.map((u,j)=>[f.id,f.attempt,f.final,sh,t,u,pair(f,i,j)])));
+    const arr=good.flatMap(f=>species.flatMap((t,i)=>species.slice(i).map((u,k)=>[f.id,f.attempt,f.final,sh,t,u,pair(f,i,i+k)])));
     csv('mc_'+g.stage+'_csro_shell_'+sh+'.csv',['replica','attempt','is_final','shell','central_type','neighbor_type','alpha'],arr);
    }),button('Export CSRO statistics CSV',()=>{
     const times=[...new Set(good.map(f=>f.attempt))].sort((a,b)=>a-b),values=[];
-    const add=(scope,x,frames)=>species.forEach((t,i)=>species.forEach((u,j)=>{
-     const st=R.stats(frames.map(f=>pair(f,i,j)));values.push([scope,x,sh,t,u,st.mean,st.sd,st.n]);
+    const add=(scope,x,frames)=>species.forEach((t,i)=>species.slice(i).forEach((u,k)=>{
+     const j=i+k,st=R.stats(frames.map(f=>pair(f,i,j)));values.push([scope,x,sh,t,u,st.mean,st.sd,st.n]);
     }));
     for(const x of times)add('attempt',x,good.filter(f=>f.attempt===x));
     if(finals.length)add('final','',finals);
