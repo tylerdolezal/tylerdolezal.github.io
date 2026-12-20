@@ -199,6 +199,33 @@ def _propose(s, stats, mu, trust):
     return next_mu,response
 
 
+def binary_bracket(s, records, mu):
+    """Use only independently measured, uncertainty-separated bounds from this run."""
+    if len(s['active']) != 2:
+        return None
+    key = s['keys'][int(np.flatnonzero(s['nonref'])[0])]
+    bounds = []
+    for r in records:
+        if r.get('status') != 'sampled':
+            continue
+        error = r['error_fractions'][key]
+        band = r['uncertainty_half_width'][key]
+        if r.get('no_measured_composition_fluctuations') or r.get('unobserved_types'):
+            continue
+        if error + band < 0:
+            bounds.append((r['delta_mu_eV'][key], error, 'low'))
+        elif error - band > 0:
+            bounds.append((r['delta_mu_eV'][key], error, 'high'))
+    lows = [b for b in bounds if b[2] == 'low']
+    highs = [b for b in bounds if b[2] == 'high']
+    if not lows or not highs:
+        return None
+    low, high = max(lows), min(highs)
+    if low[0] >= high[0]:
+        return None  # noisy/inconsistent response; do not assert a false bracket
+    return low, high
+
+
 def calibrate(config,sampler,on_iteration=None):
     """Tune relative μ at fixed T, then independently verify the measured target.
 
@@ -306,7 +333,23 @@ def calibrate(config,sampler,on_iteration=None):
             elif stats['score']<.8*old['score']:
                 trust=min(s['max_step'],trust*1.5)
         try:
-            next_mu,response=_propose(s,base_stats,base_mu,trust)
+            bracket=binary_bracket(s,records+[record],mu)
+            if bracket is not None:
+                low,high=bracket
+                idx=int(np.flatnonzero(s['nonref'])[0])
+                # Guard a secant interpolation away from both ends, and cap the
+                # change relative to the currently sampled point.
+                span=high[0]-low[0]
+                fraction=float(np.clip(-low[1]/(high[1]-low[1]),.2,.8))
+                candidate=low[0]+span*fraction
+                next_mu=mu.copy()
+                next_mu[idx]=mu[idx]+float(np.clip(candidate-mu[idx],-s['max_step'],s['max_step']))
+                response={'method':'binary_bracket','lower_eV':low[0],'upper_eV':high[0],
+                          'trust_limit_eV':s['max_step'],'step_eV':_named(keys,next_mu-mu)}
+                decision='bracket_update'
+                base_stats,base_mu,base_iteration=stats,mu,iteration
+            else:
+                next_mu,response=_propose(s,base_stats,base_mu,trust)
         except (ValueError,np.linalg.LinAlgError) as exc:
             status,reason='stalled',str(exc)
             record.update(decision='invalid_response',error=reason)

@@ -2,7 +2,7 @@
 (function(root){
 'use strict';
 const kinds=new Set(['sgc_transmute','hybrid_c_sgc']);
-const defaults=()=>({mode:'known',temperatures:'',values:'',burn:24,production:120,iterations:12,tolerance:1,step:0.2,confirmBulk:false});
+const defaults=()=>({mode:'known',temperatures:'',values:'',burn:24,production:120,iterations:12,tolerance:1,step:0.05,initialMu:'',confirmBulk:false});
 const requested=s=>!!s?.sgcStudy&&(s.sgcStudy.mode==='calibrate'||!!s.sgcStudy.temperatures?.trim()||!!s.sgcStudy.values?.trim());
 const num=(v,label)=>{if(String(v).trim()===''||!Number.isFinite(Number(v)))throw Error('Enter numeric '+label+'.');return Number(v)};
 const ints=(v,min,max,label)=>{if(!Number.isSafeInteger(v)||v<min||v>max)throw Error(label+' must be '+min+'–'+max+'.');return v};
@@ -29,6 +29,7 @@ function expand(s){
   ints(o.burn,1,1000000,'Burn-in sweeps');ints(o.production,48,1000000,'Production sweeps');
   ints(o.iterations,2,1000,'Maximum iterations');
   if(!(Number.isFinite(o.tolerance)&&o.tolerance>0&&o.tolerance<100))throw Error('Enter a positive composition tolerance below 100 at.%.');
+  if(o.initialMu.trim()){const a=o.initialMu.trim().split(/[,;\s]+/);if(a.length!==others.length||!a.every(v=>Number.isFinite(Number(v))))throw Error('Enter one initial Δμ for each nonreference species.');}
   if(!(Number.isFinite(o.step)&&o.step>0))throw Error('Enter a positive maximum Δμ step.');
  }
  return temperatures.flatMap(T=>vectors.map(v=>({temperature_K:T,...(cal?{target_fractions:v}:{delta_mu_eV:v})})));
@@ -55,7 +56,7 @@ function make(design,metadata,settings){
   const condition={id:'C'+String(i+1).padStart(3,'0'),...v};
   if(cal)condition.calibration={schema:'simsforge.sgc-calibration-input.v1',ensemble:'fixed_volume',confirm_manual_bulk:!!o.confirmBulk,
    temperature_K:v.temperature_K,target_fractions:v.target_fractions,active_types:stage.active_types,reference_type:stage.reference_type,
-   initial_delta_mu_eV:Object.fromEntries(stage.active_types.map(t=>[t,0])),composition_tolerance:o.tolerance/100,max_iterations:o.iterations,max_step_eV:o.step,
+   initial_guess_mode:o.initialMu.trim()?'manual':'auto',initial_delta_mu_eV:Object.fromEntries(stage.active_types.map(t=>[t,t===stage.reference_type||!o.initialMu.trim()?0:Number(o.initialMu.trim().split(/[,;\s]+/)[stage.active_types.filter(x=>x!==stage.reference_type).indexOf(t)])])),composition_tolerance:o.tolerance/100,max_iterations:o.iterations,max_step_eV:o.step,
    sampling:{replicas,burn_sweeps:o.burn,production_sweeps:o.production,sample_every_sweeps:1,seed:1},
    ...(stage.kind==='hybrid_c_sgc'?{swap_types:stage.swap_types,swap_move_fraction:stage.swap_move_fraction}:{})};
   return condition;

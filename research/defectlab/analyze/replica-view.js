@@ -222,6 +222,8 @@ function csroPanel(data,selection,into){
     finalWrap.append(heading('Final-state CSRO · shell '+sh,'Mean ± sample standard deviation across '+finals.length+' verified final '+(finals.length===1?'structure':'structures')+'. Each unique pair is shown once.'));
     const pairs=species.flatMap((_,i)=>species.slice(i).map((_,k)=>({i,j:i+k,name:labels[i]+' – '+labels[i+k]})));
     const records=pairs.map(p=>({...p,values:finals.map(f=>({id:f.id,y:pair(f,p.i,p.j)})).filter(v=>Number.isFinite(v.y))}));
+    const K=window.SFKnowledge;
+    if(K)K.saveQuiet(K.csro({...data,rows:verified},calculatedSettings,records.map(p=>({pair:[species[p.i],species[p.j]],values:p.values,statistics:R.stats(p.values.map(v=>v.y))}))));
     const values=records.flatMap(p=>{const st=R.stats(p.values.map(v=>v.y));return p.values.map(v=>v.y).concat(st.n?[st.mean-(st.sd??0),st.mean+(st.sd??0)]:[]);});
     const axis=niceAxis(Math.min(0,...values),Math.max(0,...values)),lo=axis.min,hi=axis.max;
     const W=Math.max(650,records.length*90+100),H=310,L=80,B=220,T=20,step=(W-L-20)/records.length;

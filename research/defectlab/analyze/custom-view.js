@@ -256,19 +256,19 @@ async function select(){
   if(d.kind==='sgc-dashboard'){target.replaceChildren();await SFSGCView.render(d,target,()=>u===version);return;}
   if(d.kind==='canonical-dashboard'){
    const data=await SFReplicaResults.read(d);if(u!==version)return;
-   target.replaceChildren();SFReplicaView.render(data,target);return;
+   target.replaceChildren();SFReplicaView.render(data,target);window.SFKnowledge?.saveQuiet(window.SFKnowledge.canonicalMC(data));return;
   }
   if(d.kind==='neb-batch'){
    const results=await Promise.all(d.paths.map(SFCustomResults.readBatchPath));
    if(u!==version)return;
    const overview=make('div');target.replaceChildren(overview);
-   renderBatch(results,overview);
+   renderBatch(results,overview);for(const item of results)if(item.status==='converged')window.SFKnowledge?.saveQuiet(window.SFKnowledge.neb(item.result,d.knowledgeMetadata,item.path.id));
    return;
   }
   const r=await SFCustomResults.read(d);
   if(u!==version)return;
   const overview=make('div');overview.append(make('h3',r.label));target.replaceChildren(overview);
-  if(r.type==='neb')renderNEB(r,d,overview);else if(r.type==='calibration')renderCalibration(r,overview);else renderMC(r,overview);
+  if(r.type==='neb'){renderNEB(r,d,overview);window.SFKnowledge?.saveQuiet(window.SFKnowledge.neb(r,d.knowledgeMetadata));}else if(r.type==='calibration')renderCalibration(r,overview);else renderMC(r,overview);
  }catch(error){
   if(u!==version)return;
   const n=make('p',error.message);n.className='error';target.replaceChildren(n);

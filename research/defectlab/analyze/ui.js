@@ -15,6 +15,12 @@ async function importFiles(files) {
     const legacy = await SFCustomResults.discoverWithBatches(sgc.remaining);
     const sets = [...sgc.sets, ...await SFReplicaResults.discover(sgc.remaining, legacy)];
     if (sets.length) {
+      const metaFiles=new Map(files.filter(f=>f.name==='metadata.json').map(f=>[f.webkitRelativePath||f.resultsRelativePath||f.name,f]));
+      for(const set of sets.filter(s=>s.kind==='neb'||s.kind==='neb-batch')){
+        let folder=set.folder==='Selected files'?'':set.folder+'/';
+        while(true){const f=metaFiles.get(folder+'metadata.json');if(f&&f.size<2*1024*1024){try{const m=JSON.parse(await f.text());if(m.schema==='simsforge.results.v1'){set.knowledgeMetadata=m;break;}}catch{}}
+          if(!folder)break;folder=folder.slice(0,folder.slice(0,-1).lastIndexOf('/')+1);}
+      }
       if (request !== turn) return;
       $('status').textContent = 'Found ' + sets.length + (sets.length === 1 ? ' supported result set.' : ' supported result sets.');
       await SFCustomView.display(sets);

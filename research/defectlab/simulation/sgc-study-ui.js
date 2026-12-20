@@ -28,7 +28,8 @@ function render(card,s,{typeName,refresh,update,manualBulk,atomCount,replicas}){
   const advanced=el('details','',body);el('summary','Sampling and convergence settings',advanced);
   const grid=el('div','',advanced);grid.className='sgc-mu-grid';
   field(grid,'Burn-in sweeps / iteration','burn','24','number','1');field(grid,'Production sweeps / iteration','production','120','number','1');
-  field(grid,'Maximum iterations','iterations','12','number','1');field(grid,'Composition tolerance (at.%)','tolerance','1','number');field(grid,'Maximum Δμ change (eV)','step','0.2','number');
+  field(grid,'Maximum iterations','iterations','12','number','1');field(grid,'Composition tolerance (at.%)','tolerance','1','number');field(grid,'Maximum Δμ change (eV)','step','0.05','number');field(grid,'Initial Δμ override (eV): '+names.join(', '),'initialMu','Automatic (recommended)');
+  el('small','Automatic: reuse a compatible local calibration or stationary SGC record near the target (same inputs and temperature) if available, otherwise estimate dilute substitution costs + ideal mixing. The estimate is only a starting point; convergence still requires independent confirmation.',advanced);
   if(manualBulk){const b=el('button','Confirm defect-free bulk',body);b.type='button';b.setAttribute('aria-pressed',String(o.confirmBulk));b.onclick=()=>{s.sgcStudy={...lib.defaults(),...s.sgcStudy,confirmBulk:!s.sgcStudy?.confirmBulk};b.setAttribute('aria-pressed',String(s.sgcStudy.confirmBulk));update()}}
  }
  const status=el('p','',body);status.className='muted';status.setAttribute('role','status');

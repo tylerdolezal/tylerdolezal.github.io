@@ -55,7 +55,7 @@ function knownPanel(d,into){
   popPlots.replaceChildren(...active.map(t=>overlay(r,(q,x)=>q.compAt(t,x),lab(t)+' composition','at.%',tag+'_composition_type_'+t,'Active-site fraction. Bold mean and shaded sample SD only within this condition.')));
  }
  scope.s.onchange=draw;win.onchange=draw;draw();
- csroPanel({g:{base:d.base,stage:d.stage},system},valid,into);
+ csroPanel({g:{base:d.base,stage:d.stage,ctx:{study:d.study,meta:d.metadata}},system,rows:valid},valid,into);
  into.append(make('p','All late averages use the final half of each completed replica. They are descriptive, not a certified equilibrium average. Replica standard deviation is not a confidence interval.','ra-footnote'));
 }
 function calibrationPanel(set,d,into,alive){
@@ -66,6 +66,7 @@ function calibrationPanel(set,d,into,alive){
  const best=r.bestIndex==null?null:r.records[r.bestIndex],relax=raw.initial_relaxation,metrics=make('div',null,'ra-metrics');
  metrics.append(metric('Temperature',fmt(r.temperature)+' K','Fixed-volume calibration'),metric('Iterations',String(r.records.length),'Required confirmations: '+r.required),metric('Composition tolerance',pct(r.tolerance),'Guarded error includes uncertainty'),metric(d.certified?'Calibrated Δμ':'Best candidate (not calibrated)',best?mapText(raw.best_candidate?.delta_mu_eV,raw.element_by_type,raw.reference_type):'—',d.certified?'Independent confirmations passed':'Not certified for downstream simulations'));
  health.body.append(metrics,make('p',r.reason??(d.certified?'Calibration satisfied its sampling and confirmation criteria.':'Calibration did not meet the confirmation criteria.')),table(['Species','Target (at.%)','Achieved (at.%)','Uncertainty half-width (pp)','Δμ (eV)'],r.species.map((s,i)=>[s.label,pct(s.target),best?pct(best.mean[i]):'—',best?fmt(100*best.band[i]):'—',best?fmt(best.dm[i],8):'—'])));
+ if(d.raw?.initial_guess)health.body.append(heading('Initial chemical-potential estimate',d.raw.initial_guess.method.replaceAll('_',' ')),make('pre',JSON.stringify({seed_eV:d.raw.initial_delta_mu_eV,...d.raw.initial_guess},null,2),'sgc-provenance'));
  if(relax)health.body.append(heading('Initial CG relaxation','The calibration uses the relaxed, fixed-volume structure.'),make('pre',JSON.stringify(relax,null,2),'sgc-provenance'));
  const conv=tile('Calibration convergence','Chemical potentials, measured composition and uncertainty','↗','#527f9b');into.append(conv.d);
  const sampled=r.records.filter(q=>q.status==='sampled'),charts=make('div',null,'ra-charts');
@@ -165,7 +166,8 @@ async function render(set,into,alive){
  const list=[];let first=null;
  for(const [i,c] of set.conditions.entries()){
   const d=await S.read(set,c);if(!alive())return;
-  list.push(S.summarize(d));if(i===0)first=d;
+  const summary=S.summarize(d);list.push(summary);if(i===0)first=d;
+  const K=window.SFKnowledge;if(K)K.saveQuiet(d.mode==='calibrate'?K.calibration(d):K.known(d,summary));
   progress.textContent='Checked '+(i+1)+' / '+set.conditions.length+' conditions.';
  }
  if(!alive())return;

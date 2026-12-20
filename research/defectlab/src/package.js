@@ -32,6 +32,10 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource){if(!
  const plannedReplicas=!!p.studySettings&&replicaEligible(p);
  const sgc=root.SFSGCStudy??(typeof module!=='undefined'?require('./sgc-study.js'):null);
  const matrix=sgc?.make(p.design,p.metadata,p.studySettings);
+ const knowledge=root.SFKnowledge??(typeof module!=='undefined'?require('./knowledge.js'):null);
+ const energy_model=await knowledge.identify(p);
+ let knowledgeRecords=[];
+ if(matrix?.mode==='calibrate')try{knowledgeRecords=await knowledge.all()}catch(e){console.warn('Knowledge Library unavailable; using physical initial guess.',e.message)}
  if(matrix){
   if(!plannedReplicas)throw Error('Recompile the SGC study before exporting.');
   const rs=root.SFResearchStudy??(typeof module!=='undefined'?require('./research-study.js'):null);
@@ -42,12 +46,12 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource){if(!
    stage.temperature_K=cond.temperature_K;
    if(matrix.mode==='known')stage.delta_mu_eV=cond.delta_mu_eV;
    const settings={...p.studySettings,seed:1+((p.studySettings.seed-1+i*matrix.replicas*7919)%maxSeed)};
-   if(cond.calibration)cond.calibration.sampling.seed=settings.seed;
-   else cond.researchStudy=rs.create({...p,design:conditionDesign,studySettings:settings},baseId+'-'+cond.id);
+   if(cond.calibration){cond.calibration.sampling.seed=settings.seed;if(cond.calibration.initial_guess_mode==='auto'){const hint=knowledge.seedFor(knowledgeRecords,energy_model,cond);if(hint)cond.calibration.knowledge_seed=hint;}}
+   else cond.researchStudy={...rs.create({...p,design:conditionDesign,studySettings:settings},baseId+'-'+cond.id),energy_model};
    add('results/conditions/'+cond.id+'/condition.json',json({schema:'simsforge.sgc-condition.v1',mode:matrix.mode,id:cond.id,temperature_K:cond.temperature_K,delta_mu_eV:cond.delta_mu_eV,target_fractions:cond.target_fractions,calibration:cond.calibration}));
    if(matrix.mode==='known'){
     add('results/conditions/'+cond.id+'/research-study.json',json(cond.researchStudy));
-    add('results/conditions/'+cond.id+'/metadata.json',json({schema:'simsforge.results.v1',exportId:cond.researchStudy.exportId,design:conditionDesign,configuration:p.metadata??{},replicas:matrix.replicas}));
+    add('results/conditions/'+cond.id+'/metadata.json',json({schema:'simsforge.results.v1',exportId:cond.researchStudy.exportId,design:conditionDesign,configuration:p.metadata??{},energy_model,replicas:matrix.replicas}));
    }
   }
   add('configuration/sgc-study.json',json(matrix));add('results/sgc-study.json',json(matrix));
@@ -55,11 +59,11 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource){if(!
  if(p.studySettings&&!matrix){
   const rs=root.SFResearchStudy??(typeof module!=='undefined'?require('./research-study.js'):null);
   if(!rs?.create)throw Error('Research study metadata is missing. Reload Job Builder.');
-  const metadata=json(rs.create(p,exportId??newExportId()));
+  const metadata=json({...rs.create(p,exportId??newExportId()),energy_model});
   add('configuration/research-study.json',metadata);
   add('results/research-study.json',metadata);
  }
- if(!matrix)add('results/metadata.json',json({schema:'simsforge.results.v1',exportId:exportId??null,design:p.design,configuration:p.metadata??{},replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.17.1",job:c,design:p.design}));if(usesMC){
+ if(!matrix)add('results/metadata.json',json({schema:'simsforge.results.v1',exportId:exportId??null,design:p.design,configuration:p.metadata??{},energy_model,neb_plan:files['neb_plan.json']?JSON.parse(files['neb_plan.json']):undefined,replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.19.0",job:c,design:p.design,energy_model}));if(usesMC){
  if(p.quickStart)throw Error('Python Monte Carlo export is available in Custom Build only.');
 
  const pure=root.SimsForgeMCPython??(typeof module!=='undefined'?require('./mc-python-assets.js'):null);
@@ -134,7 +138,7 @@ if(p.quickStart){
  add('configuration/'+qs.MANIFEST_NAME,manifest);
  add('results/'+qs.MANIFEST_NAME,manifest);
  guidedNote='\nFor guided analysis, keep the project manifest in results/ and import that folder in SimsForge → Analyze Results. The manifest is present before execution; its presence does not mean the simulation finished.\n';
-}add('README.md',`# ${c.job_name}\n\nGenerated by SimsForge v0.17.1.\n\nExtract the archive and open a terminal in this directory. Requires Python 3 and a compatible LAMMPS installation.\n\n${c.environment==='hpc'?`Run \`${c.scheduler==='slurm'?'sbatch':'qsub'} submit.sh\` on your HPC login node.`:'Run `python3 execute.py` (or `python execute.py` on Windows).'}\n\nVerify your launch command and scheduler resources before running. The launch command is trusted user-supplied shell code.\n\n## Simulation results
+}add('README.md',`# ${c.job_name}\n\nGenerated by SimsForge v0.19.0.\n\nExtract the archive and open a terminal in this directory. Requires Python 3 and a compatible LAMMPS installation.\n\n${c.environment==='hpc'?`Run \`${c.scheduler==='slurm'?'sbatch':'qsub'} submit.sh\` on your HPC login node.`:'Run `python3 execute.py` (or `python execute.py` on Windows).'}\n\nVerify your launch command and scheduler resources before running. The launch command is trusted user-supplied shell code.\n\n## Simulation results
 
 If configuration/metadata.json includes mechanical boundary preparation, sims_file/mechanical_groups.in defines the upper, lower, grip and mobile groups by atom ID. Stress-controlled grips are integrated with NVE and retain unconstrained y velocities and forces. Applied force uses the face area at the start of each loading stage (lx*lz for periodic x; atomic x span times lz for nonperiodic x), then remains constant. Strain control prescribes grip displacement using reference separation. NPT controls only selected periodic normal axes; pressure includes any box vacuum. Nonperiodic x (m m p) may permit rigid-body rotation. Nonperiodic x/y boundaries use minimum shrink-wrap (m).
 

@@ -9,18 +9,19 @@
 <script defer src="results.js"></script>
 <script defer src="custom-results.js?v=hybrid1"></script>
 <script defer src="replica-results.js?v=0164"></script>
-<script defer src="replica-view.js?v=0180"></script>
-<script defer src="sgc-results.js?v=0180"></script>
-<script defer src="sgc-view.js?v=0180"></script>
-<script defer src="custom-view.js?v=0180"></script>
-<script defer src="ui.js?v=0180"></script>
+<script defer src="replica-view.js?v=0190"></script>
+<script defer src="sgc-results.js?v=0190"></script>
+<script defer src="sgc-view.js?v=0190"></script>
+<script defer src="custom-view.js?v=0190"></script>
+<script defer src="../src/knowledge.js?v=0190"></script>
+<script defer src="ui.js?v=0190"></script>
 </head>
 <body>
 <header><div><a href="../index.html">simsForge</a><a href="../quickstart/index.html">Quick Start</a></div></header>
 <main>
 <p class="eyebrow">Discover</p>
 <h1>Analyze Results</h1>
-<p class="lede">Inspect simulation histories, compare independent replicas, and calculate chemical short-range order from saved structures. All results stay on this device.</p>
+<p class="lede">Inspect simulation histories, compare independent replicas, and calculate chemical short-range order from saved structures. All results stay on this device. Verified summaries and calculated CSRO are saved to your local <a href="../knowledge/index.html">Knowledge Library</a> as you view them.</p>
 <section id="drop" aria-labelledby="importTitle">
 <h2 id="importTitle">Import a results folder</h2>
 <p>Drop an extracted results folder here or select it. For replica studies or NEB batches, import the whole results folder once. For individual runs, you can choose the matching CSV and JSON files directly. For SGC-MC studies, import the complete results folder to compare conditions and replicas; you can also select calibration.json on its own.</p>
@@ -50,7 +51,7 @@
 <div id="casePicker"><label for="resultCase">Result set</label><select id="resultCase"></select></div>
 <div id="caseContent"></div>
 </section>
-<p class="ra-footnote">Results Analyzer · v0.18.0</p>
+<p class="ra-footnote">Results Analyzer · v0.19.0</p>
 </main>
 </body>
 </html>

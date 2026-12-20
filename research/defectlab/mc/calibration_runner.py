@@ -14,7 +14,7 @@ import sys
 
 import numpy as np
 
-from .calibration import calibrate
+from .calibration import calibrate, KB_EV_K
 from .engine import LammpsState, SemiGrandCanonical, CombinedMoves, SharedRandom
 
 SCHEMA='simsforge.sgc-calibration-input.v1'
@@ -184,6 +184,54 @@ def prepare_relaxed_bulk(config, work, out, comm=None):
     return initialize,active_count,cell,report
 
 
+def estimate_initial_mu(config, initialize, comm=None):
+    """Dilute substitution energies on the fixed, relaxed input geometry.
+
+    The temporary all-reference state is never used as a production structure.
+    No trial is minimized. This ideal-mixing seed is not a calibrated value.
+    """
+    ref=config['reference_type']
+    costs={}
+    with launch(comm,initialize) as (lmp,state):
+        ids,labels,coords=state.arrays()
+        for atom,old in zip(ids,labels):
+            if int(old)!=ref:
+                state.transmute(int(atom),int(old),ref)
+        base=state.score()
+        # Deterministic spread through atom IDs; average up to four sites.
+        sites=ids[np.unique(np.linspace(0,len(ids)-1,min(4,len(ids)),dtype=int))]
+        for t in config['active_types']:
+            if t==ref: continue
+            samples=[]
+            for atom in sites:
+                state.transmute(int(atom),ref,t)
+                samples.append(state.score()-base)
+                state.transmute(int(atom),t,ref)
+            costs[str(t)]=[float(x) for x in samples]
+    target=config['target_fractions']
+    mu={str(ref):0.}
+    for t,values in costs.items():
+        mu[t]=float(np.mean(values))+KB_EV_K*config['temperature_K']*math.log(target[t]/target[str(ref)])
+    return mu,{'method':'dilute_transmutation_ideal_mixing','reference_type':ref,
+               'site_costs_eV':costs,'site_count':len(sites),
+               'geometry':'pure-reference labels at the fixed once-relaxed input coordinates; no additional minimization'}
+
+
+def choose_initial_mu(config, initialize, fingerprints, comm=None):
+    mode=config.get('initial_guess_mode','manual' if 'initial_delta_mu_eV' in config else 'auto')
+    require(mode in ('auto','manual'),'Invalid initial guess mode.')
+    if mode=='manual':
+        return config.get('initial_delta_mu_eV',dict.fromkeys(map(str,config['active_types']),0.)),{'method':'manual'}
+    hint=config.get('knowledge_seed')
+    if isinstance(hint,dict) and isinstance(hint.get('fingerprints'),dict):
+        required={k:v for k,v in fingerprints.items() if k.startswith('potentials/') or k in ('configuration/structure.data','sims_file/potential.mod','sims_file/initialize.in')}
+        if hint['fingerprints']==required and hint.get('temperature_K')==config['temperature_K'] and hint.get('target_fractions')==config['target_fractions'] and hint.get('reference_type')==config['reference_type']:
+            values=hint.get('delta_mu_eV')
+            if isinstance(values,dict) and set(values)==set(map(str,config['active_types'])) and values.get(str(config['reference_type']))==0 and all(type(v) in (int,float) and math.isfinite(v) for v in values.values()):
+                return values,{'method':'knowledge_library','record_id':hint.get('record_id'),'source_kind':hint.get('source_kind'),'source_fractions':hint.get('source_fractions'),'ideal_mixing_adjustment':hint.get('ideal_mixing_adjustment',False)}
+    return estimate_initial_mu(config,initialize,comm)
+
+
 class BulkSampler:
     def __init__(self,config,output,active_count,comm=None,initialize=None):
         self.c=config;self.output=output;self.active_count=active_count;self.initialize=initialize
@@ -288,7 +336,10 @@ def execute(job, config_path, out):
             work=comm.bcast(work,root=0)
         initialize,active_count,cell,relaxation=prepare_relaxed_bulk(config,work,out,comm)
         config['active_atom_count']=active_count
+        config['initial_delta_mu_eV'],initial_guess=choose_initial_mu(config,initialize,fingerprints,comm)
+        config['initial_guess']=initial_guess
         if rank==0:
+            print('Initial Δμ seed: '+initial_guess['method']+' '+str(config['initial_delta_mu_eV']),flush=True)
             atomic_json(out/'calibration-config.json',config)
             atomic_json(out/'bulk-provenance.json',{'ensemble':'frozen_bulk_fixed_volume_SGC','cell':cell,
                         'input_sha256':fingerprints,'initial_relaxation':relaxation})
@@ -314,6 +365,9 @@ def execute(job, config_path, out):
         if comm is not None: comm.bcast(None,root=0)
         require(all(digest(f)==fingerprints[str(f.relative_to(job))] for f in refs),'A bulk input changed during calibration.')
         result['calibration_type']='fixed_volume_frozen_bulk_SGC'
+        result['initial_guess']=initial_guess
+        result['energy_model']=compiled.get('energy_model')
+        result['configuration']={k:metadata.get(k) for k in ('geometry','parent','lattice_parameter')}
         result['cell']=cell
         result['initial_relaxation']=relaxation
         result['mpi_ranks']=expected
