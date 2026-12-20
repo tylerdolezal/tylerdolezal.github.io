@@ -32,10 +32,10 @@ function heading(title,desc){const h=make('div',null,'ra-heading');h.append(make
 function metric(label,value,note){const b=make('div',null,'ra-metric');b.append(make('p',label),make('strong',value));if(note)b.append(make('small',note));return b;}
 function svgNode(tag,attrs={},txt){const n=document.createElementNS(NS,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);if(txt!=null)n.textContent=txt;return n;}
 const palette=['#91a7ad','#b6a29b','#a5af95','#a79db5','#8c9fb5','#b8a77c','#92acaa','#b3a0ae'];
-function lineChart(title,units,lines,mean,{bounded=null,zero=false,xLabel='Attempted MC moves',exportName='plot',note=''}={}){
+function lineChart(title,units,lines,mean,{bounded=null,zero=false,xLabel='Attempted MC moves',exportName='plot',note='',groups=[]}={}){
  const fig=make('figure',null,'ra-chart'),head=make('div',null,'ra-chart-head');
  head.append(make('figcaption',title));fig.append(head);
- const all=lines.flatMap(l=>l.points).concat(mean.flatMap(p=>p.n>1?[{x:p.x,y:p.mean-p.sd},{x:p.x,y:p.mean+p.sd}]:[{x:p.x,y:p.mean}])).filter(p=>Number.isFinite(p.y));
+ const all=lines.flatMap(l=>l.points).concat(groups.flatMap(g=>g.points.flatMap(p=>p.n>1?[{x:p.x,y:p.mean-p.sd},{x:p.x,y:p.mean+p.sd}]:[{x:p.x,y:p.mean}]))).concat(mean.flatMap(p=>p.n>1?[{x:p.x,y:p.mean-p.sd},{x:p.x,y:p.mean+p.sd}]:[{x:p.x,y:p.mean}])).filter(p=>Number.isFinite(p.y));
  if(!all.length){fig.append(make('p','No valid samples for this selection.'));return fig;}
  let min=Infinity,max=-Infinity,xmin=Infinity,xmax=-Infinity;
  for(const p of all){min=Math.min(min,p.y);max=Math.max(max,p.y);xmin=Math.min(xmin,p.x);xmax=Math.max(xmax,p.x);}
@@ -65,9 +65,15 @@ function lineChart(title,units,lines,mean,{bounded=null,zero=false,xLabel='Attem
   else s.append(svgNode('line',{x1:px(b[0].x),x2:px(b[0].x),y1:py(b[0].mean-b[0].sd),y2:py(b[0].mean+b[0].sd),stroke:'#267d83','stroke-opacity':.5,'stroke-width':3}));
  }
  for(const [i,l] of lines.entries()){
-  const p=l.points.filter(p=>Number.isFinite(p.y)),color=lines.length===1&&mean.length===0?'#267d83':palette[i%palette.length];
-  if(p.length>1){const line=poly(p,color,1.15);line.append(svgNode('title',{},l.label));s.append(line);}
+  const p=l.points.filter(p=>Number.isFinite(p.y)),color=l.color||(lines.length===1&&mean.length===0?'#267d83':palette[i%palette.length]);
+  if(p.length>1){const line=poly(p,color,1.15);line.setAttribute('opacity',l.opacity??1);line.append(svgNode('title',{},l.label));s.append(line);}
   if(p.length===1)s.append(svgNode('circle',{cx:px(p[0].x),cy:py(p[0].y),r:3.2,fill:color}));
+ }
+ for(const g of groups){
+  const p=g.points.filter(p=>p.n),bands=[];let b=[];
+  for(const q of p){if(q.n>1)b.push(q);else if(b.length){bands.push(b);b=[];}}if(b.length)bands.push(b);
+  for(const a of bands)if(a.length>1)s.append(svgNode('polygon',{points:a.map(q=>xy(q.x,q.mean+q.sd)).concat([...a].reverse().map(q=>xy(q.x,q.mean-q.sd))).join(' '),fill:g.color,'fill-opacity':.12}));
+  if(p.length>1)s.append(poly(p.map(q=>({x:q.x,y:q.mean})),g.color,2.8));else if(p.length)s.append(svgNode('circle',{cx:px(p[0].x),cy:py(p[0].mean),r:4,fill:g.color}));
  }
  if(mean.length){
   const p=mean.filter(p=>p.n).map(p=>({x:p.x,y:p.mean}));
@@ -195,16 +201,23 @@ function csroPanel(data,selection,into){
     })]),'ra-matrix');
     finalWrap.append(matrix);output.append(finalWrap);
    }else output.append(make('p','No verified stage-end structure passed validation; final-state statistics are withheld.','warn'));
-   const pairs=species.flatMap((_,i)=>species.map((_,j)=>[i+':'+j,labels[i]+' → '+labels[j]])),chosen=select('Species pair',pairs,species.length>1?'0:1':'0:0');
+   const pairs=species.flatMap((_,i)=>species.slice(i).map((_,k)=>[i+':'+(i+k),labels[i]+' – '+labels[i+k]]));
+   const active=new Set(pairs.map(p=>p[0])),legend=make('div',null,'ra-controls');
+   const colors=pairs.map((_,i)=>'hsl('+((i*137.508+195)%360)+' 42% 43%)');
+   pairs.forEach(([key,name],i)=>{const b=button(name,()=>{if(active.has(key))active.delete(key);else active.add(key);b.setAttribute('aria-pressed',String(active.has(key)));b.style.opacity=active.has(key)?'1':'.45';draw();});b.style.borderBottom='3px solid '+colors[i];b.setAttribute('aria-pressed','true');legend.append(b);});
    const plot=make('div'),draw=()=>{
-    const [i,j]=chosen.s.value.split(':').map(Number),by=new Map();
-    for(const f of good){if(!by.has(f.id))by.set(f.id,[]);by.get(f.id).push({x:f.attempt,y:pair(f,i,j)});}
-    const lines=[...by].map(([id,points])=>({label:id,points:points.sort((a,b)=>a.x-b.x)}));
-    const xs=[...new Set(good.map(f=>f.attempt))].sort((a,b)=>a-b);
-    const means=xs.map(x=>({x,...R.stats(good.filter(f=>f.attempt===x).map(f=>pair(f,i,j)))}));
-    plot.replaceChildren(lineChart('CSRO · '+labels[i]+' → '+labels[j],'α',lines,lines.length>1?means:[],{zero:true,exportName:'csro_shell_'+sh,note:'Saved attempts only. Mean and sample SD use available structures at identical attempts; no interpolation or assumed equilibrium.'}));
+    const lines=[],means=[];
+    for(const [k,[key,name]] of pairs.entries()){
+     if(!active.has(key))continue;
+     const [i,j]=key.split(':').map(Number),by=new Map();
+     for(const f of good){if(!by.has(f.id))by.set(f.id,[]);by.get(f.id).push({x:f.attempt,y:pair(f,i,j)});}
+     for(const [id,points] of by)lines.push({label:name+' · '+id,color:colors[k],opacity:.25,points:points.sort((a,b)=>a.x-b.x)});
+     const xs=[...new Set(good.map(f=>f.attempt))].sort((a,b)=>a-b);
+     means.push({label:name,color:colors[k],points:xs.map(x=>({x,...R.stats(good.filter(f=>f.attempt===x).map(f=>pair(f,i,j)))}))});
+    }
+    plot.replaceChildren(lineChart('CSRO evolution','α',lines,[],{zero:true,exportName:'csro_shell_'+sh,groups:means,note:'Saved attempts only. Bold lines are pair means; shading is ±1 sample SD.'}));
    };
-   chosen.s.onchange=draw;draw();
+   draw();
    const actions=make('div',null,'ra-controls');
    actions.append(button('Export CSRO CSV',()=>{
     const arr=good.flatMap(f=>species.flatMap((t,i)=>species.map((u,j)=>[f.id,f.attempt,f.final,sh,t,u,pair(f,i,j)])));
@@ -218,7 +231,7 @@ function csroPanel(data,selection,into){
     if(finals.length)add('final','',finals);
     csv('mc_'+g.stage+'_csro_shell_'+sh+'_statistics.csv',['scope','attempt','shell','central_type','neighbor_type','mean_alpha','sample_sd','N'],values);
    }));
-   output.append(chosen.l,plot,actions);
+   output.append(legend,plot,actions);
   }
   if(errors.length){
    const details=make('details',null,'ra-errors');details.append(make('summary',errors.length+' rejected structure'+(errors.length===1?'':'s')+' (view reasons)'));
@@ -248,7 +261,7 @@ function render(data,into){
    metric('Temperature',s?fmt(s.temperature_K)+' K':'—',s?fmt(s.atom_count,12)+' atoms · '+fmt(s.attempts,12)+' attempts':''));
   const failed=selected.some(r=>r.status==='Failed'||r.status==='Invalid');
   const healthy=selected.length>0&&selected.every(r=>r.eligible);
-  const health=tile('Simulation Statistics & Health',valid.length+' / '+selected.length+' verified · '+(failed?'Execution or validation failure':healthy?'Execution verified; equilibrium not established':'Incomplete or unverified results'),'♥',failed?'#b84d48':'#b58a38');
+  const health=tile('Simulation Statistics & Health',valid.length+' / '+selected.length+' verified · '+(failed?'Execution or validation failure':healthy?'Execution verified; equilibrium not established':'Incomplete or unverified results'),'♥',failed?'#b84d48':healthy?'#478568':'#b58a38');
   out.append(health.d);const statsBody=health.body;statsBody.append(metrics);
   if(selected.some(r=>!r.eligible))statsBody.append(make('p','Only verified, independent, compatible completed stages contribute to statistics. Other traces can be inspected separately; see Replica results.','ra-warning'));
   const charts=make('div',null,'ra-charts');
