@@ -128,13 +128,21 @@ function exportTrace(rows,eligible,window,mode,stage){
  const url=URL.createObjectURL(new Blob(chunks,{type:'text/csv'})),a=make('a');a.href=url;a.download='mc_'+stage+'_trajectories.csv';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function label(system,t){const s=system.typeMap?.[t];return typeof s==='string'&&/^[A-Z][a-z]?$/.test(s)?s+(Object.values(system.typeMap).filter(x=>x===s).length>1?' (type '+t+')':''):'Type '+t;}
+function tile(title,subtitle,icon,color){
+ const d=make('details',null,'ra-panel'),h=make('summary');
+ h.style.cssText='display:flex;align-items:center;gap:12px;cursor:pointer;padding:8px 0;font-size:16px';
+ const mark=make('span',icon);mark.style.cssText='font-size:25px;color:'+color;
+ const text=make('span');text.append(make('strong',title),make('p',subtitle,'ra-muted'));text.lastChild.style.margin='3px 0 0';
+ h.append(mark,text);d.append(h);const body=make('div');body.style.marginTop='16px';d.append(body);return {d,body};
+}
 function csroPanel(data,selection,into){
  const {g,system}=data;
  const verified=selection.filter(r=>r.eligible);
  const byRow=verified.map(r=>({row:r,frames:R.structureFiles(r)}));
  const available=byRow.filter(r=>r.frames.length);
- const panel=make('div',null,'ra-panel ra-csro');panel.append(heading('Chemical short-range order','Warren–Cowley α from saved structures. Negative unlike-pair α indicates preferential unlike neighbors; zero is the random-mixing reference.'));
- into.append(panel);
+ const tileCSRO=tile('Chemical Short-Range Order','Warren–Cowley parameters · evolution and final states','◇','#527f9b');
+ const panel=tileCSRO.body;panel.className='ra-csro';into.append(tileCSRO.d);
+ panel.append(make('p','Negative unlike-pair α indicates preferential unlike neighbors; zero is the random-mixing reference.'));
  if(!available.length){panel.append(make('p','No verified stage structures or snapshots are available. Import the complete results folder, including mc_'+g.stage+'/end.data or snapshot_*.dump.','ra-muted'));return;}
  if(system.geometry&&system.geometry!=='bulk'){panel.append(make('p','Bulk shell CSRO is not enabled for this geometry. A grain boundary, surface, defect or multiphase structure needs a spatially resolved method.','ra-muted'));return;}
  if(Array.isArray(system.boundary)&&system.boundary.join(' ')!=='p p p'){panel.append(make('p','Bulk shell CSRO requires periodic boundaries in all three directions.','ra-muted'));return;}
@@ -238,8 +246,11 @@ function render(data,into){
    metric('Final U (eV/atom)',plus(e),e.n>1?'Mean ± sample SD':e.n?'Verified stage endpoint':'No verified stage'),
    metric('Overall acceptance (%)',plus(a),a.n>1?'Mean ± sample SD':a.n?'Accepted / attempted':'No verified stage'),
    metric('Temperature',s?fmt(s.temperature_K)+' K':'—',s?fmt(s.atom_count,12)+' atoms · '+fmt(s.attempts,12)+' attempts':''));
-  out.append(metrics);
-  if(selected.some(r=>!r.eligible))out.append(make('p','Only verified, independent, compatible completed stages contribute to statistics. Other traces can be inspected separately; see Replica results.','ra-warning'));
+  const failed=selected.some(r=>r.status==='Failed'||r.status==='Invalid');
+  const healthy=selected.length>0&&selected.every(r=>r.eligible);
+  const health=tile('Simulation Statistics & Health',valid.length+' / '+selected.length+' verified · '+(failed?'Execution or validation failure':healthy?'Execution verified; equilibrium not established':'Incomplete or unverified results'),'♥',failed?'#b84d48':'#b58a38');
+  out.append(health.d);const statsBody=health.body;statsBody.append(metrics);
+  if(selected.some(r=>!r.eligible))statsBody.append(make('p','Only verified, independent, compatible completed stages contribute to statistics. Other traces can be inspected separately; see Replica results.','ra-warning'));
   const charts=make('div',null,'ra-charts');
   const toolbar=make('div',null,'ra-controls');const energyPlot=make('div'),acceptPlot=make('div');
   const windowLabel=make('label','Acceptance window (attempts)','ra-field'),win=make('input');
@@ -256,8 +267,8 @@ function render(data,into){
   const opts=[['atom','eV/atom'],['total','Total eV'],['relative','Δ from initial']];
   toolbar.append(segmented(opts,energyMode,v=>{energyMode=v;draw();}),windowLabel,button('Export trajectories CSV',()=>exportTrace(plotted,valid,windowSize,energyMode,g.stage||'stage')));
   win.onchange=()=>{if(!win.checkValidity()||!Number.isInteger(win.valueAsNumber))return;windowSize=win.valueAsNumber;draw();};
-  if(plotted.length){draw();charts.append(energyPlot,acceptPlot);out.append(toolbar,charts);}
-  else out.append(make('p','Choose a replica to inspect its trace. No cohort is eligible for an all-replica plot.','ra-muted'));
+  if(plotted.length){draw();charts.append(energyPlot,acceptPlot);statsBody.append(toolbar,charts);}
+  else statsBody.append(make('p','Choose a replica to inspect its trace. No cohort is eligible for an all-replica plot.','ra-muted'));
   const diagnostics=make('div',null,'ra-panel');
   diagnostics.append(heading('Replica results','Final values are stage endpoints, not equilibrium averages.'));
   const records=selected.map(r=>{
@@ -267,12 +278,12 @@ function render(data,into){
   diagnostics.append(table(['Replica','Status','Seed','Attempts','Accepted','Final U / atom (eV)','MPI ranks','Wall time','Moves/s'],records));
   if(selected.some(r=>!r.eligible)){const detail=make('details');detail.append(make('summary','Import and verification notes'));const ul=make('ul');for(const r of selected.filter(r=>!r.eligible))ul.append(make('li',r.id+': '+r.note));detail.append(ul);diagnostics.append(detail);}
   diagnostics.append(button('Export replica summary CSV',()=>csv('mc_'+g.stage+'_replicas.csv',['replica','status','included','seed','attempts','accepted','acceptance_pct','final_energy_eV','final_energy_eV_per_atom','mpi_ranks','wall_seconds','attempts_per_second','note'],selected.map(r=>[r.id,r.status,r.eligible,r.result?.summary?.seed,r.result?.n,r.result?.accepted[r.result?.n],r.result?acceptance(r):null,r.result?.energy[r.result?.n],r.result?.summary?.atom_count?energy(r):null,r.result?.summary?.mpi_ranks,r.result?.summary?.wall_seconds,r.result?.summary?.attempts_per_second,r.note]))));
-  out.append(diagnostics);
+  statsBody.append(diagnostics);
   if(valid.length&&s){
    const pop=make('div',null,'ra-panel');pop.append(heading('Composition conservation','Canonical swaps preserve atom-type populations. Verified summaries agree at the initial and final state.'));
    const counts=Object.entries(s.type_populations_initial).filter(([,n])=>n>0);
    const bar=make('div',null,'ra-composition-bar');bar.setAttribute('aria-label','Initial and final composition');
-   const legend=make('div',null,'ra-legend');counts.forEach(([t,n],i)=>{const b=make('div');b.style.width=100*n/s.atom_count+'%';b.style.background=palette[i%palette.length];b.title=label(system,t)+' '+fmt(100*n/s.atom_count)+' at.%';bar.append(b);const sw=make('span',label(system,t)+' · '+fmt(n,12)+' atoms ('+fmt(100*n/s.atom_count)+' at.%)');sw.style.borderLeft='4px solid '+palette[i%palette.length];sw.style.paddingLeft='7px';legend.append(sw);});pop.append(bar,legend);out.append(pop);
+   const legend=make('div',null,'ra-legend');counts.forEach(([t,n],i)=>{const b=make('div');b.style.width=100*n/s.atom_count+'%';b.style.background=palette[i%palette.length];b.title=label(system,t)+' '+fmt(100*n/s.atom_count)+' at.%';bar.append(b);const sw=make('span',label(system,t)+' · '+fmt(n,12)+' atoms ('+fmt(100*n/s.atom_count)+' at.%)');sw.style.borderLeft='4px solid '+palette[i%palette.length];sw.style.paddingLeft='7px';legend.append(sw);});pop.append(bar,legend);statsBody.append(pop);
   }
   csroPanel(data,selected,out);
   out.append(make('p','Replica spread is the sample standard deviation, not a confidence interval. Neither a decreasing energy trace nor an acceptance plateau proves equilibration.','ra-footnote'));
