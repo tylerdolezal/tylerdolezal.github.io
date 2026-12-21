@@ -14,6 +14,57 @@ async function hash(value){
 const fingerprintKeys=k=>k==='configuration/structure.data'||k==='sims_file/potential.mod'||k==='sims_file/initialize.in'||k.startsWith('potentials/');
 const fingerprints=o=>Object.fromEntries(Object.entries(o??{}).filter(([k,v])=>fingerprintKeys(k)&&typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)));
 const complete=f=>!!f['configuration/structure.data']&&!!f['sims_file/potential.mod']&&!!f['sims_file/initialize.in']&&Object.keys(f).some(k=>k.startsWith('potentials/'));
+const fullModel=m=>{const f=fingerprints(m?.fingerprints);return complete(f)&&typeof m?.family==='string'&&!!m.pair_style&&Array.isArray(m.files)&&m.files.length>0&&m.files.every(n=>typeof n==='string'&&!!f['potentials/'+n])&&Array.isArray(m.atom_type_mapping)&&m.atom_type_mapping.length>0&&m.atom_type_mapping.every(e=>typeof e==='string'&&!!e);};
+const labels=['Unverified / archival','Exploratory','Screened','Independently confirmed'];
+const vector=(v,keys)=>v&&typeof v==='object'&&Object.keys(v).length===keys.length&&keys.every(k=>Number.isFinite(v[k]));
+const fractions=(v,keys)=>vector(v,keys)&&keys.every(k=>v[k]>=0&&v[k]<=1)&&Math.abs(keys.reduce((a,k)=>a+v[k],0)-1)<1e-5;
+const finiteMu=(o,keys)=>keys.includes(String(o.reference_type))&&vector(o.delta_mu_eV,keys)&&o.delta_mu_eV[o.reference_type]===0;
+const uniqueSeeds=(o,n)=>Array.isArray(o.source?.seeds)&&o.source.seeds.length===n&&o.source.seeds.every(x=>Number.isSafeInteger(x)&&x>0)&&new Set(o.source.seeds).size===n;
+const completeReplicas=o=>Number.isSafeInteger(o.replicas)&&o.replicas>0&&o.replicas===o.expected&&uniqueSeeds(o,o.replicas);
+const bulkSystem=s=>s?.geometry==='bulk'&&Array.isArray(s.boundary)&&s.boundary.length===3&&s.boundary.every(b=>b==='p'||b===true)&&Number.isSafeInteger(s.atomCount)&&s.atomCount>0;
+function knownFractions(o){return Object.fromEntries(Object.entries(o.late_composition_at_percent??{}).map(([k,v])=>[k,Number.isFinite(v?.mean)&&v.n===o.replicas?v.mean/100:NaN]));}
+function confidence(r){
+ const result=(level,reason)=>({level,label:labels[level],reason});
+ if(!valid(r)||!fullModel(r.model))return result(0,'Complete potential and input fingerprints are required for numeric reuse.');
+ const o=r.observations;
+ if(r.kind==='sgc_known'){
+  const keys=Object.keys(o.delta_mu_eV??{}), x=knownFractions(o);
+  if(!['stationarity_screen_pass','execution_verified_only'].includes(r.quality)||!completeReplicas(o)||!finiteMu(o,keys)||keys.length<2||!fractions(x,keys)||!Number.isFinite(o.temperature_K)||o.temperature_K<=0)return result(0,'Incomplete independent replicas or missing/invalid thermodynamic observations.');
+  if(r.quality==='stationarity_screen_pass'&&o.replicas>=2&&Array.isArray(o.diagnostics)&&o.diagnostics.length===o.replicas&&new Set(o.diagnostics.map(d=>d.id)).size===o.replicas&&o.diagnostics.every(d=>d.pass===true))return result(2,'All independent replicas passed the recorded stationarity screen; this does not establish equilibrium.');
+  return result(1,'Completed independent sampling; stationarity is unestablished. Useful for exploratory discovery only.');
+ }
+ if(r.kind==='sgc_calibration'){
+  const keys=Object.keys(o.delta_mu_eV??{}),tol=o.composition_tolerance;
+  if(r.quality!=='composition_confirmed'||!finiteMu(o,keys)||keys.length<2||!fractions(o.target_fractions,keys)||!fractions(o.mean_fractions,keys)||!Number.isFinite(o.temperature_K)||o.temperature_K<=0||!Number.isFinite(tol)||tol<=0||!vector(o.uncertainty_half_width,keys)||!keys.every(k=>o.uncertainty_half_width[k]>=0&&Math.abs(o.mean_fractions[k]-o.target_fractions[k])+o.uncertainty_half_width[k]<=tol+1e-10)||o.relaxation_status!=='converged'||o.calibration_type!=='fixed_volume_frozen_bulk_SGC'||!Number.isSafeInteger(o.confirmations)||o.confirmations<2)return result(0,'Missing confirmed composition, relaxation, uncertainty, or independent confirmation evidence.');
+  return result(3,'Independent calibration confirmations met the recorded composition tolerance; equilibrium is not proven.');
+ }
+ if(r.kind==='neb')return r.quality==='force_converged'&&Number.isFinite(o.forward_barrier_eV)&&Number.isFinite(o.reverse_barrier_eV)?result(2,'NEB force convergence reported; path and mechanism still require review.'):result(0,'No verified barrier.');
+ if(['canonical','csro'].includes(r.kind)&&r.quality==='execution_verified_only'&&completeReplicas(o))return result(1,'Execution verified; no independent physical convergence confirmation recorded.');
+ return result(0,'Incomplete or unsupported evidence.');
+}
+// Compatibility is deliberately independent of confidence. Exact structure and
+// setup hashes prevent conflating different lattice parameters, cells or models.
+function compatibility(r,identity,condition){
+ const no=reason=>({compatible:false,reason});
+ if(!valid(r)||!['sgc_known','sgc_calibration'].includes(r.kind))return no('Not an SGC chemical-potential record.');
+ if(!fullModel(r.model)||!fullModel(identity))return no('Incomplete model fingerprints.');
+ if(canonical(model(r.model))!==canonical(model(identity)))return no('Potential, mapping or input structure/setup differs.');
+ const o=r.observations,keys=(condition.active_types??Object.keys(condition.target_fractions??condition.delta_mu_eV??{})).map(String);
+ if(!Number.isFinite(condition.temperature_K)||o.temperature_K!==condition.temperature_K)return no('Temperature differs.');
+ if(keys.length<2||new Set(keys).size!==keys.length||!finiteMu(o,keys)||!keys.includes(String(condition.reference_type)))return no('Substitutional species or chemical-potential gauge unavailable.');
+ if(!bulkSystem(r.system)||!keys.every(k=>r.system.typeMap?.[k]===identity.atom_type_mapping[Number(k)-1]))return no('Not the same mapped, periodic bulk system.');
+ if(r.kind==='sgc_known'&&(o.active_atom_count!==o.atom_count||o.atom_count!==r.system.atomCount||!Array.isArray(o.active_types)||canonical(o.active_types.map(String).sort())!==canonical(keys.slice().sort())))return no('Active substitutional pool differs.');
+ return {compatible:true,reason:'Exact model, input fingerprints, active chemistry and temperature match.'};
+}
+function candidates(records,identity,condition,minLevel=1){
+ const keys=(condition.active_types??Object.keys(condition.target_fractions??condition.delta_mu_eV??{})).map(String),ref=String(condition.reference_type);
+ return records.flatMap(r=>{const c=confidence(r);if(c.level<minLevel||!compatibility(r,identity,condition).compatible)return [];
+  const o=r.observations,source=r.kind==='sgc_calibration'?o.mean_fractions:knownFractions(o);
+  if(!fractions(source,keys))return [];
+  const mu=Object.fromEntries(keys.map(k=>[k,o.delta_mu_eV[k]-o.delta_mu_eV[ref]]));
+  return [{record:r,level:c.level,source,mu}];
+ });
+}
 async function identify(p){
  const manual=p.design.potential.manual, entries=[['configuration/structure.data',p.data],['sims_file/potential.mod',p.compiled.files['potential.mod']],['sims_file/initialize.in',p.compiled.files['initialize.in']],...manual.files.map(n=>['potentials/'+n,p.potentialFiles.find(f=>f.name===n)])];
  const hashes=Object.fromEntries(await Promise.all(entries.filter(([,v])=>v!=null).map(async([k,v])=>[k,await hash(v)])));
@@ -81,28 +132,43 @@ async function neb(r,m,source){
  return record('neb',{quality:'force_converged',model:model(fromMeta(m)),system:system({typeMap:Object.fromEntries((d.potential?.manual?.atom_type_mapping??[]).map((e,i)=>[i+1,e])),atomCount:d.structure?.atom_count,geometry:c.geometry,parent:c.parent,latticeParameterA:c.lattice_parameter,boundary:d.structure?.boundary}),observations:{source:{exportId:m?.exportId??null,path:r.path??source??null},grain_boundary:c.polylab??c.grain_boundary??c.gb??null,forward_barrier_eV:r.forward,reverse_barrier_eV:r.reverse,force_tolerance_eV_A:r.tol,profile:r.points.map(p=>({coordinate:p.x,energy_eV:p.y})),path_metadata:(m?.neb_plan?.paths??[]).find(p=>p.id===r.path)?.plan??m?.neb_plan??c.diffusion_seed??null}});
 }
 function seedFor(records,identity,condition){
- const f=fingerprints(identity.fingerprints);
- if(!complete(f))return null;
- const c=condition.calibration, target=c.target_fractions,ref=c.reference_type;
+ const c=condition.calibration,target=c.target_fractions,ref=c.reference_type;
  const matches=[];
- for(const r of records){
-  if(!valid(r)||canonical(fingerprints(r.model.fingerprints))!==canonical(f))continue;
-  const o=r.observations;
-  if(o.temperature_K!==c.temperature_K||o.reference_type!==ref||o.delta_mu_eV?.[ref]!==0||Object.keys(o.delta_mu_eV??{}).length!==Object.keys(target).length||!Object.keys(target).every(k=>Number.isFinite(o.delta_mu_eV[k])))continue;
-  const calibrated=r.kind==='sgc_calibration'&&r.quality==='composition_confirmed'&&o.relaxation_status==='converged'&&o.calibration_type==='fixed_volume_frozen_bulk_SGC'&&o.confirmations>=2;
-  const known=r.kind==='sgc_known'&&r.quality==='stationarity_screen_pass'&&o.replicas>=2&&o.replicas===o.expected&&r.system.geometry==='bulk'&&o.active_atom_count===o.atom_count;
-  if(!calibrated&&!known)continue;
-  const source=calibrated?o.target_fractions:Object.fromEntries(Object.entries(o.late_composition_at_percent??{}).map(([k,v])=>[k,v.mean/100]));
-  if(Object.keys(source).length!==Object.keys(target).length||!Object.keys(target).every(k=>source[k]>0&&source[k]<1))continue;
+ for(const m of candidates(records,identity,c,2)){
+  const {record:r,level,source,mu:base}=m;
+  if(!Object.keys(target).every(k=>source[k]>0&&source[k]<1&&target[k]>0&&target[k]<1))continue;
   const distance=Math.max(...Object.keys(target).map(k=>Math.abs(target[k]-source[k])));
   if(distance>0.05)continue;
-  // Ideal entropy correction is a seed only, not interpolation of a calibrated curve.
-  const mu=Object.fromEntries(Object.keys(target).map(k=>[k,k==ref?0:o.delta_mu_eV[k]+8.617333262145e-5*c.temperature_K*Math.log(target[k]*source[ref]/(source[k]*target[ref]))]));
-  if(Object.values(mu).every(Number.isFinite))matches.push({r,mu,distance,calibrated,source});
+  const mu=Object.fromEntries(Object.keys(target).map(k=>[k,k==ref?0:base[k]+8.617333262145e-5*c.temperature_K*Math.log(target[k]*source[ref]/(source[k]*target[ref]))]));
+  if(Object.values(mu).every(Number.isFinite))matches.push({r,mu,distance,level,source});
  }
- matches.sort((a,b)=>Number(b.calibrated)-Number(a.calibrated)||a.distance-b.distance||a.r.id.localeCompare(b.r.id));
- const m=matches[0];return m?{record_id:m.r.id,fingerprints:f,temperature_K:c.temperature_K,reference_type:ref,target_fractions:target,delta_mu_eV:m.mu,source_fractions:m.source,source_kind:m.r.kind,ideal_mixing_adjustment:m.distance>0}:null;
+ matches.sort((a,b)=>b.level-a.level||a.distance-b.distance||a.r.id.localeCompare(b.r.id));
+ const m=matches[0];return m?{record_id:m.r.id,fingerprints:fingerprints(identity.fingerprints),temperature_K:c.temperature_K,reference_type:ref,target_fractions:target,delta_mu_eV:m.mu,source_fractions:m.source,source_kind:m.r.kind,confidence_level:m.level,ideal_mixing_adjustment:m.distance>0}:null;
 }
-const api={schema,librarySchema,identify,model,system,hash,record,all,put,remove,importRecords,saveQuiet,calibration,known,canonicalMC,csro,neb,seedFor};
+// Binary discovery: only interpolate within an observed composition interval.
+// No extrapolation, cross-temperature reuse, or missing-fingerprint guessing.
+function guideRange(records,identity,condition,low,high){
+ const keys=condition.active_types.map(String),solute=keys.find(k=>k!==String(condition.reference_type));
+ if(keys.length!==2||!(low>=0&&high<=1&&low<high))throw Error('Choose a binary composition interval.');
+ const eligible=candidates(records,identity,condition,1),groups=new Map();
+ for(const m of eligible){
+  const x=m.source[solute],mu=m.mu[solute];
+  if(!Number.isFinite(mu)||!Number.isFinite(x))continue;
+  const at=groups.get(mu)??[];at.push({...m,x,mu});groups.set(mu,at);
+ }
+ const points=[...groups.values()].map(g=>{const level=Math.max(...g.map(m=>m.level)),best=g.filter(m=>m.level===level);return {mu:g[0].mu,x:best.reduce((a,m)=>a+m.x,0)/best.length,level,ids:best.map(m=>m.record.id)};}).sort((a,b)=>a.mu-b.mu);
+ if(points.length<2)throw Error('Need at least two compatible measured Δμ values at '+condition.temperature_K+' K; use manual or energy-probe discovery.');
+ if(points.some((p,i)=>i&&p.x<points[i-1].x-1e-8))throw Error('Compatible observations are nonmonotonic; resolve the sampling inconsistency with a manual or energy-probe sweep.');
+ if(low<points[0].x-1e-9||high>points.at(-1).x+1e-9)throw Error('Requested composition is not bracketed by compatible observations at '+condition.temperature_K+' K; no extrapolation is performed.');
+ function bound(x,upper){
+  const exact=points.filter(p=>Math.abs(p.x-x)<1e-9);if(exact.length)return (upper?exact.at(-1):exact[0]).mu;
+  for(let i=1;i<points.length;i++){const a=points[i-1],b=points[i];if(a.x<x&&x<b.x)return a.mu+(b.mu-a.mu)*(x-a.x)/(b.x-a.x);}
+  throw Error('Unable to bracket requested composition.');
+ }
+ const lower=bound(low,false),upper=bound(high,true);
+ if(!(upper>lower))throw Error('Observed composition interval does not resolve a Δμ range.');
+ return {lower_eV:lower,upper_eV:upper,points,confidence_level:Math.min(...points.map(p=>p.level)),method:'observed_composition_interpolation',target_fractions:[low,high]};
+}
+const api={schema,librarySchema,identify,model,system,hash,record,all,put,remove,importRecords,saveQuiet,calibration,known,canonicalMC,csro,neb,confidence,compatibility,candidates,seedFor,guideRange};
 root.SFKnowledge=api;if(typeof module!=='undefined')module.exports=api;
 })(globalThis);
