@@ -127,6 +127,226 @@ def configure(args):
         temp.unlink(missing_ok=True)
     return 0
 
+# Runtime manager: HPC only, separate preparation allocation; never build in replicas.
+BUILD_TAG = 'stable_22Jul2025_update3'
+BUILD_PACKAGES = ('MANYBODY','MEAM','KSPACE','MOLECULE','RIGID','EXTRA-FIX',
+                  'EXTRA-DUMP','EXTRA-COMPUTE','EXTRA-PAIR','ML-PACE','ML-SNAP','ML-IAP','REPLICA')
+PAIR_PACKAGE = {'eam':'MANYBODY','eam/alloy':'MANYBODY','eam/fs':'MANYBODY',
+                'adp':'MANYBODY','meam':'MEAM','pace':'ML-PACE','snap':'ML-SNAP',
+                'mliap':'ML-IAP'}
+JOB_ENV = ROOT / '.simsforge-runtime.env'
+POLICY = BASE / 'build-policy.json'
+
+def atomic_text(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as f:
+        f.write(content)
+        tmp = Path(f.name)
+    tmp.replace(path)
+
+def read_policy():
+    return json.loads(POLICY.read_text()) if POLICY.is_file() else {}
+
+def approve_build(args):
+    if args.allow_build and args.revoke_build: raise ValueError('Choose allow or revoke, not both.')
+    policy = read_policy()
+    policy['allow_build'] = not args.revoke_build
+    if args.source:
+        source = Path(args.source).expanduser().resolve(strict=True)
+        if not (source/'cmake/CMakeLists.txt').is_file() or not (source/'src/lammps.cpp').is_file():
+            raise ValueError('Supply a full, trusted LAMMPS source directory (not a Python-wrapper-only clone).')
+        policy['source'] = str(source)
+    atomic_text(POLICY, json.dumps(policy, indent=2)+'\n')
+    print('User-local build permission: '+str(policy['allow_build']))
+
+def requirements():
+    config = json.loads((ROOT/'config.json').read_text())
+    style = config['design']['potential']['manual']['pair_style']
+    if style not in PAIR_PACKAGE:
+        raise ValueError('Runtime manager does not recognize pair style '+style)
+    packages = {PAIR_PACKAGE[style]}
+    if (ROOT/'sims_file/neb_plan.json').is_file(): packages.add('REPLICA')
+    return style, packages
+
+def actual_probe():
+    # Exact exported structure and potential, without executing any production stages.
+    job = job_config()
+    style, required = requirements()
+    mc = (ROOT/'sims_file/mc_plan.json').is_file()
+    n = ranks(job)
+    config = json.loads((ROOT/'config.json').read_text())
+    boundary = config['design']['structure']['boundary']
+    if len(boundary) != 3 or any(b not in ('p','f','s','m') for b in boundary):
+        raise ValueError('Invalid boundary conditions')
+    cmds = ['units metal','dimension 3','boundary '+' '.join(boundary),
+            'atom_style atomic','read_data configuration/structure.data',
+            'include sims_file/potential.mod','run 0']
+    if mc:
+        prefix = shlex.split((job.get('mc_mpi_launcher') or 'mpirun -np {ranks}').replace('{ranks}',str(n))) if job.get('environment')=='hpc' or n>1 else []
+        code = '''import json, math, sys, numpy
+n=int(sys.argv[1])
+comm=None
+if n>1:
+    from mpi4py import MPI
+    comm=MPI.COMM_WORLD
+    assert comm.size==n
+from lammps import lammps
+lmp=lammps(cmdargs=['-log','none','-screen','none'], **({'comm':comm} if comm is not None else {}))
+try:
+    for p in json.loads(sys.argv[2]):
+        assert lmp.has_package(p), 'Missing LAMMPS package '+p
+    if comm is None or comm.rank==0: print('SIMSFORGE_CAPABILITIES_OK',flush=True)
+    for c in json.loads(sys.argv[3]): lmp.command(c)
+    assert math.isfinite(lmp.get_thermo('pe'))
+    if comm is None or comm.rank==0:
+        print('SIMSFORGE_RUNTIME_OK',lmp.version(),n,flush=True)
+finally:
+    lmp.close()
+'''
+        cmd=prefix+[sys.executable,'-c',code,str(n),json.dumps(sorted(required)),json.dumps(cmds)]
+        p=run(cmd,timeout=600,cwd=ROOT)
+    else:
+        # Keep the user's native launcher and flags, except the NEB partition split.
+        command=job['launch_command']
+        command=re.sub(r'\s+-partition\s+\d+x1(?=\s|$)','',command)
+        if not command.endswith(' -in sims_file/main.in'):
+            raise ValueError('Unrecognized native command; configure a normal LAMMPS launcher.')
+        command=command[:-len(' -in sims_file/main.in')]
+        # Require the REPLICA package for NEB via a separate command check.
+        guards=['if "$(is_available(pair_style,'+style+')) == 0" then "quit 2"']
+        if 'REPLICA' in required: guards.append('if "$(is_available(command,neb)) == 0" then "quit 2"')
+        cmds=guards+['print SIMSFORGE_CAPABILITIES_OK']+cmds
+        with tempfile.NamedTemporaryFile(mode='w',dir=ROOT,suffix='.in') as f:
+            f.write('\n'.join(cmds+['print SIMSFORGE_RUNTIME_OK'])+'\n')
+            f.flush()
+            p=run(['bash','-c',command+' -in '+shlex.quote(f.name)+' -log none'],timeout=600,cwd=ROOT)
+    print(p.stdout[-10000:],flush=True)
+    return p.returncode==0 and 'SIMSFORGE_RUNTIME_OK' in p.stdout
+
+def probe_env(path):
+    # Source trusted user or simsForge generated environment in a subprocess.
+    command='set -e; source "$1"; python3 "$2" --probe-runtime'
+    result=run(['bash','-c',command,'simsforge',str(path),str(ROOT/'configure.py')],timeout=660,cwd=ROOT)
+    print(result.stdout[-10000:],flush=True)
+    with (ROOT/'runtime-preflight.log').open('a') as f:
+        f.write('Environment: '+str(path)+'\n'+result.stdout+'\n')
+    if result.returncode and re.search(r'^SIMSFORGE_CAPABILITIES_OK\s*$',result.stdout,re.M):
+        raise ValueError('LAMMPS capabilities are present but the actual structure/potential probe failed. Inspect runtime-preflight.log; a rebuild is not automatically justified.')
+    return result.returncode==0
+
+def setup_text(job):
+    if job.get('system_profile'):
+        return 'source '+shlex.quote(str(profile_path(job['system_profile'])))+'\n'
+    return job.get('environment_setup','')+'\n'
+
+def publish_runtime(env, kind, extra=None):
+    content=env.read_text()
+    atomic_text(JOB_ENV,content)
+    style,packages=requirements()
+    doc=dict(schema='simsforge.runtime.v1',kind=kind,pair_style=style,
+             required_packages=sorted(packages),mpi_ranks=ranks(job_config()),**(extra or {}))
+    atomic_text(ROOT/'results/runtime.json',json.dumps(doc,indent=2)+'\n')
+    print('Runtime verified for '+style,flush=True)
+
+def build_runtime(policy, setup):
+    # Only a separately scheduled preparation job may compile. No sudo, no pip/global changes.
+    if not (os.environ.get('SLURM_JOB_ID') or os.environ.get('PBS_JOBID')):
+        raise ValueError('Run managed builds in a site-approved preparation allocation.')
+    if not policy.get('allow_build'):
+        raise ValueError('No compatible runtime. To authorize a user-local build, run bash submit.sh --allow-build. To reuse a trusted full clone, first run python3 configure.py --allow-build --source /path/to/lammps.')
+    for tool in ('cmake','mpicc','mpicxx'):
+        if not shutil.which(tool): raise ValueError('Build needs '+tool+'; load site compiler/CMake/MPI modules in Job Builder.')
+    # Native commands with an absolute executable bypass PATH and cannot use a managed build.
+    job=job_config()
+    if not (ROOT/'sims_file/mc_plan.json').is_file():
+        if not any(t=='lmp' for t in shlex.split(job['launch_command'])):
+            raise ValueError('Managed native builds require a PATH-resolved lmp command.')
+    builds=BASE/'runtimes'
+    builds.mkdir(parents=True,exist_ok=True,mode=0o700)
+    import uuid
+    dest=builds/('lammps-'+uuid.uuid4().hex[:12])
+    dest.mkdir(mode=0o700)
+    log=dest/'build.log'
+    src=Path(policy['source']) if policy.get('source') else dest/'source'
+    def step(cmd):
+        print('Runtime build: '+shlex.join(cmd),flush=True)
+        with log.open('a') as f:
+            f.write(shlex.join(cmd)+'\n');f.flush()
+            p=subprocess.run(cmd,stdout=f,stderr=subprocess.STDOUT,cwd=ROOT)
+        if p.returncode: raise ValueError('Build failed; see '+str(log))
+    if not policy.get('source'):
+        step(['git','clone','--depth','1','--branch',BUILD_TAG,'https://github.com/lammps/lammps.git',str(src)])
+    if not (src/'src/lammps.cpp').is_file(): raise ValueError('Full LAMMPS source unavailable: '+str(src))
+    source_commit=run(['git','-C',str(src),'rev-parse','HEAD']).stdout.strip()
+    if not re.fullmatch('[0-9a-f]{40}',source_commit):
+        raise ValueError('Managed build requires a Git LAMMPS source checkout.')
+    if run(['git','-C',str(src),'status','--porcelain','--untracked-files=no']).stdout.strip():
+        raise ValueError('LAMMPS source has tracked modifications; use a clean trusted checkout.')
+    prefix=dest/'install'
+    build=dest/'build'
+    packages=BUILD_PACKAGES
+    # Pass a consistent MPI compiler toolchain and avoid automatically enabling Python-model extras.
+    step(['cmake','-S',str(src/'cmake'),'-B',str(build),'-DCMAKE_BUILD_TYPE=Release',
+          '-DBUILD_MPI=ON','-DBUILD_SHARED_LIBS=ON','-DMLIAP_ENABLE_PYTHON=OFF',
+          '-DCMAKE_C_COMPILER='+shutil.which('mpicc'),'-DCMAKE_CXX_COMPILER='+shutil.which('mpicxx'),
+          '-DCMAKE_INSTALL_PREFIX='+str(prefix),*['-DPKG_'+p+'=ON' for p in packages]])
+    slots=min(8,max(1,int(os.environ.get('SLURM_CPUS_ON_NODE','1').split('(')[0]) if os.environ.get('SLURM_JOB_ID') else ranks(job)))
+    step(['cmake','--build',str(build),'--parallel',str(slots)])
+    step(['cmake','--install',str(build)])
+    # Put the matching wrapper and library ahead of any site installation.
+    if not (prefix/'bin/lmp').is_file() or not (src/'python/lammps/__init__.py').is_file():
+        raise ValueError('Managed build missing executable or matching Python package: '+str(log))
+    # Snapshot wrapper so future edits of the user's checkout do not change the runtime.
+    shutil.copytree(src/'python/lammps',dest/'python/lammps')
+    env=dest/'environment.sh'
+    atomic_text(env,setup+'\nexport PATH='+shlex.quote(str(prefix/'bin'))+':"$PATH"\n'
+                +'export LD_LIBRARY_PATH='+shlex.quote(str(prefix/'lib'))+':'+shlex.quote(str(prefix/'lib64'))+':"${LD_LIBRARY_PATH:-}"\n'
+                +'export PYTHONPATH='+shlex.quote(str(dest/'python'))+':"${PYTHONPATH:-}"\n')
+    if (ROOT/'sims_file/mc_plan.json').is_file():
+        launcher=(job.get('mc_mpi_launcher') or 'mpirun -np {ranks}').replace('{ranks}','1')
+        help_command=shlex.join(shlex.split(launcher)+['lmp','-h'])
+    else:
+        help_command=re.sub(r'\s+-partition\s+\d+x1(?=\s|$)','',job['launch_command'])
+        help_command=help_command[:-len(' -in sims_file/main.in')]+' -h'
+    help_result=run(['bash','-c','set -e; source "$1"; '+help_command,'simsforge',str(env)],timeout=120)
+    if help_result.returncode or any(not re.search(r'(?<![\w-])'+re.escape(p)+r'(?![\w-])',help_result.stdout) for p in packages):
+        raise ValueError('Managed executable does not advertise every requested package; see '+str(log))
+    if not probe_env(env): raise ValueError('Built runtime failed actual-job smoke test; see '+str(log))
+    info=dict(source_commit=source_commit,build_packages=list(packages),runtime_id=dest.name,build_log=str(log))
+    atomic_text(dest/'verified.json',json.dumps(info,indent=2)+'\n')
+    publish_runtime(env,'managed',info)
+    atomic_text(BASE/'simsForge.env',env.read_text())
+
+def prepare_runtime():
+    import fcntl
+    BASE.mkdir(parents=True,exist_ok=True,mode=0o700)
+    # Shared filesystem lock prevents concurrent preparations building duplicate runtimes.
+    with (BASE/'runtime.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        job=job_config()
+        config=json.loads((ROOT/'config.json').read_text())
+        for rel in ['configuration/structure.data','sims_file/potential.mod','sims_file/main.in']+['potentials/'+n for n in config['design']['potential']['manual']['files']]:
+            if not (ROOT/rel).is_file(): raise ValueError('Missing package file: '+rel)
+        setup=setup_text(job)
+        with tempfile.TemporaryDirectory(dir=BASE) as d:
+            candidate=Path(d)/'environment.sh'
+            atomic_text(candidate,setup)
+            # Prefer the explicit working environment; only use saved runtime after it fails.
+            if probe_env(candidate):
+                publish_runtime(candidate,'existing')
+                if not (BASE/'simsForge.env').exists(): atomic_text(BASE/'simsForge.env',setup)
+                return
+            candidates=sorted((BASE/'runtimes').glob('*/environment.sh'))+[BASE/'simsForge.env']
+            for env in candidates:
+                if not env.is_file(): continue
+                if env.parent.parent==BASE/'runtimes' and not (env.parent/'verified.json').is_file(): continue
+                if probe_env(env):
+                    info=env.parent/'verified.json'
+                    publish_runtime(env,'saved',json.loads(info.read_text()) if info.is_file() else None)
+                    return
+            build_runtime(read_policy(),setup)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='Login-safe dependency check in current environment')
@@ -136,8 +356,20 @@ def main():
     parser.add_argument('--module', action='append')
     parser.add_argument('--wrapper-tag', help='Explicitly download matching official LAMMPS Python wrapper (login node only)')
     parser.add_argument('--replace', action='store_true')
+    parser.add_argument('--prepare-runtime', action='store_true')
+    parser.add_argument('--probe-runtime', action='store_true')
+    parser.add_argument('--allow-build', action='store_true', help='Persist permission for user-local LAMMPS builds')
+    parser.add_argument('--revoke-build', action='store_true')
+    parser.add_argument('--source', help='Trusted full LAMMPS Git checkout for managed builds')
     args = parser.parse_args()
     try:
+        if args.allow_build or args.revoke_build:
+            approve_build(args)
+            return 0
+        if args.prepare_runtime:
+            prepare_runtime()
+            return 0
+        if args.probe_runtime: return 0 if actual_probe() else 1
         if args.check or args.compute: return 0 if check(args.compute)['ok'] else 1
         return configure(args)
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
