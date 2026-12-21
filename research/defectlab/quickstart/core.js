@@ -35,7 +35,7 @@ const registries=freeze({
 });
 const template=freeze([
   {id:'bulk-equilibration',title:'Bulk thermal equilibration',objectiveId:'thermal-equilibration',systemId:'periodic-bulk',methodId:'md-nvt',observableIds:['thermo-history'],requiredFiles:['equilibrate_001.log'],tasks:[
-    {id:'structure',title:'Build a periodic bulk crystal',description:'Use crystalLab in Bulk mode; keep all three directions periodic.',dependsOn:[]},
+    {id:'structure',title:'Build a periodic bulk crystal',description:'Use crystalLab; keep all three directions periodic.',dependsOn:[]},
     {id:'potential',title:'Select a compatible potential',description:'Use the shared Simulation Designer to choose the potential files and verify their atom-type mapping.',dependsOn:['structure']},
     {id:'conditions',title:'Set temperature and duration',description:'Use one NVT equilibration stage and retain its thermodynamic log.',dependsOn:['structure']},
     {id:'export',title:'Compile and export the job',description:'Use the native LAMMPS compiler and Job Builder.',dependsOn:['potential','conditions']},
