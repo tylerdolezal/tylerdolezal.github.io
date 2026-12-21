@@ -74,7 +74,7 @@ function normalizeComposition(){let keys=Object.keys(composition);allocate(keys,
 function prepareComposition(){let keys=Object.keys(composition);if(!keys.includes(balanceElement))balanceElement=keys.slice().sort((a,b)=>composition[b]-composition[a])[0];if(keys.length<=2||compositionMode!=='independent')normalizeComposition();}
 function adjustComposition(e,v){let keys=Object.keys(composition),others=keys.filter(k=>k!==e);v=Math.round(Math.max(0,Math.min(100,v))*100)/100;if(keys.length===1){composition[e]=100;return;}if(keys.length===2){composition[e]=v;composition[others[0]]=Math.round((100-v)*100)/100;return;}if(compositionMode==='independent'){composition[e]=v;return;}if(compositionMode==='balance'){if(e===balanceElement)return;let fixed=others.filter(k=>k!==balanceElement).reduce((a,k)=>a+composition[k],0);composition[e]=Math.min(v,Math.round((100-fixed)*100)/100);composition[balanceElement]=Math.round((100-fixed-composition[e])*100)/100;return;}composition[e]=v;allocate(others,100-v,others.map(k=>composition[k]));}
 
-function parentChange(){let p=$('parent').value;$('prototype').replaceChildren(new Option('Random substitutional',''));G.prototypes[p].forEach(x=>$('prototype').add(new Option(x,x)));chemistry();schedule();}function settings(){return {...Object.fromEntries(['parent','prototype','plane'].filter(k=>$(k)).map(k=>[k,$(k).value])),mode:slabLab?'slab':'bulk',...Object.fromEntries(['a','ratio','nx','ny','nz','layers','frozen','vacuum','seed'].filter(k=>$(k)).map(k=>[k,+$(k).value])),nz:slabLab?1:+$('nz').value,composition:{...composition},species:[...ordered],order:order/100}}function updateSurfaceOptions(){
+function parentChange(){let p=$('parent').value;$('prototype').replaceChildren(new Option('Random substitutional',''));G.prototypes[p].forEach(x=>$('prototype').add(new Option(x,x)));chemistry();schedule();}function settings(){return {...Object.fromEntries(['parent','prototype','plane'].filter(k=>$(k)).map(k=>[k,$(k).value])),mode:slabLab?'slab':'bulk',reservoirSpecies:slabLab?$('reservoirSpecies')?.value||'':'',...Object.fromEntries(['a','ratio','nx','ny','nz','layers','frozen','vacuum','seed'].filter(k=>$(k)).map(k=>[k,+$(k).value])),nz:slabLab?1:+$('nz').value,composition:{...composition},species:[...ordered],order:order/100}}function updateSurfaceOptions(){
  if(!slabLab)return;
  const parent=$('parent').value,proto=$('prototype').value,plane=$('plane'),previous=plane.value;
  const options=[...G.surfaces[parent]];
@@ -144,8 +144,18 @@ function renderSiteFilters(){
   b.onclick=()=>{if(siteFamilies.has(kind))siteFamilies.delete(kind);else siteFamilies.add(kind);b.setAttribute('aria-pressed',String(siteFamilies.has(kind)));draw();};
  }
 }
+async function selectedAdsorptionCatalog(current,catalog){
+ if(!catalog)return null;
+ const sites=catalog.sites.filter(s=>siteFamilies.has(s.kind));
+ if(!sites.length||sites.length>24000)throw Error('Select 1–24,000 adsorption sites for GC-MC; adjust site families or reduce slab repeats.');
+ if(!crypto.subtle)throw Error('Open simsForge over HTTPS or localhost to fingerprint the host.');
+ const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(current.data()))),v=>v.toString(16).padStart(2,'0')).join('');
+ return {...catalog,sites,faces:catalog.faces.map(f=>({...f,site_count:sites.filter(s=>s.side===f.side).length})).filter(f=>f.site_count>0),search:{...catalog.search,selected_families:[...siteFamilies]},host_data_sha256:hash,host_data_filename:'structure.data',units:'angstrom'};
+}
 function initializeAdsorption(){
  if(!slabLab)return;
+ const reservoir=$('reservoirSpecies');
+ if(reservoir){for(const symbol of G.symbols)reservoir.add(new Option(symbol,symbol));reservoir.onchange=schedule;}
  const clear=()=>{invalidateSites('Search settings changed. Find sites again.');draw();};
  $('siteSides').querySelectorAll('button').forEach(b=>b.onclick=()=>{
   siteSide=b.dataset.side;$('siteSides').querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));clear();
@@ -167,11 +177,9 @@ function initializeAdsorption(){
  $('downloadSites').onclick=async()=>{
   if(!siteCatalog||!model)return;const catalog=siteCatalog,current=model;$('downloadSites').disabled=true;
   try{
-   const data=current.data(),bytes=new TextEncoder().encode(data);
-   if(!crypto.subtle)throw Error('Open simsForge over HTTPS or localhost to fingerprint the host for export.');
-   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('');
+   const selected=await selectedAdsorptionCatalog(current,catalog);
    if(catalog!==siteCatalog||current!==model)return;
-   save(JSON.stringify({...catalog,host_data_sha256:hash,host_data_filename:'structure.data',units:'angstrom'},null,2)+'\n','slablab-adsorption-sites.json');
+   save(JSON.stringify(selected,null,2)+'\n','slablab-adsorption-sites.json');
   }catch(e){siteStatus(e.message,true);}
   finally{if(siteCatalog)$('downloadSites').disabled=false;}
  };
@@ -215,7 +223,7 @@ $('next').onclick=async()=>{
   if(SF.guided&&model.metadata.geometry!=='bulk')throw Error('Quick Start requires a periodic bulk crystal from crystalLab.');
   // A new slab cannot inherit a GB-specific site manifest or its design draft.
   const p={schema_version:1,id:crypto.randomUUID(),data:new File([model.data()],'structure.data',{type:'text/plain'}),metadata:model.metadata};
-  if(slabLab){const old=await DLStore.get();Object.assign(p,{mcSiteManifest:null,mcSiteManifestName:'',...(old?.draftDesign?{draftDesign:{...old.draftDesign,mcSiteManifest:null,mcSiteManifestName:''}}:{})});}
+  if(slabLab){const current=model,catalog=siteCatalog;const selected=await selectedAdsorptionCatalog(current,catalog);if(current!==model||catalog!==siteCatalog)throw Error('Slab changed; regenerate and transfer again.');const name=selected?'slablab-adsorption-sites.json':'';const old=await DLStore.get();Object.assign(p,{mcSiteManifest:selected,mcSiteManifestName:name,...(old?.draftDesign?{draftDesign:{...old.draftDesign,mcSiteManifest:selected,mcSiteManifestName:name}}:{})});}
   await SF.transfer(p);location.href=SF.href('simulation');
  }catch(e){alert(e.message)}
 };

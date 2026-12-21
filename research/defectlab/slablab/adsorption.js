@@ -160,9 +160,9 @@ function scan(model,options={}){
  return {schema:'simsforge.adsorption-sites.v1',frame:'slab-normal-z',geometry_source:'unrelaxed-generated-slab',
   parent:md.parent,prototype:md.prototype??null,surface_family:md.surface_family,surface_indices:md.surface_indices,
   lattice_parameter_A:a,host_atom_count:model.atoms.length,host_id_max:model.atoms.length,bounds:{lo:[0,0,0],hi:[...dims]},
-  pbc:[true,true,false],search:{method:'periodic-outermost-plane-voronoi.v1',surface:scope,initial_height_A:height,
+  pbc:[true,true,false],host_reference:model.atoms.map((a,i)=>[i+1,...a.p]),search:{method:'periodic-outermost-plane-voronoi.v1',surface:scope,initial_height_A:height,
    repeats_xy:[nx,ny],near_degenerate_merge_A:1e-4*a,scope:'outermost atomic plane on each selected face'},faces,sites:output,
-  caveat:'Geometric seeds only; not energy-ranked, not relaxed, and not a supported GC-MC catalog. Open or reconstructed surfaces may require additional adsorption candidates.'};
+  caveat:'Geometric seeds only; not energy-ranked, not relaxed, and fixed geometric sites for constrained adsorption MC. Open or reconstructed surfaces may require additional adsorption candidates.'};
 }
 const api=Object.freeze({scan,labels,colors});
 root.SFAdsorption=api;
