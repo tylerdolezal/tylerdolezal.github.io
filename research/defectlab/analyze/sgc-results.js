@@ -18,7 +18,7 @@ const label=(system,t)=>system?.typeMap?.[t]||'Type '+t;
 async function json(f){if(!f)return null;check(f.size<=8*1024*1024,'Metadata exceeds 8 MiB: '+f.name);return JSON.parse(await f.text());}
 function csv(text,required){
  const rows=text.trim().split(/\r?\n/),headers=rows.shift().replace(/^\uFEFF/,'').split(',').map(s=>s.trim());
- check(rows.length>=1&&rows.length<=250000,'CSV must contain 1–250,000 rows.');
+ check(rows.length>=1&&rows.length<=2000000,'CSV must contain 1–2,000,000 rows.');
  check(new Set(headers).size===headers.length&&required.every(k=>headers.includes(k)),'Missing or duplicated CSV columns.');
  const ix=Object.fromEntries(headers.map((h,i)=>[h,i]));
  return {rows,read:(line,i)=>{const a=line.split(',');check(a.length===headers.length,'Malformed CSV row '+(i+2));return k=>a[ix[k]]?.trim();}};
@@ -143,7 +143,7 @@ async function readKnown(set,c){
    if(status&&status.status!=='complete'){r.status=status.status;r.note=status.error??'Replica has not completed.';continue;}
    const s=await json(r.source.get('summary.json')),f=r.source.get('moves.csv');
    if(!s||!f){r.status='Missing';continue;}
-   check(f.size<=64*1024*1024,'Move log exceeds 64 MiB.');
+   check(f.size<=512*1024*1024,'Move log exceeds 512 MiB.');
    check((stage==null||String(s.id)===String(stage))&&(c.temperature_K==null||near(s.temperature_K,c.temperature_K))&&(!c.delta_mu_eV||same(c.delta_mu_eV,s.delta_mu_eV)),'Stage differs from condition metadata.');
    if(plan)check(plan.kind===s.kind&&plan.attempts===s.attempts&&(!plan.referenceType||plan.referenceType===s.reference_type)&&(!plan.activeTypes||JSON.stringify([...plan.activeTypes].sort())===JSON.stringify([...s.active_types].sort())),'Stage differs from planned protocol.');
    if(system.atomCount!=null)check(system.atomCount===s.atom_count,'Atom count differs from manifest.');
