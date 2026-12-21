@@ -100,10 +100,10 @@ if(SF.guided){
 }
 
 if(!SF.guided){
- const b=document.createElement('button');b.type='button';b.id='crystallab-diffusion';b.textContent='Explore in DiffusionLab';b.disabled=$('next').disabled||!model;$('next').after(b);
+ const b=document.createElement('button');b.type='button';b.id='crystallab-diffusion';b.textContent='Explore in diffusionLab';b.disabled=$('next').disabled||!model;$('next').after(b);
  b.onclick=async()=>{try{
-  if(!model)throw Error('Generate a crystal before opening DiffusionLab.');
-  await DLStore.putDiffusion({data:new File([model.data()],'structure.data',{type:'text/plain'}),metadata:model.metadata,configuration_origin:'CrystalLab configuration'});
+  if(!model)throw Error('Generate a crystal before opening diffusionLab.');
+  await DLStore.putDiffusion({data:new File([model.data()],'structure.data',{type:'text/plain'}),metadata:model.metadata,configuration_origin:'crystalLab configuration'});
   location.href=SF.href('diffusion')+'?handoff=1';
  }catch(e){alert(e.message);}};
 }

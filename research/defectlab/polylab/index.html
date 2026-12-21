@@ -1,11 +1,11 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>simsForge | PolyLab</title>
+<title>simsForge | polyLab</title>
 <link rel="stylesheet" href="../quickstart/view.css">
 <link rel="stylesheet" href="view.css?v=lab1">
 <link rel="stylesheet" href="../periodic-table.css?v=lab1">
-<script src="../project-store.js" defer></script>
+<script src="../project-store.js?brand=1" defer></script>
 <script src="core.js" defer></script>
 <script src="custom-core.js" defer></script>
 <script src="frame.js" defer></script>
@@ -13,13 +13,13 @@
 <script src="starter.js?v=poly-starter1" defer></script>
 <script src="elements.js?v=material1" defer></script>
 <script src="../periodic-table.js?v=lab1" defer></script>
-<script src="export.js?v=poly-pbc-gb1" defer></script>
-<script src="interstitial.js?v=poly-pbc-gb1" defer></script>
-<script src="view.js?v=poly-pbc-gb1" defer></script>
-</head><body>
-<header class="sf-header"><div class="wrap top"><a class="brand" href="../index.html"><span class="mark" aria-hidden="true">⬡</span>simsForge</a><a href="../custom/index.html">Custom Build</a></div></header>
+<script src="export.js?v=poly-pbc-gb1&amp;brand=1" defer></script>
+<script src="interstitial.js?v=poly-pbc-gb1&amp;brand=1" defer></script>
+<script src="view.js?v=poly-pbc-gb1&amp;brand=1" defer></script>
+<link rel="stylesheet" href="../brand.css?v=1"></head><body>
+<header class="sf-header"><div class="wrap top"><a class="sf-brand" href="../index.html">simsForge</a><a href="../custom/index.html">Custom Build</a></div></header>
 <main class="wrap">
-<section class="hero compact"><p class="eyebrow">Crystal interfaces</p><h1>PolyLab</h1><p>Build an FCC, BCC, or HCP bicrystal from a periodic CSL preset or define your own grain boundary.</p></section>
+<section class="hero compact"><p class="eyebrow">Crystal interfaces</p><h1>polyLab</h1><p>Build an FCC, BCC, or HCP bicrystal from a periodic CSL preset or define your own grain boundary.</p></section>
 <div class="poly-modes" role="group" aria-label="Bicrystal builder mode">
   <button type="button" class="secondary" data-mode="catalog" aria-pressed="true">CSL catalog</button>
   <button type="button" class="secondary" data-mode="custom" aria-pressed="false">Custom grain boundary</button>
@@ -60,7 +60,7 @@
           <label>Normal polar (°)<input form="cell-form" name="normalPolarDeg" type="number" min="0" max="180" step="any" inputmode="decimal"></label>
           <label>Normal azimuth (°)<input form="cell-form" name="normalAzimuthDeg" type="number" min="-360" max="360" step="any" inputmode="decimal"></label>
         </div>
-        <p>The normal points from Grain A into Grain B. PolyLab places the interface at the center of the box, perpendicular to cell y.</p>
+        <p>The normal points from Grain A into Grain B. polyLab places the interface at the center of the box, perpendicular to cell y.</p>
       </fieldset>
       <p class="poly-caveat">Custom cells have one interior interface and nonperiodic outer faces; they do not enforce a coincidence lattice.</p>
       <div class="poly-actions"><button type="submit" form="cell-form" class="primary">Update custom preview</button></div>
@@ -151,10 +151,10 @@
         <button class="secondary" type="button" data-export="metadata" disabled>Download metadata</button>
         <button class="secondary" type="button" data-export="extxyz" disabled>Download EXTXYZ</button>
         <button class="primary" type="button" id="continue" disabled>Continue to Simulation Designer</button>
-        <button class="secondary" type="button" data-export="diffusion" id="polylab-diffusion" disabled>Explore in DiffusionLab</button>
+        <button class="secondary" type="button" data-export="diffusion" id="polylab-diffusion" disabled>Explore in diffusionLab</button>
       </div>
     </section>
   </div>
 </div>
-<noscript><p class="notice">PolyLab needs JavaScript to build and preview the atoms locally.</p></noscript>
+<noscript><p class="notice">polyLab needs JavaScript to build and preview the atoms locally.</p></noscript>
 </main><footer class="wrap footer"><a href="../custom/index.html">← Custom Build</a></footer></body></html>

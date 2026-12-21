@@ -14,7 +14,7 @@ const create=(type,value,css)=>{const el=document.createElement(type);if(value!=
 const link=(text,href)=>{const a=create('a',text,'secondary');a.href=href;return a;};
 const scoped=(path,id)=>path+'?'+new URLSearchParams({qs:id}).toString();
 const toolsByTask={
-  structure:['Open CrystalLab','../standard/index.html'],
+  structure:['Open crystalLab','../standard/index.html'],
   potential:['Open Simulation Designer','../simulation/index.html'],
   conditions:['Review protocol in Simulation Designer','../simulation/index.html'],
   export:['Open Job Builder','../jobs/index.html'],

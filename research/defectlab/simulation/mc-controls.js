@@ -32,9 +32,9 @@ function populatedSGC(structure,reserved=[]){
 const inRange=(a,min,max)=>Number.isSafeInteger(a)&&a>=min&&a<=max;
 function catalogErrors(catalog,structure,metadata){
   const policy=root.SimsForgeGBScope??(typeof module==='object'&&module.exports?require('../src/gb-scope.js'):null);
-  if(!catalog)return [policy?.catalogError(null,metadata)||'Choose a PolyLab interstitial site catalog JSON.'];
+  if(!catalog)return [policy?.catalogError(null,metadata)||'Choose a polyLab interstitial site catalog JSON.'];
   if(typeof catalog!=='object'||catalog.schema!=='simsforge.interstitial-sites.v1'||catalog.frame!=='gb-normal-y-depth-z'){
-    return ['Use an original PolyLab interstitial site catalog (simsforge.interstitial-sites.v1).'];
+    return ['Use an original polyLab interstitial site catalog (simsforge.interstitial-sites.v1).'];
   }
   if(!Array.isArray(catalog.pbc)||catalog.pbc.length!==3||!catalog.pbc.every(x=>x===true))return ['The site catalog must come from a fully periodic host.'];
   if(!inRange(catalog.host_atom_count,1,Number.MAX_SAFE_INTEGER)||!inRange(catalog.host_id_max,catalog.host_atom_count,Number.MAX_SAFE_INTEGER)||catalog.host_id_max!==catalog.host_atom_count)return ['The site catalog is missing valid host count or contiguous ID information.'];
@@ -121,7 +121,7 @@ function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,guided,metada
     if(!Number.isFinite(s.mu_eV))messages.push('enter a finite effective chemical potential in eV.');
     if((hasGC(s.kind)&&s.kind!=='fixed_site_gcmc')&&!(Number.isFinite(s.gc_move_fraction)&&s.gc_move_fraction>0&&s.gc_move_fraction<1))messages.push('set the fixed-site GC proposal fraction strictly between 0 and 1.');
     messages.push(...catalogErrors(catalog,structure,metadata));
-    if(catalog&&(hasGC(s.kind)&&s.kind!=='fixed_site_gcmc')&&!Array.isArray(catalog.host_reference))messages.push('Combined SGC and fixed-site GC requires a PolyLab catalog with reference coordinates for this exact host.');
+    if(catalog&&(hasGC(s.kind)&&s.kind!=='fixed_site_gcmc')&&!Array.isArray(catalog.host_reference))messages.push('Combined SGC and fixed-site GC requires a polyLab catalog with reference coordinates for this exact host.');
   }
   return messages;
 }

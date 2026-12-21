@@ -1,4 +1,4 @@
-/* PolyLab projection and user controls. Coordinates come from the generator, not a schematic. */
+/* polyLab projection and user controls. Coordinates come from the generator, not a schematic. */
 (() => {
 'use strict';
 const $=id=>document.getElementById(id), engine=window.PolyLab, custom=window.PolyLabCustom, exporter=window.PolyLabExport, frames=window.PolyLabFrame, starter=window.PolyLabStarter, materials=window.PolyLabElements;
@@ -533,7 +533,7 @@ async function submit(kind){
     }else if(kind==='diffusion'){
       setOutputs(false);
       const out=exporter.serialize(model,builtElement,options);
-      await window.DLStore.putDiffusion({data:new File([out.data],out.name+'.data',{type:'text/plain'}),metadata:out.metadata,configuration_origin:'PolyLab bicrystal'});
+      await window.DLStore.putDiffusion({data:new File([out.data],out.name+'.data',{type:'text/plain'}),metadata:out.metadata,configuration_origin:'polyLab bicrystal'});
       location.href=new URL('../diffusion/index.html?handoff=1',location.href).href;
     }else await exporter.download(kind,model,builtElement,options);
   }catch(error){if(stage===latestStage)say(error.message||'Could not export the prepared structure.');}

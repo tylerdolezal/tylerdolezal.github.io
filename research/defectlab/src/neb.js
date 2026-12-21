@@ -10,7 +10,7 @@ function errors(s,seed){
  if(!Number.isSafeInteger(s.images)||s.images<3||s.images>33)e.push('Choose 3–33 images, including endpoints.');
  if(!positive(s.spring_eV_A2))e.push('Enter a positive spring constant.');
  if(!positive(s.ftol_eV_A))e.push('Enter a positive force tolerance.');
- if(!(seed?.schema==='simsforge.diffusion-seed.v1'&&seed.mechanism==='interstitial'))e.push('Send a selected DiffusionLab path to Simulation Designer.');
+ if(!(seed?.schema==='simsforge.diffusion-seed.v1'&&seed.mechanism==='interstitial'))e.push('Send a selected diffusionLab path to Simulation Designer.');
  return e;
 }
 function build({stage:s,seed,structure,dataText,parsed,boundary,guided}){
@@ -20,12 +20,12 @@ function build({stage:s,seed,structure,dataText,parsed,boundary,guided}){
  const {lo,hi,atoms,atomTypes}=parsed;
  const same=(a,b)=>Math.abs(a-b)<1e-7;
  if(!Array.isArray(flags)||flags.length!==3||flags.some((f,i)=>f!==boundary[i]))
-  throw Error('Use the boundary conditions of the transferred DiffusionLab path.');
+  throw Error('Use the boundary conditions of the transferred diffusionLab path.');
  if(!vec(seed.bounds?.lo)||!vec(seed.bounds?.hi)||lo.some((x,i)=>!same(x,seed.bounds.lo[i])||!same(hi[i],seed.bounds.hi[i]))||
   seed.number_of_host_atoms+1!==atoms.size||atoms.size!==structure.atom_count||probe?.type!==atomTypes||
   atoms.get(probe?.id)?.type!==probe.type||!vec(seed.image_positions_wrapped_A?.[0])||
   !atoms.get(probe.id).position.every((x,i)=>same(x,seed.image_positions_wrapped_A[0][i]))||
-  /^\s*\S+\s+\S+\s+\S+\s+xy\s+xz\s+yz\s*$/m.test(dataText))throw Error('The path no longer matches the DiffusionLab structure. Transfer it again.');
+  /^\s*\S+\s+\S+\s+\S+\s+xy\s+xz\s+yz\s*$/m.test(dataText))throw Error('The path no longer matches the diffusionLab structure. Transfer it again.');
  const xyz=io().interpolate(seed.waypoints_unwrapped_A,s.images);
  const wrapped=xyz.map((p,j)=>p.map((x,i)=>{
   const len=hi[i]-lo[i];
@@ -74,7 +74,7 @@ function batchPaths(primary, seeds){
  if(seeds==null)return null;
  if(!Array.isArray(seeds)||seeds.length<2||seeds.length>80||
     !primary||JSON.stringify(primary)!==JSON.stringify(seeds[0]))
-   throw Error('The NEB selection no longer matches the project. Transfer the paths again from DiffusionLab.');
+   throw Error('The NEB selection no longer matches the project. Transfer the paths again from diffusionLab.');
  const ids=new Set();
  for(const seed of seeds){
   const id=seed?.path_id;
