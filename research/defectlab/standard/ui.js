@@ -180,7 +180,12 @@ function initializeAdsorption(){
 }
 function draw(){
  let canvas=$('view'),dp=devicePixelRatio,w=canvas.width=canvas.clientWidth*dp,h=canvas.height=canvas.clientHeight*dp,ctx=canvas.getContext('2d');if(!model)return;
- let scale=.83*Math.min(w,h)/Math.hypot(...model.dims)*zoom,pts=[],stride=Math.max(1,Math.ceil(model.atoms.length/12000));
+ // Fit the projected slab box, rather than its 3D diagonal, so the vacuum
+ // and thickness do not shrink a top-down surface view.
+ const [dx,dy,dz]=model.dims;
+ const spanX=Math.abs(Math.cos(yaw))*dx+Math.abs(Math.sin(yaw))*dy;
+ const spanY=Math.abs(Math.sin(pitch)*Math.sin(yaw))*dx+Math.abs(Math.sin(pitch)*Math.cos(yaw))*dy+Math.abs(Math.cos(pitch))*dz;
+ let scale=.83*(slabLab?Math.min(w/spanX,h/spanY):Math.min(w,h)/Math.hypot(...model.dims))*zoom,pts=[],stride=Math.max(1,Math.ceil(model.atoms.length/12000));
  function project(p){let [a,b,z]=p.map((v,j)=>v-model.dims[j]/2),x=a*Math.cos(yaw)-b*Math.sin(yaw),y=a*Math.sin(yaw)+b*Math.cos(yaw);return [w/2+x*scale,h/2+(y*Math.sin(pitch)-z*Math.cos(pitch))*scale,y*Math.cos(pitch)+z*Math.sin(pitch)];}
  for(let i=0;i<model.atoms.length;i+=stride){let atom=model.atoms[i];pts.push([...project(atom.p),atom,false]);}
  if(slabLab&&siteCatalog&&siteVisible){
@@ -190,7 +195,7 @@ function draw(){
  pts.sort((a,b)=>a[2]-b[2]);let r=Math.max(.65*dp,Math.min(12*dp,model.metadata.lattice_parameter*scale*+$('radius').value));
  for(let [x,y,z,a,site] of pts){
   ctx.globalAlpha=site?1:.65+.35*(z/Math.hypot(...model.dims)+.5);ctx.fillStyle=site?SFAdsorption.colors[a.kind]:a.fixed?'#9aa2aa':colors[model.elements.indexOf(a.element)%colors.length];
-  ctx.beginPath();ctx.arc(x,y,site?Math.max(2.3*dp,r*.62):r,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.arc(x,y,site?Math.max(1.35*dp,r*.48):r,0,Math.PI*2);ctx.fill();
   ctx.strokeStyle=site?'#f2f4f7':'#142333';ctx.lineWidth=(site ? .8 : .45)*dp;ctx.stroke();
  }
  ctx.globalAlpha=1;ctx.strokeStyle='#b6c9dc88';
