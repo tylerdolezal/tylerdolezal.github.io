@@ -49,9 +49,19 @@ function parseData(text,periodic){
  }
  return boxAndAtoms(bounds,atomic,n,[0,1,2,3,4]);
 }
+function effectiveLattice(frame,parent){
+ const n=frame.types.length, lengths=frame.bounds.map(b=>b[1]-b[0]);
+ const basis=parent==='FCC'?4:parent==='BCC'?2:0;
+ check(basis>0,'Choose FCC or BCC.');
+ const a=Math.cbrt(basis*lengths.reduce((x,y)=>x*y,1)/n);
+ check(finite(a)&&a>0,'Invalid snapshot lattice parameter.');
+ return a;
+}
 function matrix(frame,parent,a,shell,expected){
  const {xyz,types,bounds}=frame, n=types.length, spec=SHELLS[parent]?.[shell-1];
+ if(a==null)a=effectiveLattice(frame,parent);
  check(spec&&finite(a)&&a>0,'Choose FCC/BCC, shell 1–3 and a positive lattice parameter.');
+ const inferred=effectiveLattice(frame,parent);
  const [factor,z]=spec,lo=factor*a*.95,hi=factor*a*1.05,lo2=lo*lo,hi2=hi*hi;
  const lengths=bounds.map(b=>b[1]-b[0]);check(lengths.every(l=>l>2*hi),'The shell must fit strictly within half of every periodic box dimension.');
  const counts=new Map();for(const t of types)counts.set(t,(counts.get(t)||0)+1);
@@ -85,10 +95,10 @@ function matrix(frame,parent,a,shell,expected){
   }
   check(degree===z,'Shell '+shell+' is not resolved at all sites: expected '+z+' '+parent+' neighbors within ±5% of '+(factor*a).toFixed(4)+' Å, found '+degree+'.');
  }
- return {species,counts:Object.fromEntries(counts),coordination:z,radius:a*factor,
+ return {species,counts:Object.fromEntries(counts),coordination:z,radius:a*factor,latticeParameterA:a,inferredLatticeParameterA:inferred,
   alpha:species.map((t,i)=>species.map((u,j)=>1-(pairs[i*m+j]/(counts.get(t)*z))/(counts.get(u)/n)))};
 }
-const api={parseDump,parseData,matrix};
+const api={parseDump,parseData,matrix,effectiveLattice};
 if(typeof module!=='undefined')module.exports=api;
 if(typeof root.postMessage==='function'&&!root.document)root.onmessage=async e=>{
  const {tasks,parent,a,shell}=e.data;
