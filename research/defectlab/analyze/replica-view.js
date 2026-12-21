@@ -178,7 +178,7 @@ function csroPanel(data,selection,into){
  if(Array.isArray(system.boundary)&&system.boundary.join(' ')!=='p p p'){panel.append(make('p','Bulk shell CSRO requires periodic boundaries in all three directions.','ra-muted'));return;}
  const tools=make('div',null,'ra-controls'), shell=select('Neighbor shell',[[1,'1st shell'],[2,'2nd shell'],[3,'3rd shell']],1);
  const parent=select('Parent lattice',[['','Choose lattice'],['FCC','FCC'],['BCC','BCC']],system.parent||'');
- const alatLabel=make('label','Lattice parameter (Å)','ra-field'),alat=make('input');alat.type='number';alat.min='0.01';alat.step='any';alat.placeholder='e.g. 3.52';if(Number.isFinite(system.latticeParameterA))alat.value=system.latticeParameterA;alatLabel.append(alat);
+ const alatLabel=make('label','Lattice parameter override (Å)','ra-field'),alat=make('input');alat.type='number';alat.min='0.01';alat.step='any';alat.placeholder='Auto from snapshot';alatLabel.append(alat);
  const mode=select('Structures',[['final','Final states'],['all','Final + evolution']],'all');
  const run=button('Calculate CSRO',calculate,true),stop=button('Cancel',()=>{activeToken++;worker?.terminate();worker=null;run.disabled=false;stop.hidden=true;status.textContent='Calculation canceled.';});
  stop.hidden=true;const status=make('p','','ra-muted'),output=make('div');
@@ -189,16 +189,16 @@ function csroPanel(data,selection,into){
  status.textContent=finalNum+' verified stage-end structure'+(finalNum===1?'':'s')+' · '+files.filter(f=>!f.final).length+' earlier snapshot'+(files.filter(f=>!f.final).length===1?'':'s')+' available. Shell distances must match the selected parent within ±5%.';
  let activeToken=0;
  function calculate(){
-  if(!['FCC','BCC'].includes(parent.s.value)||!(Number(alat.value)>0)){status.textContent='Choose the parent lattice and enter its lattice parameter in Å.';return;}
+  if(!['FCC','BCC'].includes(parent.s.value)||(alat.value!==''&&!((alat.value===''?null:Number(alat.value))>0))){status.textContent='Choose the parent lattice and leave the override blank for automatic inference, or enter a positive value.';return;}
   const tasks=files.filter(f=>mode.s.value==='all'||f.final);
   if(!tasks.length){status.textContent='No stage-end structure was saved. Choose Final + evolution for the available snapshots.';return;}
-  calculatedSettings={parent:parent.s.value,latticeParameterA:Number(alat.value),shell:Number(shell.s.value),mode:mode.s.value};
-  const key=JSON.stringify([g.base,g.stage,selection.map(r=>r.id),parent.s.value,Number(alat.value),shell.s.value,mode.s.value]);
+  calculatedSettings={parent:parent.s.value,latticeParameterA:(alat.value===''?null:Number(alat.value)),nominalLatticeParameterA:system.latticeParameterA??null,latticeParameterMode:alat.value===''?'snapshot_volume':'manual',shell:Number(shell.s.value),mode:mode.s.value};
+  const key=JSON.stringify([g.base,g.stage,selection.map(r=>r.id),parent.s.value,(alat.value===''?null:Number(alat.value)),shell.s.value,mode.s.value]);
   if(cache.has(key)){renderFrames(cache.get(key),Number(shell.s.value),output);status.textContent='Loaded cached CSRO calculations for these structures.';return;}
   worker?.terminate();worker=null;output.replaceChildren();delete output.analysisProvenance;run.disabled=true;stop.hidden=false;
   const token=++activeToken,gen=generation,results=[];
   const currentShell=Number(shell.s.value);
-  try{worker=new Worker('csro-worker.js?v=0180');}catch(e){status.textContent='Browser worker could not start: '+e.message;run.disabled=false;stop.hidden=true;return;}
+  try{worker=new Worker('csro-worker.js?v=0194-csro');}catch(e){status.textContent='Browser worker could not start: '+e.message;run.disabled=false;stop.hidden=true;return;}
   status.textContent='Calculating '+tasks.length+' structures…';
   worker.onmessage=e=>{
    if(token!==activeToken||gen!==generation||!panel.isConnected)return;
@@ -207,14 +207,16 @@ function csroPanel(data,selection,into){
    if(m.type==='done'){worker?.terminate();worker=null;run.disabled=false;stop.hidden=true;cache.set(key,results);status.textContent=results.filter(x=>x.result).length+' of '+results.length+' structures validated.';renderFrames(results,currentShell,output);}
   };
   worker.onerror=e=>{if(gen!==generation||token!==activeToken)return;worker?.terminate();worker=null;run.disabled=false;stop.hidden=true;status.textContent='CSRO worker failed: '+(e.message||'Could not process snapshots.');};
-  worker.postMessage({tasks,parent:parent.s.value,a:Number(alat.value),shell:currentShell});
+  worker.postMessage({tasks,parent:parent.s.value,a:(alat.value===''?null:Number(alat.value)),shell:currentShell});
  }
  function renderFrames(frames,sh,output){
   output.replaceChildren();
-  output.analysisProvenance={...calculatedSettings,frames:frames.map(f=>({replica:f.id,attempt:f.attempt,final:f.final,error:f.error??null}))};output.classList.add('ra-csro-output');
+  output.analysisProvenance={...calculatedSettings,frames:frames.map(f=>({replica:f.id,attempt:f.attempt,final:f.final,latticeParameterA:f.result?.latticeParameterA??null,inferredLatticeParameterA:f.result?.inferredLatticeParameterA??null,error:f.error??null}))};output.classList.add('ra-csro-output');
   const good=frames.filter(f=>f.result),errors=frames.filter(f=>f.error),finals=good.filter(f=>f.final);
   if(!good.length)output.append(make('p','No saved structure passed the shell validation.','warn'));
   if(good.length){
+   const parameters=good.map(f=>f.result.latticeParameterA),min=Math.min(...parameters),max=Math.max(...parameters);
+   output.append(make('p','Lattice parameter used: '+min.toFixed(5)+(max-min>1e-8?'–'+max.toFixed(5):'')+' Å · '+(calculatedSettings.latticeParameterMode==='manual'?'manual override':'inferred independently from each snapshot volume')+'.','ra-muted'));
    const species=[...new Set(good.flatMap(f=>f.result.species))].sort((a,b)=>a-b),labels=species.map(t=>label(system,t)),pair=(f,i,j)=>{
     const a=f.result.species.indexOf(species[i]),b=f.result.species.indexOf(species[j]);return a>=0&&b>=0?f.result.alpha[a][b]:NaN;
    };
@@ -224,7 +226,7 @@ function csroPanel(data,selection,into){
     const pairs=species.flatMap((_,i)=>species.slice(i).map((_,k)=>({i,j:i+k,name:labels[i]+' – '+labels[i+k]})));
     const records=pairs.map(p=>({...p,values:finals.map(f=>({id:f.id,y:pair(f,p.i,p.j)})).filter(v=>Number.isFinite(v.y))}));
     const K=window.SFKnowledge;
-    if(K)K.saveQuiet(K.csro({...data,rows:verified},calculatedSettings,records.map(p=>({pair:[species[p.i],species[p.j]],values:p.values,statistics:R.stats(p.values.map(v=>v.y))}))));
+    if(K)K.saveQuiet(K.csro({...data,rows:verified},{...calculatedSettings,finalLatticeParameters:finals.map(f=>({replica:f.id,latticeParameterA:f.result.latticeParameterA,inferredLatticeParameterA:f.result.inferredLatticeParameterA}))},records.map(p=>({pair:[species[p.i],species[p.j]],values:p.values,statistics:R.stats(p.values.map(v=>v.y))}))));
     const values=records.flatMap(p=>{const st=R.stats(p.values.map(v=>v.y));return p.values.map(v=>v.y).concat(st.n?[st.mean-(st.sd??0),st.mean+(st.sd??0)]:[]);});
     const axis=niceAxis(Math.min(0,...values),Math.max(0,...values)),lo=axis.min,hi=axis.max;
     const W=Math.max(650,records.length*90+100),H=310,L=80,B=220,T=20,step=(W-L-20)/records.length;
