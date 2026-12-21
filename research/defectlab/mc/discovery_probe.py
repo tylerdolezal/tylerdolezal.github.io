@@ -68,7 +68,7 @@ def range_from_costs(costs, ref, solute, temperature, index, points):
             'reverse_cost_eV':-dilute_solute,'site_costs_eV':costs,
             'padding_eV':padding,'lower_eV':lower,'upper_eV':upper,
             'delta_mu_eV':{str(ref):0.,str(solute):value},
-            'geometry':'fixed original bulk coordinates and volume; no relaxation; production uses original chemistry'}
+            'geometry':'fixed probe coordinates and volume; production uses original chemistry'}
 
 
 def main(request_path, output):

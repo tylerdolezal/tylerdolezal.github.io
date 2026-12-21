@@ -27,6 +27,7 @@ function confidence(r){
  const result=(level,reason)=>({level,label:labels[level],reason});
  if(!valid(r)||!fullModel(r.model))return result(0,'Complete potential and input fingerprints are required for numeric reuse.');
  const o=r.observations;
+ if(r.model.initial_relaxation_policy&&(!o.initial_relaxation||o.initial_relaxation.policy!==r.model.initial_relaxation_policy||o.initial_relaxation.status!=='converged'||!o.initial_relaxation.relaxed_structure_sha256))return result(0,'Shared relaxation provenance missing or unconverged.');
  if(r.kind==='sgc_known'){
   const keys=Object.keys(o.delta_mu_eV??{}), x=knownFractions(o);
   if(!['stationarity_screen_pass','execution_verified_only'].includes(r.quality)||!completeReplicas(o)||!finiteMu(o,keys)||keys.length<2||!fractions(x,keys)||!Number.isFinite(o.temperature_K)||o.temperature_K<=0)return result(0,'Incomplete independent replicas or missing/invalid thermodynamic observations.');
@@ -70,7 +71,7 @@ async function identify(p){
  const hashes=Object.fromEntries(await Promise.all(entries.filter(([,v])=>v!=null).map(async([k,v])=>[k,await hash(v)])));
  return {family:'LAMMPS',pair_style:manual.pair_style,files:manual.files,atom_type_mapping:manual.atom_type_mapping,fingerprints:hashes};
 }
-const model=(m,f={})=>({family:m?.family??'Unknown',pair_style:m?.pair_style??null,files:m?.files??[],atom_type_mapping:m?.atom_type_mapping??[],fingerprints:fingerprints(Object.keys(f).length?f:m?.fingerprints)});
+const model=(m,f={})=>({family:m?.family??'Unknown',pair_style:m?.pair_style??null,files:m?.files??[],atom_type_mapping:m?.atom_type_mapping??[],fingerprints:fingerprints(Object.keys(f).length?f:m?.fingerprints),...(m?.initial_relaxation_policy?{initial_relaxation_policy:m.initial_relaxation_policy}:{})});
 const fromMeta=m=>m?.energy_model??(m?.design?.potential?.manual?{family:'LAMMPS',...m.design.potential.manual}:null);
 const system=(s={})=>({typeMap:s.typeMap??{},atomCount:s.atomCount??null,geometry:s.geometry??null,parent:s.parent??null,latticeParameterA:s.latticeParameterA??null,boundary:s.boundary??null});
 async function record(kind,fields){
@@ -110,11 +111,11 @@ async function calibration(d){
  if(!d.certified||!d.raw)return null;const r=d.raw;
  const m=model(r.energy_model,r.input_sha256);
  return record('sgc_calibration',{quality:'composition_confirmed',model:m,system:system({typeMap:r.element_by_type,atomCount:r.active_atom_count,geometry:r.configuration?.geometry??(r.calibration_type?'bulk':null),parent:r.configuration?.parent,latticeParameterA:r.configuration?.lattice_parameter,boundary:r.cell?.pbc}),
-  observations:{temperature_K:r.temperature_K,reference_type:r.reference_type,target_fractions:r.target_fractions,delta_mu_eV:r.delta_mu_eV,mean_fractions:r.best_candidate.mean_fractions,uncertainty_half_width:r.best_candidate.uncertainty_half_width,composition_tolerance:r.composition_tolerance,relaxation_status:r.initial_relaxation?.status??null,calibration_type:r.calibration_type??null,confirmations:r.best_candidate.confirmation_count,move_families:r.move_families??[],lammps_version:r.cell?.lammps_version??null,source:{seed:d.config?.sampling?.seed??null,records:r.records.map(q=>({iteration:q.iteration,delta_mu_eV:q.delta_mu_eV,mean_fractions:q.mean_fractions??null,score:q.max_error_with_uncertainty??null}))}}});
+  observations:{temperature_K:r.temperature_K,reference_type:r.reference_type,target_fractions:r.target_fractions,delta_mu_eV:r.delta_mu_eV,mean_fractions:r.best_candidate.mean_fractions,uncertainty_half_width:r.best_candidate.uncertainty_half_width,composition_tolerance:r.composition_tolerance,relaxation_status:r.initial_relaxation?.status??null,initial_relaxation:r.initial_relaxation??null,calibration_type:r.calibration_type??null,confirmations:r.best_candidate.confirmation_count,move_families:r.move_families??[],lammps_version:r.cell?.lammps_version??null,source:{seed:d.config?.sampling?.seed??null,records:r.records.map(q=>({iteration:q.iteration,delta_mu_eV:q.delta_mu_eV,mean_fractions:q.mean_fractions??null,score:q.max_error_with_uncertainty??null}))}}});
 }
 async function known(d,q,meta){
  if(!d.valid?.length)return null;
- return record('sgc_known',{quality:q.status==='verified'&&q.diagnostics.every(x=>x.pass)?'stationarity_screen_pass':'execution_verified_only',model:model(d.study?.energy_model??fromMeta(meta??d.metadata)),system:system(d.system),observations:{temperature_K:q.temperature,reference_type:q.reference,delta_mu_eV:q.mu,...(d.discovery?{discovery:d.discovery}:{}),late_composition_at_percent:q.composition,late_potential_eV_per_atom:q.potential,diagnostics:q.diagnostics,replicas:q.verified,expected:q.expected,active_types:q.types,active_atom_count:d.s.active_atom_count,atom_count:d.s.atom_count,source:{exportId:d.study?.exportId??null,seeds:d.valid.map(r=>r.result.summary.seed)}}});
+ return record('sgc_known',{quality:q.status==='verified'&&q.diagnostics.every(x=>x.pass)?'stationarity_screen_pass':'execution_verified_only',model:model(d.study?.energy_model??fromMeta(meta??d.metadata)),system:system(d.system),observations:{temperature_K:q.temperature,reference_type:q.reference,delta_mu_eV:q.mu,...(d.discovery?{discovery:d.discovery}:{}),...(d.initial_relaxation?{initial_relaxation:d.initial_relaxation}:{}),late_composition_at_percent:q.composition,late_potential_eV_per_atom:q.potential,diagnostics:q.diagnostics,replicas:q.verified,expected:q.expected,active_types:q.types,active_atom_count:d.s.active_atom_count,atom_count:d.s.atom_count,source:{exportId:d.study?.exportId??null,seeds:d.valid.map(r=>r.result.summary.seed)}}});
 }
 function canonicalData(data){
  const {g,rows}=data,valid=rows.filter(r=>r.eligible);
@@ -143,7 +144,7 @@ function seedFor(records,identity,condition){
   if(Object.values(mu).every(Number.isFinite))matches.push({r,mu,distance,level,source});
  }
  matches.sort((a,b)=>b.level-a.level||a.distance-b.distance||a.r.id.localeCompare(b.r.id));
- const m=matches[0];return m?{record_id:m.r.id,fingerprints:fingerprints(identity.fingerprints),temperature_K:c.temperature_K,reference_type:ref,target_fractions:target,delta_mu_eV:m.mu,source_fractions:m.source,source_kind:m.r.kind,confidence_level:m.level,ideal_mixing_adjustment:m.distance>0}:null;
+ const m=matches[0];return m?{record_id:m.r.id,initial_relaxation_policy:identity.initial_relaxation_policy,fingerprints:fingerprints(identity.fingerprints),temperature_K:c.temperature_K,reference_type:ref,target_fractions:target,delta_mu_eV:m.mu,source_fractions:m.source,source_kind:m.r.kind,confidence_level:m.level,ideal_mixing_adjustment:m.distance>0}:null;
 }
 // Binary discovery: only interpolate within an observed composition interval.
 // No extrapolation, cross-temperature reuse, or missing-fingerprint guessing.

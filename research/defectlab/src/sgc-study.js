@@ -48,23 +48,35 @@ function expand(s){
  return temperatures.flatMap(T=>vectors.map(v=>({temperature_K:T,...(cal?{target_fractions:v}:{delta_mu_eV:v})})));
 }
 function effective(s){if(!requested(s))return s;try{const first=expand(s)[0];return {...s,temperature_K:first.temperature_K,delta_mu_eV:first.delta_mu_eV??Object.fromEntries(s.active_types.map(t=>[t,0]))};}catch{return ['calibrate','probe','guided'].includes(s.sgcStudy?.mode)?{...s,delta_mu_eV:Object.fromEntries((s.active_types??[]).map(t=>[t,0]))}:s}}
+const POLICY='isotropic_zero_pressure_cg.v1';
+function eligibleBulk(design,metadata,stage){
+ const st=design?.structure, g=metadata?.geometry;
+ return design.protocol.length===1&&kinds.has(stage?.kind)&&!stage.pairRole&&
+ st?.atom_style==='atomic'&&st?.boundary?.join(' ')==='p p p'&&
+ (g==='bulk'||(!g&&stage.sgcStudy?.confirmBulk===true))&&
+ !metadata?.defect&&!metadata?.defect_inserted&&!metadata?.frozen_atom_ids?.length&&!metadata?.mechanical?.enabled&&
+ !Object.entries(st.counts??{}).some(([t,n])=>n>0&&!stage.active_types?.includes(+t));
+}
 function make(design,metadata,settings){
  const stages=design?.protocol??[],selected=stages.filter(requested);
+ if(!selected.length&&settings&&stages.length===1&&eligibleBulk(design,metadata,stages[0]))selected.push(stages[0]);
  if(!selected.length)return null;
  if(selected.length!==1)throw Error('Configure only one SGC condition study per job.');
  const stage=selected[0],index=stages.indexOf(stage),o={...defaults(),...stage.sgcStudy},cal=o.mode==='calibrate',discovery=['probe','guided'].includes(o.mode);
  if(!kinds.has(stage.kind)||stage.pairRole||index!==stages.length-1||!stages.slice(0,index).every(s=>s.kind==='minimization'))throw Error('SGC studies require one final SGC or C+SGC stage, with only optional preceding minimization.');
- const list=expand(stage);
+ const list=expand(stage)??[{temperature_K:stage.temperature_K,delta_mu_eV:stage.delta_mu_eV}];
  const replicas=settings?.replicas;if(!Number.isSafeInteger(replicas)||replicas<1||replicas>20)throw Error('Choose 1–20 independent replicas per condition.');
  if(discovery){
-  if(index!==0)throw Error('Discovery uses the imported fixed geometry; remove preceding stages. Relax the structure separately if needed.');
+  if(design.structure?.atom_style!=='atomic')throw Error('Discovery requires atomic bulk.');
+  if(index!==0)throw Error('Discovery automatically relaxes the initial bulk geometry; remove preceding stages.');
   const g=metadata?.geometry;
   if((g&&g!=='bulk')||metadata?.defect_inserted||metadata?.defect||metadata?.frozen_atom_ids?.length||metadata?.mechanical?.enabled||(!g&&!o.confirmBulk))throw Error('Energy-probe and library-guided discovery require a defect-free bulk configuration. Confirm manual bulk if needed.');
   if(design.structure?.boundary?.join(' ')!=='p p p')throw Error('Discovery requires three periodic boundaries.');
   if(Object.entries(design.structure?.counts??{}).some(([t,n])=>n>0&&!stage.active_types.includes(+t)))throw Error('Discovery requires all occupied species in the substitutional pool.');
  }
  if(cal){
-  if(index!==0)throw Error('Calibration automatically performs one initial fixed-volume CG relaxation; remove preceding stages.');
+  if(design.structure?.atom_style!=='atomic')throw Error('Calibration requires atomic bulk.');
+  if(index!==0)throw Error('Calibration automatically performs one shared zero-pressure isotropic CG relaxation; remove preceding stages.');
   const g=metadata?.geometry;
   if((g&&g!=='bulk')||metadata?.defect_inserted||metadata?.defect||metadata?.frozen_atom_ids?.length||metadata?.mechanical?.enabled||(!g&&!o.confirmBulk))throw Error('Calibration requires a defect-free bulk configuration. Confirm manual bulk if needed.');
   if(design.structure?.boundary?.join(' ')!=='p p p')throw Error('Calibration requires three periodic boundaries.');
@@ -72,7 +84,7 @@ function make(design,metadata,settings){
   if(!Number.isInteger(replicas)||replicas<2||replicas>16)throw Error('Calibration requires 2–16 independent sampling replicas per condition.');
  }
  const mode=cal?'calibrate':'known',stageId=String(index+1).padStart(3,'0');
- return {schema:'simsforge.sgc-study.v1',mode,stageId,replicas,...(discovery?{discovery_mode:o.mode}:{}),conditions:list.map((v,i)=>{
+ return {schema:'simsforge.sgc-study.v1',mode,stageId,replicas,...(eligibleBulk(design,metadata,stage)?{initial_relaxation_policy:POLICY}:{}),...(discovery?{discovery_mode:o.mode}:{}),conditions:list.map((v,i)=>{
   const condition={id:'C'+String(i+1).padStart(3,'0'),...v};
   if(discovery)condition.discovery.confirm_manual_bulk=!!o.confirmBulk;
   if(cal)condition.calibration={schema:'simsforge.sgc-calibration-input.v1',ensemble:'fixed_volume',confirm_manual_bulk:!!o.confirmBulk,
@@ -85,6 +97,7 @@ function make(design,metadata,settings){
 }
 function resolveGuided(matrix,records,identity,knowledge){
  if(matrix?.discovery_mode!=='guided')return matrix;
+ if(matrix.initial_relaxation_policy)identity={...identity,initial_relaxation_policy:matrix.initial_relaxation_policy};
  const plans=new Map();
  for(const c of matrix.conditions){
   const d=c.discovery,T=c.temperature_K,key=String(T);
