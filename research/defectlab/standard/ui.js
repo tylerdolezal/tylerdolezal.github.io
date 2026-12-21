@@ -1,4 +1,4 @@
-const $=id=>document.getElementById(id),G=DLGeometry;let composition={Ni:100},model=null,timer,yaw=.35,pitch=.25,zoom=1,drag=null;const colors=['#79b3d0','#dfa061','#63b8a2','#b39acb','#d67c79','#b6c87b','#e1a8c4','#b0b9c7'];function el(tag,text,parent){let x=document.createElement(tag);x.textContent=text;parent.append(x);return x;}let ordered=[],order=100;
+const $=id=>document.getElementById(id),G=DLGeometry,slabLab=document.documentElement.dataset.lab==='slab',labKey=slabLab?'slablab':'standard',labName=slabLab?'slabLab':'crystalLab';let composition={Ni:100},model=null,timer,yaw=.35,pitch=.25,zoom=1,drag=null;const colors=['#79b3d0','#dfa061','#63b8a2','#b39acb','#d67c79','#b6c87b','#e1a8c4','#b0b9c7'];function el(tag,text,parent){let x=document.createElement(tag);x.textContent=text;parent.append(x);return x;}let ordered=[],order=100;
 let referenceKey=null;
 function updateReference(force=false){
  const parent=$('parent').value, proto=$('prototype').value;
@@ -74,7 +74,8 @@ function normalizeComposition(){let keys=Object.keys(composition);allocate(keys,
 function prepareComposition(){let keys=Object.keys(composition);if(!keys.includes(balanceElement))balanceElement=keys.slice().sort((a,b)=>composition[b]-composition[a])[0];if(keys.length<=2||compositionMode!=='independent')normalizeComposition();}
 function adjustComposition(e,v){let keys=Object.keys(composition),others=keys.filter(k=>k!==e);v=Math.round(Math.max(0,Math.min(100,v))*100)/100;if(keys.length===1){composition[e]=100;return;}if(keys.length===2){composition[e]=v;composition[others[0]]=Math.round((100-v)*100)/100;return;}if(compositionMode==='independent'){composition[e]=v;return;}if(compositionMode==='balance'){if(e===balanceElement)return;let fixed=others.filter(k=>k!==balanceElement).reduce((a,k)=>a+composition[k],0);composition[e]=Math.min(v,Math.round((100-fixed)*100)/100);composition[balanceElement]=Math.round((100-fixed-composition[e])*100)/100;return;}composition[e]=v;allocate(others,100-v,others.map(k=>composition[k]));}
 
-function parentChange(){let p=$('parent').value;$('prototype').replaceChildren(new Option('Random substitutional',''));G.prototypes[p].forEach(x=>$('prototype').add(new Option(x,x)));chemistry();schedule();}function settings(){return {...Object.fromEntries(['mode','parent','prototype','plane'].map(k=>[k,$(k).value])),...Object.fromEntries(['a','ratio','nx','ny','nz','layers','frozen','vacuum','seed'].map(k=>[k,+$(k).value])),composition:{...composition},species:[...ordered],order:order/100}}function updateSurfaceOptions(){
+function parentChange(){let p=$('parent').value;$('prototype').replaceChildren(new Option('Random substitutional',''));G.prototypes[p].forEach(x=>$('prototype').add(new Option(x,x)));chemistry();schedule();}function settings(){return {...Object.fromEntries(['parent','prototype','plane'].filter(k=>$(k)).map(k=>[k,$(k).value])),mode:slabLab?'slab':'bulk',...Object.fromEntries(['a','ratio','nx','ny','nz','layers','frozen','vacuum','seed'].filter(k=>$(k)).map(k=>[k,+$(k).value])),nz:slabLab?1:+$('nz').value,composition:{...composition},species:[...ordered],order:order/100}}function updateSurfaceOptions(){
+ if(!slabLab)return;
  const parent=$('parent').value,proto=$('prototype').value,plane=$('plane'),previous=plane.value;
  const options=[...G.surfaces[parent]];
  if(['L10','D022'].includes(proto))options.push({id:'001',label:'(001) · Tetragonal axis'});
@@ -86,20 +87,153 @@ function parentChange(){let p=$('parent').value;$('prototype').replaceChildren(n
  }
  $('surfaceNote').textContent=proto?'Indices refer to the parent lattice; ordered slabs may require larger in-plane repeats.':'Low-index planes; z is the surface normal.';
 }
-function schedule(){clearTimeout(timer);let slab=$('mode').value==='slab';$('surface').hidden=!slab;$('nz').hidden=slab;$('repeatLabel').textContent=slab?'In-plane repeats (x, y)':'Supercell repeats (x, y, z)';$('ratioWrap').hidden=!($('parent').value==='HCP'||['L10','D022'].includes($('prototype').value));$('ratioLabel').textContent=$('prototype').value==='D022'?'Axial ratio (c/2a)':'Axial ratio (c/a)';updateSurfaceOptions();$('frozen').max=+$('layers').value-1;$('frozen').value=Math.min(+$('frozen').value,+$('frozen').max);$('layerLabel').textContent=$('layers').value+' planes';$('freezeLabel').textContent=$('frozen').value+' planes';$('bc').textContent=slab?'Periodic x/y; nonperiodic z.':'Periodic x/y/z.';for(let k of ['data','meta','next','crystallab-diffusion'])if($(k))$(k).disabled=true;$('stats').textContent='Updating configuration…';timer=setTimeout(build,180);}function build(){try{let c=settings();model=G.generate(c);let m=model.metadata;if(c.mode==='slab')$('layerLabel').textContent=c.layers+' planes · '+m.atomic_span.toFixed(2)+' Å atomic span';$('stats').textContent=`${m.count.toLocaleString()} atoms\nBox (Å): ${model.dims.map(v=>v.toFixed(2)).join(' × ')}\nFrozen atoms: ${m.frozen_atom_ids.length}\nRealized composition: ${Object.entries(m.composition).map(([e,n])=>e+' '+(100*n/m.count).toFixed(3)+' at%').join(' · ')}`;if(c.mode==='slab')$('stats').textContent+=`\nSurface: ${$('plane').selectedOptions[0].textContent}\nAtomic slab span: ${m.atomic_span.toFixed(2)} Å`;if(c.prototype)$('stats').textContent+=`\nRequested order: ${(100*m.requested_order).toFixed(1)}% · Realized: ${(100*m.realized_order).toFixed(2)}%`;$('legend').replaceChildren();model.elements.forEach((e,i)=>{let x=el('span',e+'  ', $('legend'));x.style.color=colors[i%colors.length];x.style.fontWeight='bold'});for(let k of ['data','meta','next','crystallab-diffusion'])if($(k))$(k).disabled=false;}catch(e){model=null;$('stats').textContent=e.message;$('legend').replaceChildren()}draw();}
-function draw(){let canvas=$('view'),dp=devicePixelRatio,w=canvas.width=canvas.clientWidth*dp,h=canvas.height=canvas.clientHeight*dp,ctx=canvas.getContext('2d');if(!model)return;let scale=.83*Math.min(w,h)/Math.hypot(...model.dims)*zoom,pts=[],stride=Math.max(1,Math.ceil(model.atoms.length/12000));function project(p){let [a,b,z]=p.map((v,j)=>v-model.dims[j]/2),x=a*Math.cos(yaw)-b*Math.sin(yaw),y=a*Math.sin(yaw)+b*Math.cos(yaw);return [w/2+x*scale,h/2+(y*Math.sin(pitch)-z*Math.cos(pitch))*scale,y*Math.cos(pitch)+z*Math.sin(pitch)];}for(let i=0;i<model.atoms.length;i+=stride){let atom=model.atoms[i];pts.push([...project(atom.p),atom]);}pts.sort((a,b)=>a[2]-b[2]);let r=Math.max(.65*dp,Math.min(12*dp,model.metadata.lattice_parameter*scale*+$('radius').value));for(let [x,y,z,a] of pts){ctx.globalAlpha=.65+.35*(z/Math.hypot(...model.dims)+.5);ctx.fillStyle=a.fixed?'#9aa2aa':colors[model.elements.indexOf(a.element)%colors.length];ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#142333';ctx.lineWidth=.45*dp;ctx.stroke();}ctx.globalAlpha=1;ctx.strokeStyle='#b6c9dc88';for(let i=0;i<8;i++)for(let j=0;j<3;j++)if(!(i&(1<<j))){let a=project(model.dims.map((v,k)=>i&(1<<k)?v:0)),b=project(model.dims.map((v,k)=>(i|(1<<j))&(1<<k)?v:0));ctx.beginPath();ctx.moveTo(...a.slice(0,2));ctx.lineTo(...b.slice(0,2));ctx.stroke();}}
-$('view').onpointerdown=e=>{drag=[e.clientX,e.clientY];$('view').setPointerCapture(e.pointerId)};$('view').onpointermove=e=>{if(drag){yaw-=(e.clientX-drag[0])*.01;pitch+=(e.clientY-drag[1])*.01;drag=[e.clientX,e.clientY];draw()}};$('view').onpointerup=$('view').onpointercancel=()=>drag=null;$('view').addEventListener('wheel',e=>{e.preventDefault();zoom=Math.max(.25,Math.min(8,zoom*Math.exp(-e.deltaY*.001)));draw()},{passive:false});$('resetView').onclick=()=>{yaw=.35;pitch=.25;zoom=1;draw()};$('radius').oninput=draw;function save(text,name){let u=URL.createObjectURL(new Blob([text])),a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}$('data').onclick=()=>save(model.data(),'structure.data');$('meta').onclick=()=>save(JSON.stringify(model.metadata,null,2),'defectlab.json');$('next').onclick=async()=>{try{if(SF.guided&&model.metadata.geometry!=='bulk')throw Error('Quick Start requires a periodic bulk crystal. Choose Bulk crystal and try again.');await SF.transfer({schema_version:1,id:crypto.randomUUID(),data:new File([model.data()],'structure.data',{type:'text/plain'}),metadata:model.metadata});location.href=SF.href('simulation')}catch(e){alert(e.message)}};$('restoreLattice').onclick=()=>{updateReference(true);schedule()};$('parent').onchange=parentChange;$('prototype').onchange=()=>{ordered=[];order=100;if(['L10','D022'].includes($('prototype').value))$('ratio').value=1;chemistry();schedule()};for(let k of ['mode','plane','a','ratio','nx','ny','nz','layers','frozen','vacuum','seed'])$(k).oninput=schedule;window.addEventListener('resize',draw);parentChange();
-
-const draft=SF.read('standard');if(draft){$('parent').value=draft.parent;parentChange();$('prototype').value=draft.prototype;composition=draft.composition;ordered=draft.ordered;order=draft.order;compositionMode=draft.mode;balanceElement=draft.balance;chemistry();updateSurfaceOptions();SF.apply(document,draft.fields);schedule();}let lastDraft=JSON.stringify(draft);SF.setup(()=>{let d={parent:$('parent').value,prototype:$('prototype').value,composition,ordered,order,mode:compositionMode,balance:balanceElement,fields:SF.fields()};let j=JSON.stringify(d);if(j!==lastDraft){SF.write('standard',d);SF.pending();lastDraft=j;}});
-if(SF.guided){
-  const note=document.createElement('p');
-  note.textContent=SF.quickStart?'Quick Start · Build a fully periodic bulk crystal, then continue to the Simulation Designer.':'This Quick Start project is unavailable. Return to Quick Start to create or reopen a project.';
-  document.querySelector('main').prepend(note);
-  $('mode').value='bulk';$('mode').disabled=true;
-  schedule();
+let siteCatalog=null,siteSide='upper',siteVisible=true,siteFamilies=new Set();
+function invalidateSites(message='Slab changed. Find adsorption sites for this configuration.'){
+ if(!slabLab)return;
+ siteCatalog=null;siteFamilies.clear();$('siteResults').hidden=true;$('siteStatus').textContent=message;$('siteStatus').classList.remove('error');
+ $('downloadSites').disabled=true;$('generateSites').disabled=!model;
 }
-
-if(!SF.guided){
+function schedule(){
+ clearTimeout(timer);model=null;invalidateSites('Updating slab…');
+ $('ratioWrap').hidden=!($('parent').value==='HCP'||['L10','D022'].includes($('prototype').value));
+ $('ratioLabel').textContent=$('prototype').value==='D022'?'Axial ratio (c/2a)':'Axial ratio (c/a)';
+ updateSurfaceOptions();
+ if(slabLab){
+  $('frozen').max=+$('layers').value-1;$('frozen').value=Math.min(+$('frozen').value,+$('frozen').max);
+  $('layerLabel').textContent=$('layers').value+' planes';$('freezeLabel').textContent=$('frozen').value+' planes';
+ }
+ $('bc').textContent=slabLab?'Periodic x/y; nonperiodic z.':'Periodic x/y/z.';
+ for(let k of ['data','meta','next','crystallab-diffusion','generateSites'])if($(k))$(k).disabled=true;
+ $('stats').textContent='Updating configuration…';draw();timer=setTimeout(build,180);
+}
+function build(){
+ try{
+  const c=settings();model=G.generate(c);const m=model.metadata;
+  if(slabLab){
+   m.laboratory='slabLab';const raw=model.data;model.data=()=>raw().replace(/^CrystalLab /,'slabLab ');
+   $('layerLabel').textContent=c.layers+' planes · '+m.atomic_span.toFixed(2)+' Å atomic span';
+  }
+  $('stats').textContent=`${m.count.toLocaleString()} atoms
+Box (Å): ${model.dims.map(v=>v.toFixed(2)).join(' × ')}
+Frozen atoms: ${m.frozen_atom_ids.length}
+Realized composition: ${Object.entries(m.composition).map(([e,n])=>e+' '+(100*n/m.count).toFixed(3)+' at%').join(' · ')}`;
+  if(slabLab)$('stats').textContent+=`
+Surface: ${$('plane').selectedOptions[0].textContent}
+Atomic slab span: ${m.atomic_span.toFixed(2)} Å`;
+  if(c.prototype)$('stats').textContent+=`
+Requested order: ${(100*m.requested_order).toFixed(1)}% · Realized: ${(100*m.realized_order).toFixed(2)}%`;
+  $('legend').replaceChildren();model.elements.forEach((e,i)=>{let x=el('span',e+'  ',$('legend'));x.style.color=colors[i%colors.length];x.style.fontWeight='bold'});
+  for(let k of ['data','meta','next','crystallab-diffusion','generateSites'])if($(k))$(k).disabled=false;
+  if(slabLab)invalidateSites('Find candidate sites on the generated slab.');
+ }catch(e){model=null;$('stats').textContent=e.message;$('legend').replaceChildren();invalidateSites('Generate a valid slab first.')}
+ draw();
+}
+function siteStatus(message,error=false){$('siteStatus').textContent=message;$('siteStatus').classList.toggle('error',error);}
+function updateSiteVisibility(){
+ $('showSites').setAttribute('aria-pressed',String(siteVisible));$('hideSites').setAttribute('aria-pressed',String(!siteVisible));draw();
+}
+function renderSiteFilters(){
+ const host=$('siteFilters');host.replaceChildren();
+ const counts=new Map();
+ for(const site of siteCatalog.sites)counts.set(site.kind,(counts.get(site.kind)||0)+1);
+ for(const [kind,label] of Object.entries(SFAdsorption.labels)){
+  if(!counts.has(kind))continue;
+  const b=el('button','',host);b.type='button';b.setAttribute('aria-pressed','true');
+  const dot=el('span','',b);dot.className='site-dot';dot.style.background=SFAdsorption.colors[kind];
+  el('span',label+' · '+counts.get(kind).toLocaleString(),b);
+  b.onclick=()=>{if(siteFamilies.has(kind))siteFamilies.delete(kind);else siteFamilies.add(kind);b.setAttribute('aria-pressed',String(siteFamilies.has(kind)));draw();};
+ }
+}
+function initializeAdsorption(){
+ if(!slabLab)return;
+ const clear=()=>{invalidateSites('Search settings changed. Find sites again.');draw();};
+ $('siteSides').querySelectorAll('button').forEach(b=>b.onclick=()=>{
+  siteSide=b.dataset.side;$('siteSides').querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));clear();
+ });
+ $('siteHeightSlider').oninput=()=>{$('siteHeight').value=$('siteHeightSlider').value;clear();};
+ $('siteHeight').oninput=()=>{$('siteHeightSlider').value=$('siteHeight').value;clear();};
+ $('generateSites').onclick=()=>{
+  if(!model)return;
+  invalidateSites();try{
+   siteCatalog=SFAdsorption.scan(model,{repeats:[+$('nx').value,+$('ny').value],height_A:+$('siteHeight').value,surface:siteSide});
+   siteFamilies=new Set(siteCatalog.sites.map(s=>s.kind));siteVisible=true;renderSiteFilters();$('siteResults').hidden=false;$('downloadSites').disabled=false;
+   const faces=siteCatalog.faces.map(f=>(f.side==='upper'?'Upper':'Lower')+': '+f.site_count.toLocaleString()+(f.frozen?' (frozen face)':'')).join(' · ');
+   siteStatus(siteCatalog.sites.length.toLocaleString()+' candidates · '+faces+(siteCatalog.sites.length>16000?' · Preview sampled for performance.':''));
+   updateSiteVisibility();
+  }catch(e){siteStatus(e.message,true);draw();}
+ };
+ $('showSites').onclick=()=>{siteVisible=true;updateSiteVisibility();};
+ $('hideSites').onclick=()=>{siteVisible=false;updateSiteVisibility();};
+ $('downloadSites').onclick=async()=>{
+  if(!siteCatalog||!model)return;const catalog=siteCatalog,current=model;$('downloadSites').disabled=true;
+  try{
+   const data=current.data(),bytes=new TextEncoder().encode(data);
+   if(!crypto.subtle)throw Error('Open simsForge over HTTPS or localhost to fingerprint the host for export.');
+   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('');
+   if(catalog!==siteCatalog||current!==model)return;
+   save(JSON.stringify({...catalog,host_data_sha256:hash,host_data_filename:'structure.data',units:'angstrom'},null,2)+'\n','slablab-adsorption-sites.json');
+  }catch(e){siteStatus(e.message,true);}
+  finally{if(siteCatalog)$('downloadSites').disabled=false;}
+ };
+ $('topView').onclick=()=>{yaw=0;pitch=Math.PI/2;zoom=1;draw();};
+ $('bottomView').onclick=()=>{yaw=0;pitch=-Math.PI/2;zoom=1;draw();};
+}
+function draw(){
+ let canvas=$('view'),dp=devicePixelRatio,w=canvas.width=canvas.clientWidth*dp,h=canvas.height=canvas.clientHeight*dp,ctx=canvas.getContext('2d');if(!model)return;
+ let scale=.83*Math.min(w,h)/Math.hypot(...model.dims)*zoom,pts=[],stride=Math.max(1,Math.ceil(model.atoms.length/12000));
+ function project(p){let [a,b,z]=p.map((v,j)=>v-model.dims[j]/2),x=a*Math.cos(yaw)-b*Math.sin(yaw),y=a*Math.sin(yaw)+b*Math.cos(yaw);return [w/2+x*scale,h/2+(y*Math.sin(pitch)-z*Math.cos(pitch))*scale,y*Math.cos(pitch)+z*Math.sin(pitch)];}
+ for(let i=0;i<model.atoms.length;i+=stride){let atom=model.atoms[i];pts.push([...project(atom.p),atom,false]);}
+ if(slabLab&&siteCatalog&&siteVisible){
+  const visible=siteCatalog.sites.filter(s=>siteFamilies.has(s.kind)),step=Math.max(1,Math.ceil(visible.length/16000));
+  for(let i=0;i<visible.length;i+=step)pts.push([...project(visible[i].position_A),visible[i],true]);
+ }
+ pts.sort((a,b)=>a[2]-b[2]);let r=Math.max(.65*dp,Math.min(12*dp,model.metadata.lattice_parameter*scale*+$('radius').value));
+ for(let [x,y,z,a,site] of pts){
+  ctx.globalAlpha=site?1:.65+.35*(z/Math.hypot(...model.dims)+.5);ctx.fillStyle=site?SFAdsorption.colors[a.kind]:a.fixed?'#9aa2aa':colors[model.elements.indexOf(a.element)%colors.length];
+  ctx.beginPath();ctx.arc(x,y,site?Math.max(2.3*dp,r*.62):r,0,Math.PI*2);ctx.fill();
+  ctx.strokeStyle=site?'#f2f4f7':'#142333';ctx.lineWidth=(site ? .8 : .45)*dp;ctx.stroke();
+ }
+ ctx.globalAlpha=1;ctx.strokeStyle='#b6c9dc88';
+ for(let i=0;i<8;i++)for(let j=0;j<3;j++)if(!(i&(1<<j))){let a=project(model.dims.map((v,k)=>i&(1<<k)?v:0)),b=project(model.dims.map((v,k)=>(i|(1<<j))&(1<<k)?v:0));ctx.beginPath();ctx.moveTo(...a.slice(0,2));ctx.lineTo(...b.slice(0,2));ctx.stroke();}
+}
+$('view').onpointerdown=e=>{drag=[e.clientX,e.clientY];$('view').setPointerCapture(e.pointerId)};
+$('view').onpointermove=e=>{if(drag){yaw-=(e.clientX-drag[0])*.01;pitch+=(e.clientY-drag[1])*.01;drag=[e.clientX,e.clientY];draw()}};
+$('view').onpointerup=$('view').onpointercancel=()=>drag=null;
+$('view').addEventListener('wheel',e=>{e.preventDefault();zoom=Math.max(.25,Math.min(8,zoom*Math.exp(-e.deltaY*.001)));draw()},{passive:false});
+$('resetView').onclick=()=>{yaw=.35;pitch=.25;zoom=1;draw()};$('radius').oninput=draw;
+function save(text,name){let u=URL.createObjectURL(new Blob([text])),a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}
+$('data').onclick=()=>{if(model)save(model.data(),'structure.data')};
+$('meta').onclick=()=>{if(model)save(JSON.stringify(model.metadata,null,2),'defectlab.json')};
+$('next').onclick=async()=>{
+ try{
+  if(!model)throw Error('Generate a configuration first.');
+  if(SF.guided&&model.metadata.geometry!=='bulk')throw Error('Quick Start requires a periodic bulk crystal from crystalLab.');
+  // A new slab cannot inherit a GB-specific site manifest or its design draft.
+  const p={schema_version:1,id:crypto.randomUUID(),data:new File([model.data()],'structure.data',{type:'text/plain'}),metadata:model.metadata};
+  if(slabLab){const old=await DLStore.get();Object.assign(p,{mcSiteManifest:null,mcSiteManifestName:'',...(old?.draftDesign?{draftDesign:{...old.draftDesign,mcSiteManifest:null,mcSiteManifestName:''}}:{})});}
+  await SF.transfer(p);location.href=SF.href('simulation');
+ }catch(e){alert(e.message)}
+};
+$('restoreLattice').onclick=()=>{updateReference(true);schedule()};
+$('parent').onchange=parentChange;
+$('prototype').onchange=()=>{ordered=[];order=100;if(['L10','D022'].includes($('prototype').value))$('ratio').value=1;chemistry();schedule()};
+for(let k of ['plane','a','ratio','nx','ny','nz','layers','frozen','vacuum','seed'])if($(k))$(k).oninput=schedule;
+window.addEventListener('resize',draw);initializeAdsorption();parentChange();
+if(slabLab&&SF.guided)location.replace(SF.href('standard'));
+// Preserve existing slab drafts when migrating from the former combined builder.
+const former=SF.read('standard'),wasSlab=former?.fields?.some(f=>f.id==='mode'&&f.value==='slab');
+if(!SF.guided&&wasSlab&&!SF.read('slablab'))SF.write('slablab',former);
+const draft=SF.read(labKey);
+if(draft){$('parent').value=draft.parent;parentChange();$('prototype').value=draft.prototype;composition=draft.composition;ordered=draft.ordered;order=draft.order;compositionMode=draft.mode;balanceElement=draft.balance;chemistry();updateSurfaceOptions();for(const f of draft.fields??[]){if(!f.id||f.id==='mode')continue;const input=$(f.id);if(input){input.value=f.value;if(['checkbox','radio'].includes(input.type))input.checked=f.checked;}}schedule();}
+const draftValue=()=>({parent:$('parent').value,prototype:$('prototype').value,composition,ordered,order,mode:compositionMode,balance:balanceElement,fields:SF.fields().filter(f=>!['siteHeight','siteHeightSlider'].includes(f.id))});
+let lastDraft=JSON.stringify(draftValue());if(!draft){SF.write(labKey,draftValue());SF.pending();}
+if(!SF.guided)DLStore.get().then(active=>{if(active?.metadata?.geometry&&active.metadata.geometry!==(slabLab?'slab':'bulk')&&SF.read('lab')===labKey)SF.pending();}).catch(()=>{});
+SF.setup(()=>{let d=draftValue(),j=JSON.stringify(d);if(j!==lastDraft){SF.write(labKey,d);SF.pending();lastDraft=j;}});
+if(SF.guided&&!slabLab){
+ const note=document.createElement('p');note.textContent=SF.quickStart?'Quick Start · Build a fully periodic bulk crystal, then continue to the Simulation Designer.':'This Quick Start project is unavailable. Return to Quick Start to create or reopen a project.';
+ document.querySelector('main').prepend(note);
+}
+if(!SF.guided&&!slabLab){
  const b=document.createElement('button');b.type='button';b.id='crystallab-diffusion';b.textContent='Explore in diffusionLab';b.disabled=$('next').disabled||!model;$('next').after(b);
  b.onclick=async()=>{try{
   if(!model)throw Error('Generate a crystal before opening diffusionLab.');
