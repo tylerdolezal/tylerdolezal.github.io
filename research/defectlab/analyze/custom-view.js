@@ -1,6 +1,7 @@
 /* Rendering for supported custom-run result sets. No uploads, computation, or persistence. */
 (() => {
 'use strict';
+const A=window.SFPlotAxes;
 const $=id=>document.getElementById(id), NS='http://www.w3.org/2000/svg';
 const make=(tag,text)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;return n;};
 const fmt=(n,digits=6)=>new Intl.NumberFormat(undefined,{maximumSignificantDigits:digits}).format(n);
@@ -33,26 +34,16 @@ function chart(r,relative=false){
  const heading=yLabel+' vs. '+xLabel.toLowerCase();
  fig.append(make('figcaption',heading));
  const el=(tag,attrs={},label)=>{const n=document.createElementNS(NS,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);if(label!=null)n.textContent=label;return n;};
- const svg=el('svg',{viewBox:'0 0 420 214',class:'analysis-plot',role:'img','aria-label':heading});
- const a=85,b=409,t=16,u=164;
- let low=full[0].y-ref,high=low;
+ let low=full[0].y-ref,high=low,xmin=Infinity,xmax=-Infinity;
  if(Number.isFinite(r.target)){low=Math.min(low,r.target);high=Math.max(high,r.target);}
- for(const p of full){low=Math.min(low,p.y-ref);high=Math.max(high,p.y-ref);}
- const spread=high-low,pad=spread>0?.08*spread:Math.max(0.01,.00001*Math.abs(high));
- low-=pad;high+=pad;
- if(r.unit==='at.%'){low=Math.max(0,low);high=Math.min(100,high);}
- const xmin=full[0].x,xmax=full.at(-1).x;
- const px=x=>xmin===xmax?(a+b)/2:a+(b-a)*(x-xmin)/(xmax-xmin),py=y=>u-(u-t)*(y-ref-low)/(high-low);
- for(let i=0;i<=4;i++){
-  const tick=low+(high-low)*i/4,y=u-(u-t)*i/4;
-  svg.append(el('line',{class:'plot-grid',x1:a,x2:b,y1:y,y2:y}),el('text',{x:a-6,y:y+4,'text-anchor':'end'},
-    Math.abs(tick)>=1e6||Math.abs(tick)>0&&Math.abs(tick)<.0001?tick.toExponential(2):fmt(tick,7)));
- }
- svg.append(el('path',{class:'axis',d:'M'+a+' '+t+'V'+u+'H'+b,fill:'none'}));
- const xt=xmin===xmax?[xmin]:[xmin,isNeb?.25:Math.round((xmin+xmax)/2),...(isNeb?[.5,.75]:[]),xmax];
- for(const x of new Set(xt))svg.append(el('text',{x:px(x),y:u+18,'text-anchor':x===xmax&&xmin!==xmax?'end':x===xmin&&xmin!==xmax?'start':'middle'},fmt(x,isNeb?3:10)));
+ for(const p of full){low=Math.min(low,p.y-ref);high=Math.max(high,p.y-ref);xmin=Math.min(xmin,p.x);xmax=Math.max(xmax,p.x);}
+ const integerY=r.type==='occupancy';
+ const ya=A.axis(low,high,{bounds:A.unitBounds(r.unit),includeZero:relative||isNeb,integer:integerY,nonnegative:integerY});
+ const xa=A.axis(xmin,xmax,{bounds:isNeb?[0,1]:null,integer:A.countAxis(xLabel),nonnegative:!isNeb});
+ const g=A.layout(xa,ya,yLabel,xLabel),{W,H,left:a,right:b,px,py:scaleY}=g,py=y=>scaleY(y-ref);
+ const svg=el('svg',{viewBox:'0 0 '+W+' '+H,class:'analysis-plot sf-scientific-plot',role:'img','aria-label':heading,xmlns:NS,style:'min-width:400px'});
+ A.axes(svg,xa,ya,g,{xLabel,yLabel});
  if(Number.isFinite(r.target))svg.append(el('line',{class:'target',x1:a,x2:b,y1:py(r.target),y2:py(r.target)}));
- svg.append(el('text',{x:(a+b)/2,y:207,'text-anchor':'middle'},xLabel));
  const points=series(full);
  const xy=(x,y)=>px(x).toFixed(2)+','+py(y).toFixed(2);
  const line=points.map((p,i)=>r.step&&i?xy(p.x,points[i-1].y)+' '+xy(p.x,p.y):xy(p.x,p.y)).join(' ');
@@ -165,7 +156,7 @@ function renderMC(r,into){
  into.append(headline,box(metrics),label,plot,make('p',r.note+' A trace is a sampling diagnostic, not a free energy or proof of equilibration.'));
  if(r.composition)renderComposition(r,into);
  if(r.occupancy)into.append(make('h3','Interstitial occupancy'),chart({type:'occupancy',
-  yLabel:r.interstitial+' atoms on fixed sites',symbol:'N',unit:'atoms',step:true,points:r.occupancy}));
+  yLabel:r.interstitial+' occupancy (atoms)',symbol:'N',unit:'atoms',step:true,points:r.occupancy}));
 }
 function download(file){
  const url=URL.createObjectURL(file),a=make('a');a.href=url;a.download=file.name;document.body.append(a);a.click();a.remove();
@@ -277,4 +268,5 @@ async function select(){
 $('resultCase').onchange=select;
 window.SFCustomView={clear,display};
 })();
+
 

@@ -1,6 +1,7 @@
 /* Render metadata-driven study analysis without asking the user for duplicate settings. */
 (() => {
 'use strict';
+const A=window.SFPlotAxes;
 const $=id=>document.getElementById(id);
 const ns='http://www.w3.org/2000/svg';
 const make=(tag,value,cls)=>{const n=document.createElement(tag);if(value!=null)n.textContent=value;if(cls)n.className=cls;return n};
@@ -22,18 +23,13 @@ function samplePoints(rows){
 function plot(r){
  const rows=r.trace.rows,heading=r.id+' · Warren–Cowley α vs MC sweep';
  const f=make('figure');f.append(make('figcaption',heading));
- const s=svgEl('svg',{viewBox:'0 0 530 212',role:'img','aria-label':heading,class:'study-plot'});
  const xlo=rows[0].sweep,xhi=rows.at(-1).sweep;
  let min=r.trace.mean,max=min;for(const q of rows){min=Math.min(min,q.alpha);max=Math.max(max,q.alpha)}
- const pad=(max-min)*.09||.05;min-=pad;max+=pad;
- const x=v=>xlo===xhi?295:72+445*(v-xlo)/(xhi-xlo),y=v=>166-146*(v-min)/(max-min);
- for(let i=0;i<5;i++){
-  const v=min+(max-min)*i/4;
-  s.append(svgEl('line',{x1:72,x2:517,y1:y(v),y2:y(v),class:'plot-grid'}),svgEl('text',{x:65,y:y(v)+5,'text-anchor':'end'},fmt(v,4)));
- }
- s.append(svgEl('path',{class:'axis',d:'M72 20V166H517',fill:'none'}),svgEl('line',{x1:72,x2:517,y1:y(r.trace.mean),y2:y(r.trace.mean),class:'target'}));
- for(const a of new Set([xlo,Math.round((xlo+xhi)/2),xhi]))s.append(svgEl('text',{x:x(a),y:186,'text-anchor':xlo===xhi?'middle':a===xhi?'end':a===xlo?'start':'middle'},formatInt(a)));
- s.append(svgEl('text',{x:295,y:205,'text-anchor':'middle'},'MC sweep'));
+ const xa=A.axis(xlo,xhi,{integer:true,nonnegative:true}),ya=A.axis(min,max,{includeZero:true,target:10});
+ const xLabel='MC sweep',yLabel='Warren–Cowley α',g=A.layout(xa,ya,yLabel,xLabel),{W,H,left,right,px:x,py:y}=g;
+ const s=svgEl('svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':heading,class:'study-plot sf-scientific-plot',xmlns:ns,style:'min-width:400px'});
+ A.axes(s,xa,ya,g,{xLabel,yLabel,zero:true});
+ s.append(svgEl('line',{x1:left,x2:right,y1:y(r.trace.mean),y2:y(r.trace.mean),class:'target'}));
  if(rows.length===1)s.append(svgEl('circle',{class:'plot-dot',cx:x(xlo),cy:y(rows[0].alpha),r:4}));
  else s.append(svgEl('polyline',{class:'trace',points:samplePoints(rows).map(q=>x(q.sweep).toFixed(2)+','+y(q.alpha).toFixed(2)).join(' ')}));
  f.append(s,make('p','Dashed line: this replica’s mean. Only saved post-burn-in samples are plotted.'));
@@ -87,3 +83,4 @@ function render(x){
 function clear(){$('studyOutput').hidden=true;$('studyContent').replaceChildren();$('studyMetadata').textContent='';}
 window.SFResearchView={render,clear};
 })();
+

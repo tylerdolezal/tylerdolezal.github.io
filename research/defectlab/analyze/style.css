@@ -68,7 +68,6 @@ header div,main{max-width:1260px}
 .ra-key:before{content:"";width:18px;height:3px;background:#91a7ad;display:inline-block;border-radius:2px}
 .ra-key.average:before{background:var(--ra-teal)}
 .ra-key.spread:before{height:9px;background:#267d8329}
-.ra-unit{margin-left:auto}
 #customOutput .ra-chart .ra-chart-note{min-height:32px;margin:8px 0 0;font-size:11px;color:#62737d}
 .ra-panel{padding:17px 18px 18px;border:1px solid var(--ra-border);border-radius:10px;margin:15px 0}
 .ra-heading h3{color:var(--ra-ink);font-size:17px!important;margin:0 0 4px!important}
@@ -107,3 +106,8 @@ header div,main{max-width:1260px}
 .sgc-state.good{color:#478568}.sgc-state.bad{color:#b84d48}
 .sgc-provenance{white-space:pre-wrap;overflow-wrap:anywhere}
 .sgc-dashboard .ra-panel{margin-bottom:20px}
+
+
+/* Keep the labels legible on small screens; the plot can scroll rather than overlap. */
+figure:has(>svg.sf-scientific-plot){overflow-x:auto}
+svg.sf-scientific-plot{display:block;width:100%;height:auto;overflow:hidden}

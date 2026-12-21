@@ -50,7 +50,7 @@ function knownPanel(d,into){
  comp.body.append(make('p','Reference: '+lab(s.reference_type)+' (Δμ = 0). '+mapText(s.delta_mu_eV,system.typeMap,s.reference_type)+'. Composition uses the '+s.active_atom_count+' active atoms, not spectators.'),table(['Species','Δμ (eV)','Initial (at.%)','Final (at.%)','Late mean (at.%) ± SD'],active.map(t=>[lab(t),fmt(s.delta_mu_eV[t]),fmt(100*s.type_populations_initial[t]/s.active_atom_count),plus(agg(q=>q.compAt(t,q.n))),plus(agg(q=>q.late(x=>q.compAt(t,x))))])),popPlots);
  function draw(){
   const r=scope.s.value==='all'?valid:rows.filter(x=>x.id===scope.s.value&&x.result),w=Math.max(1,Math.min(Number(win.max),Math.trunc(Number(win.value)||1)));win.value=w;
-  plots.replaceChildren(overlay(r,(q,x)=>q.potential[x]/q.summary.atom_count,'Semi-grand potential Y = U − Σ ΔμᵢNᵢ','eV/atom',tag+'_semi_grand_potential','Accepted state after each attempted move. Chemical potentials are relative to the selected reference.'),
+  plots.replaceChildren(overlay(r,(q,x)=>q.potential[x]/q.summary.atom_count,'Semi-grand potential Y = U − Σ ΔμᵢNᵢ','eV/atom',tag+'_semi_grand_potential','Accepted state after each attempted move. Chemical potentials are relative to the selected reference.',{yLabel:'Semi-grand potential Y (eV/atom)'}),
    overlay(r,(q,x)=>q.energy[x]/q.summary.atom_count,'Potential energy U','eV/atom',tag+'_potential_energy','Potential energy alone does not establish SGC convergence.'),
    overlay(r,(q,x)=>q.acceptance('sgc',x,w),'SGC transmutation acceptance','%',tag+'_sgc_acceptance','Trailing '+w+' total-attempt window; denominator includes SGC proposals only.',{bounded:[0,100]}));
   if(s.kind==='hybrid_c_sgc')plots.append(overlay(r,(q,x)=>q.acceptance('canonical',x,w),'Canonical swap acceptance','%',tag+'_canonical_acceptance','Trailing '+w+' total-attempt window; denominator includes canonical proposals, including unavailable swaps.',{bounded:[0,100]}));
@@ -112,7 +112,7 @@ function comparison(set,list,into){
  const types=mode==='known'?good[0]?.types:good[0]?.raw?.active_types;
  if(good.length&&types?.length===2&&good.every(q=>{const t=mode==='known'?q.types:q.raw.active_types;return t.length===2&&types.every(x=>t.includes(x))&&(mode==='known'?q.reference:q.raw.reference_type)===ref;})){
   const t=types.find(t=>t!==ref),temps=[...new Set(good.map(q=>q.temperature))].sort((a,b)=>a-b),groups=temps.map((temp,i)=>({label:fmt(temp)+' K',color:colors[i%colors.length],scatter:true,points:good.filter(q=>q.temperature===temp).map(q=>mode==='known'?{x:q.mu[t],...q.composition[t]}:{x:100*q.target[t],mean:q.raw.delta_mu_eV[t],sd:null,n:1}).sort((a,b)=>a.x-b.x)}));
-  const chart=lineChart(mode==='known'?'Composition isotherms · '+(labels[t]??'Type '+t):'Calibrated Δμ · '+(labels[t]??'Type '+t),mode==='known'?'at.%':'eV',[],[],{groups,xLabel:mode==='known'?'Δμ relative to '+(labels[ref]??'type '+ref)+' (eV)':'Target composition (at.%)',exportName:'condition_comparison',note:mode==='known'?'Points: replica late-window means ± sample SD.':'Confirmed points only. No interpolation or uncertainty in Δμ is implied.'});
+  const chart=lineChart(mode==='known'?'Composition isotherms · '+(labels[t]??'Type '+t):'Calibrated Δμ · '+(labels[t]??'Type '+t),mode==='known'?'at.%':'eV',[],[],{groups,xLabel:mode==='known'?'Δμ relative to '+(labels[ref]??'type '+ref)+' (eV)':'Target composition (at.%)',yLabel:mode==='known'?(labels[t]??'Type '+t)+' composition (at.%)':'Δμ relative to '+(labels[ref]??'type '+ref)+' (eV)',exportName:'condition_comparison',note:mode==='known'?'Points: replica late-window means ± sample SD.':'Confirmed points only. No interpolation or uncertainty in Δμ is implied.'});
   const legend=make('div',null,'ra-legend');for(const g of groups){const k=make('span',g.label);k.style.borderLeft='4px solid '+g.color;k.style.paddingLeft='7px';legend.append(k);}overview.append(legend,chart);
  }
  into.append(overview);
@@ -197,3 +197,4 @@ async function render(set,into,alive){
 }
 window.SFSGCView={render};
 })();
+
