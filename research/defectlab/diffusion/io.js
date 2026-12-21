@@ -1,4 +1,4 @@
-/* DiffusionLab import, path dispatch, and trial NEB image export. */
+/* diffusionLab import, path dispatch, and trial NEB image export. */
 (function(root){
 'use strict';
 const node=typeof module==='object'&&module.exports;
@@ -17,7 +17,7 @@ function sourceOf(header,md,origin){
 function parse(dataText,metadata={},origin='Manual import'){
  if(!metadata||typeof metadata!=='object'||Array.isArray(metadata))fail('Choose a laboratory metadata JSON object.');
  if(typeof dataText!=='string'||!dataText.length||dataText.length>MAX_FILE_BYTES)fail('Import a LAMMPS atomic data file under 25 MiB.');
- if(metadata.units&&metadata.units!=='angstrom'&&metadata.units!=='Å')fail('DiffusionLab expects coordinates in Å.');
+ if(metadata.units&&metadata.units!=='angstrom'&&metadata.units!=='Å')fail('diffusionLab expects coordinates in Å.');
  const lines=dataText.trimEnd().split(/\r?\n/),header=(lines[0]??'').trim();
  const ids=new Set(),masses={},raw=[],box={};
  let n=0,nt=0,section='';
@@ -26,8 +26,8 @@ function parse(dataText,metadata={},origin='Manual import'){
   const tok=body.split(/\s+/);let match;
   if((match=body.match(/^(\d+)\s+atoms$/))){n=Number(match[1]);continue;}
   if((match=body.match(/^(\d+)\s+atom types$/))){nt=Number(match[1]);continue;}
-  if(/\bxy\s+xz\s+yz$|\b(?:avec|bvec|cvec|abc origin)$/.test(body))fail('DiffusionLab currently needs an orthogonal cell.');
-  if(/^[1-9]\d*\s+(?:bonds|angles|dihedrals|impropers)$/.test(body))fail('DiffusionLab currently needs nonbonded atom_style atomic data.');
+  if(/\bxy\s+xz\s+yz$|\b(?:avec|bvec|cvec|abc origin)$/.test(body))fail('diffusionLab currently needs an orthogonal cell.');
+  if(/^[1-9]\d*\s+(?:bonds|angles|dihedrals|impropers)$/.test(body))fail('diffusionLab currently needs nonbonded atom_style atomic data.');
   if((match=body.match(/^(\S+)\s+(\S+)\s+([xyz])lo\s+\3hi$/))){box[match[3]]=match.slice(1,3).map(Number);continue;}
   if(/^[A-Za-z]/.test(body)){
     section=body;
@@ -145,7 +145,7 @@ function verifyCentralScope(scope,points,bounds,pbc){
     !(low<c&&c<high)||Math.abs(s-low)>EPS||!Array.isArray(r)||r.length!==2||!r.every(finite)||
     r[0]<(low+c)/2-EPS||r[1]>(high+c)/2+EPS||r[0]>c||r[1]<c||
     !Array.isArray(points)||points.some(p=>!finite(p?.[1])||p[1]<r[0]-EPS||p[1]>r[1]+EPS))
-   fail('The path leaves the central grain boundary corridor or crosses the periodic y seam. Regenerate the paths from the matching PolyLab host.');
+   fail('The path leaves the central grain boundary corridor or crosses the periodic y seam. Regenerate the paths from the matching polyLab host.');
 }
 function seedManifest(model,path,opts={}){
  const el=opts.element??'H',images=opts.images??7;
@@ -192,7 +192,7 @@ function makeNEBProject(model,paths,opts,id){
    parent:seed.parent,diffusion_seed:seed,geometry:seed.region==='grain-boundary'?'bicrystal':null};
  const origin=manifests.length>1?manifests.length+' selected paths':seed.family+' · '+seed.path_id;
  return {schema_version:1,id,data:new File([first.find(([name])=>name==='configuration/start.data')[1]],'diffusion-seed.data'),
-  metadata,configuration_origin:'DiffusionLab · '+origin,...(manifests.length>1?{nebPaths:manifests}:{})};
+  metadata,configuration_origin:'diffusionLab · '+origin,...(manifests.length>1?{nebPaths:manifests}:{})};
 }
 function encode(model,path,opts={}){
  const manifest=seedManifest(model,path,opts);
@@ -213,7 +213,7 @@ function encode(model,path,opts={}){
   'read_data configuration/start.data','include potential.in','variable seedImage world '+positions.map((_,i)=>i).join(' '),
   'min_style fire','timestep 0.001','fix band all neb 1.0',
   'neb 0.0 1.0e-5 1000 1000 20 each seeds/image_'+String.fromCharCode(36)+'{seedImage}.coords',''].join('\n');
- const text=['# DiffusionLab trial diffusion seeds','','Family: '+String(path.family),'Probe: '+el,
+ const text=['# diffusionLab trial diffusion seeds','','Family: '+String(path.family),'Probe: '+el,
   'Status: unrelaxed coordinates only, not a minimum-energy path and not a migration barrier.','',
   ...(manifest.grain_boundary_scope?['Central interface seeds only; paths do not cross the periodic y seam. This is not a constraint on subsequent relaxation.','']:[]),
   'configuration/start.data is the common host and first probe position (stable probe atom ID '+id+').',

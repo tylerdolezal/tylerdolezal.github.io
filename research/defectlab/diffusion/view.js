@@ -1,4 +1,4 @@
-/* DiffusionLab interaction and viewport. All path/host geometry comes from DiffusionIO. */
+/* diffusionLab interaction and viewport. All path/host geometry comes from DiffusionIO. */
 (() => {
 'use strict';
 const $=id=>document.getElementById(id), io=window.DiffusionIO;
@@ -81,7 +81,7 @@ function presentPaths(output){
 function showHost(){
  hostSummary.replaceChildren();hostSummary.hidden=!model;
  if(!model)return;
- const source={poly:'PolyLab',dislo:'DisloLab',crystal:'CrystalLab',unknown:'Manual geometry'}[model.source]??'Imported structure';
+ const source={poly:'polyLab',dislo:'disloLab',crystal:'crystalLab',unknown:'Manual geometry'}[model.source]??'Imported structure';
  detail(hostSummary,'Source',source);
  const info=model.metadata??{};
  const label=info.parent??info.lattice??info.crystal_structure;
@@ -310,5 +310,5 @@ $('send-neb').onclick=async()=>{
 $('active').onclick=()=>loadActive();
 $('host-files').onchange=e=>loadManual(e.target.files);
 presentPaths(null);
-if(io)loadInitial();else{statusText('DiffusionLab geometry scripts could not load. Reload the page and try again.',true);$('active').disabled=true;$('host-files').disabled=true}
+if(io)loadInitial();else{statusText('diffusionLab geometry scripts could not load. Reload the page and try again.',true);$('active').disabled=true;$('host-files').disabled=true}
 })();

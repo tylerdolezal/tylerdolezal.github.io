@@ -21,7 +21,7 @@ const registries=freeze({
     {id:'csro-grain-boundary',title:'Compare chemical short-range order near a grain boundary and in bulk',description:'Compare shell-resolved chemical ordering with a matched periodic bulk reference.'},
   ]),
   systems:index([
-    {id:'periodic-bulk',title:'Periodic bulk crystal',description:'Build a bulk crystal or alloy in CrystalLab.',supported:true,boundary:['p','p','p']},
+    {id:'periodic-bulk',title:'Periodic bulk crystal',description:'Build a bulk crystal or alloy in crystalLab.',supported:true,boundary:['p','p','p']},
     {id:'bulk-and-bicrystal',title:'Matched bulk and bicrystal',description:'Two configurations with the same potential, target temperature and overall composition.',supported:false,blocker:'Building and registering a grain boundary bicrystal against a matched bulk reference is not supported yet.'},
   ]),
   methods:index([
@@ -35,7 +35,7 @@ const registries=freeze({
 });
 const template=freeze([
   {id:'bulk-equilibration',title:'Bulk thermal equilibration',objectiveId:'thermal-equilibration',systemId:'periodic-bulk',methodId:'md-nvt',observableIds:['thermo-history'],requiredFiles:['equilibrate_001.log'],tasks:[
-    {id:'structure',title:'Build a periodic bulk crystal',description:'Use CrystalLab in Bulk mode; keep all three directions periodic.',dependsOn:[]},
+    {id:'structure',title:'Build a periodic bulk crystal',description:'Use crystalLab in Bulk mode; keep all three directions periodic.',dependsOn:[]},
     {id:'potential',title:'Select a compatible potential',description:'Use the shared Simulation Designer to choose the potential files and verify their atom-type mapping.',dependsOn:['structure']},
     {id:'conditions',title:'Set temperature and duration',description:'Use one NVT equilibration stage and retain its thermodynamic log.',dependsOn:['structure']},
     {id:'export',title:'Compile and export the job',description:'Use the native LAMMPS compiler and Job Builder.',dependsOn:['potential','conditions']},
@@ -136,7 +136,7 @@ function validateDesign(project,design,metadata){
     errors.push('Quick Start requires an atomic style bulk structure with all directions periodic.');
   }
   if(metadata && (metadata.geometry!=='bulk'||metadata.defect||metadata.defect_inserted||metadata.frozen_atom_ids?.length)){
-    errors.push('Quick Start requires an unmodified bulk configuration from CrystalLab.');
+    errors.push('Quick Start requires an unmodified bulk configuration from crystalLab.');
   }
   const [expected]=projectProtocol(project);
   const actual=design?.protocol?.[0];

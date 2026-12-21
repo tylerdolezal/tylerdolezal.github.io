@@ -45,7 +45,7 @@ function mcAtoms(text){
 }
 function mcCatalog(m,input,ix,metadata){
  const prefix='Stage '+(ix+1)+': ';
- requireThat(m?.schema==='simsforge.interstitial-sites.v1'&&m.frame==='gb-normal-y-depth-z'&&m.pbc?.length===3&&m.pbc.every(x=>x===true),prefix+'upload a fully periodic PolyLab y-normal site catalog.');
+ requireThat(m?.schema==='simsforge.interstitial-sites.v1'&&m.frame==='gb-normal-y-depth-z'&&m.pbc?.length===3&&m.pbc.every(x=>x===true),prefix+'upload a fully periodic polyLab y-normal site catalog.');
  const {atoms,lo,hi}=input;const near=(a,b)=>Number.isFinite(a)&&Math.abs(a-b)<=1e-7;
  requireThat(m.host_atom_count===atoms.size&&m.host_id_max===atoms.size&&[...atoms.keys()].every(k=>k<=atoms.size),
     prefix+'site catalog requires the same host count and contiguous original IDs.');

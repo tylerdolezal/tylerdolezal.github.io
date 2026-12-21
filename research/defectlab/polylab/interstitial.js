@@ -1,4 +1,4 @@
-/* Geometry-only void candidates for a specific y-normal PolyLab host snapshot. */
+/* Geometry-only void candidates for a specific y-normal polyLab host snapshot. */
 (function(root){
 'use strict';
 const MAX_GRID=500000, MAX_SEEDS=24000, EPS=1e-9;
@@ -29,7 +29,7 @@ function scan(model,options={}){
  const md=model?.metadata,pbc=md?.pbc,lo=model?.bounds?.lo,hi=model?.bounds?.hi;
  const a=md?.lattice_parameter;
  if(md?.polylab?.boundary_normal_lab!=='y'||!Array.isArray(model.atoms)||!model.atoms.length||
-  !lo||!hi||!Array.isArray(pbc)||pbc.length!==3||!Number.isFinite(a)||a<=0)throw Error('Generate a y-normal PolyLab bicrystal first.');
+  !lo||!hi||!Array.isArray(pbc)||pbc.length!==3||!Number.isFinite(a)||a<=0)throw Error('Generate a y-normal polyLab bicrystal first.');
  const L=hi.map((q,i)=>q-lo[i]),planes=model.boundaryPositions.map(v=>v-lo[1]);
  const halfWidth=options.halfWidth??a,spacing=options.spacing??0.16*a;
  const merge=options.merge??0.22*a,minRadius=options.minRadius??0.29*a;

@@ -1,4 +1,4 @@
-/* Pure-element PolyLab files. Grain membership is geometric, not a LAMMPS atom type. */
+/* Pure-element polyLab files. Grain membership is geometric, not a LAMMPS atom type. */
 (function(root){
 'use strict';
 const registry=typeof module==='object'&&module.exports?require('./elements'):root.PolyLabElements;
@@ -110,7 +110,7 @@ function serialize(model,element,options={}){
 function download(kind,model,element,options){
   const out=serialize(model,element,options);
   const suffix={data:'.data',metadata:'.json',extxyz:'.extxyz'};
-  if(!Object.hasOwn(suffix,kind))throw Error('Unknown PolyLab file type.');
+  if(!Object.hasOwn(suffix,kind))throw Error('Unknown polyLab file type.');
   const payload=kind==='metadata'?JSON.stringify(out.metadata,null,2)+'\n':out[kind];
   const a=document.createElement('a');
   a.download=out.name+suffix[kind];
@@ -119,11 +119,11 @@ function download(kind,model,element,options){
   setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
 async function continueToDesigner(model,element,options){
-  if(new URLSearchParams(location.search).has('qs'))throw Error('Open PolyLab from Custom Build, not a guided Quick Start project.');
+  if(new URLSearchParams(location.search).has('qs'))throw Error('Open polyLab from Custom Build, not a guided Quick Start project.');
   if(!root.DLStore)throw Error('Shared project storage is unavailable. Download the data and JSON and import them in Simulation Designer.');
   const out=serialize(model,element,options);
   const current=await root.DLStore.get();
-  if(current&&!root.confirm('Replace the active Custom Build project with this PolyLab bicrystal? The prior configuration, protocol, potential files and compiled inputs will be removed from this workspace. Downloaded files are unaffected.')){
+  if(current&&!root.confirm('Replace the active Custom Build project with this polyLab bicrystal? The prior configuration, protocol, potential files and compiled inputs will be removed from this workspace. Downloaded files are unaffected.')){
     return false;
   }
   const latest=await root.DLStore.get();
@@ -134,7 +134,7 @@ async function continueToDesigner(model,element,options){
   await root.DLStore.put({schema_version:1,id:newId,
     data:new File([out.data],out.name+'.data',{type:'text/plain'}),metadata:out.metadata,
     ...(options?.mcSiteManifest?{mcSiteManifest:options.mcSiteManifest,mcSiteManifestName:'polylab-interstitial-sites.json'}:{}),
-    configuration_origin:'PolyLab '+out.metadata.parent+(out.metadata.pbc.every(x=>!x)?' custom grain boundary':' bicrystal'),compiled:null,geometryChanged:true});
+    configuration_origin:'polyLab '+out.metadata.parent+(out.metadata.pbc.every(x=>!x)?' custom grain boundary':' bicrystal'),compiled:null,geometryChanged:true});
   localStorage.setItem(key+':lab',JSON.stringify('polylab'));
   localStorage.setItem(key+':pendingGeometry','false');
   localStorage.setItem(key+':stale','true');

@@ -1,0 +1,21 @@
+/* Shared simsForge identity. Keep the wordmark as accessible, selectable text. */
+a.sf-brand {
+  display: inline-flex !important;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 8px;
+  color: #253447 !important;
+  font: 750 22px/1.2 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+  letter-spacing: -0.6px;
+  text-decoration: none !important;
+  white-space: nowrap;
+}
+a.sf-brand::before {
+  content: "";
+  display: block;
+  flex: 0 0 25px;
+  width: 25px;
+  height: 29px;
+  background: center / contain no-repeat url("brand-mark.svg");
+}
+a.sf-brand:focus-visible { outline: 3px solid #b47b27; outline-offset: 4px; border-radius: 3px; }

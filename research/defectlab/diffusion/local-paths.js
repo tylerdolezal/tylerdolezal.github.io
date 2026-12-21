@@ -45,7 +45,7 @@ function normalize(model,options){
   const pol=md.polylab||{};
   const rawWidth=pol.ignore_pbc_gb===true?pol.void_search_half_width_A:undefined;
   if(rawWidth!==undefined&&(!Number.isFinite(rawWidth)||rawWidth<=0))
-    throw Error('The recorded PolyLab grain boundary search width must be positive.');
+    throw Error('The recorded polyLab grain boundary search width must be positive.');
   const zoneRadius=rawWidth??opt('zoneRadius_A',1.35*a,.35*a,12*a);
   const surfaceMargin=opt('surfaceMargin_A',.9*a,.35*a,5*a);
   const gridSpacing=opt('gridSpacing_A',.22*a,.12*a,.45*a);
@@ -64,7 +64,7 @@ function normalize(model,options){
     if(pol.boundary_normal_lab!=='y'||!pbc[1]||!Array.isArray(planes)||planes.length!==2||
        !Number.isFinite(planes[0])||Math.abs(planes[0]-lo[1])>1e-7||
        !Number.isFinite(planes[1])||planes[1]<=lo[1]+EPS||planes[1]>=hi[1]-EPS)
-      throw Error('Central-only paths require verified PolyLab central/seam planes in the periodic y cell. Transfer the matching host and metadata again.');
+      throw Error('Central-only paths require verified polyLab central/seam planes in the periodic y cell. Transfer the matching host and metadata again.');
     const central=planes[1], ymin=Math.max(central-zoneRadius,(lo[1]+central)/2+EPS),
       ymax=Math.min(central+zoneRadius,(hi[1]+central)/2-EPS);
     centralScope={mode:'central-only',axis:'y',central_A:central,seam_A:lo[1],y_range_A:[ymin,ymax]};
@@ -80,18 +80,18 @@ function normalize(model,options){
     if(axis>=0&&Array.isArray(planes)&&planes.length&&planes.every(p=>Number.isFinite(p)&&between(p,lo[axis],hi[axis]))){
       region='grain-boundary';directionAxis=axis;axisMarks=dims.map((_,i)=>i===axis?planes:[]);
       zone=p=>Math.min(...planes.map(x=>Math.abs(delta(p,p.map((v,i)=>i===axis?x:v))[axis])));
-      warnings.push('Region uses the nominal PolyLab interface plane(s) in the current host coordinates; verify any migrated boundary before using these paths.');
+      warnings.push('Region uses the nominal polyLab interface plane(s) in the current host coordinates; verify any migrated boundary before using these paths.');
     }
   }
   if(!region&&(model.source==='dislo'||md.defect)){
     const def=md.defect||{},dir=def.line,c=def.core;
-    // In DisloLab exports def.core=[x,y] and def.line=[0,0,1]. Do not
+    // In disloLab exports def.core=[x,y] and def.line=[0,0,1]. Do not
     // extrapolate an arbitrary oblique line through wrapped images.
     if(Array.isArray(dir)&&dir.length===3&&dir[0]===0&&dir[1]===0&&Math.abs(dir[2])===1&&
         Array.isArray(c)&&c.length>=2&&c.slice(0,2).every((v,i)=>Number.isFinite(v)&&between(v,lo[i],hi[i]))){
       region='dislocation-core';directionAxis=2;axisMarks=[[c[0]],[c[1]],[]];
       zone=p=>{const [dx,dy]=delta(p,[c[0],c[1],p[2]]);return Math.hypot(dx,dy);};
-      warnings.push('Region uses the nominal straight z-axis DisloLab core; the real core may move after relaxation.');
+      warnings.push('Region uses the nominal straight z-axis disloLab core; the real core may move after relaxation.');
     }
   }
   if(!region){
@@ -284,7 +284,7 @@ function paths(model,options={}){
       ...(m.region==='dislocation-core'?{angle_to_dislocation_line_deg:refAngle}:{}),
       method:'straight minimum-image chord between two geometry-only void maxima'});
   }
-  if(!paths.length&&m.centralScope)m.warnings.push('No central grain boundary hop met the screens. Revisit the box or search band in PolyLab; no periodic seam paths were substituted.');
+  if(!paths.length&&m.centralScope)m.warnings.push('No central grain boundary hop met the screens. Revisit the box or search band in polyLab; no periodic seam paths were substituted.');
   else if(!paths.length)m.warnings.push(sites.length<2?
     'Fewer than two eligible local voids were found. Try a larger region, different center, finer grid, or a better-relaxed structure.':
     'Local voids were found, but no direct route passed the length, region and host-clearance screens. No path was invented; try another region or inspect the structure.');

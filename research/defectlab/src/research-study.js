@@ -20,7 +20,7 @@ function validate(p){
  if(meta?.geometry!=='bulk'||!['FCC','BCC'].includes(meta.parent)||!Number.isFinite(meta.lattice_parameter)||meta.lattice_parameter<=0||
     d?.structure?.boundary?.join(' ')!=='p p p'||!integer(n,1,MAX_CSRO_ATOMS)||
     (meta.count!=null&&meta.count!==n)||meta?.mechanical?.enabled)
-  return ['CSRO preview supports 3D periodic FCC or BCC bulk from CrystalLab, with up to '+MAX_CSRO_ATOMS+' atoms.'];
+  return ['CSRO preview supports 3D periodic FCC or BCC bulk from crystalLab, with up to '+MAX_CSRO_ATOMS+' atoms.'];
  if(!proto.length||proto.at(-1)?.kind!==canon||!proto.slice(0,-1).every(q=>q.kind==='minimization'))
   return ['CSRO requires one final canonical MC stage, with only optional minimization before it.'];
  const step=proto.at(-1), allowed=step.swap_types;

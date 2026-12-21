@@ -12,7 +12,7 @@
   const fail = message => { throw Error(message); };
 
   function verify(model) {
-    if (!model || model.source !== 'crystal') fail('Ideal FCC symmetry requires a CrystalLab bulk host.');
+    if (!model || model.source !== 'crystal') fail('Ideal FCC symmetry requires a crystalLab bulk host.');
     const meta = model.metadata || {};
     if ((meta.geometry && meta.geometry !== 'bulk') || (meta.parent && meta.parent !== 'FCC') ||
         meta.prototype || meta.defect_inserted || meta.defect || meta.mechanical?.enabled ||
