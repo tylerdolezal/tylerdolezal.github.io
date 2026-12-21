@@ -62,7 +62,7 @@ function lineChart(title,units,lines,mean,{bounded=null,zero=false,xLabel='Attem
  const axis=zero?niceAxis(min,max):null;
  const pad=(max-min)*.075||Math.max(.001,Math.abs(max)*.02);min-=pad;max+=pad;
  if(axis){min=axis.min;max=axis.max;}
- if(bounded){min=Math.max(min,bounded[0]);max=Math.min(max,bounded[1]);if(min===max){min=bounded[0];max=bounded[1];}}
+ if(bounded){min=bounded[0];max=bounded[1];}
  const W=650,H=276,left=92,right=620,top=25,bottom=222;
  const px=x=>xmin===xmax?(left+right)/2:left+(x-xmin)/(xmax-xmin)*(right-left),py=y=>bottom-(y-min)/(max-min)*(bottom-top);
  const s=svgNode('svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':title,xmlns:NS,style:'font-family:system-ui,sans-serif;font-size:15px;color:#536575'});
@@ -71,12 +71,13 @@ function lineChart(title,units,lines,mean,{bounded=null,zero=false,xLabel='Attem
   s.append(svgNode('line',{x1:left,x2:right,y1:py(y),y2:py(y),stroke:'#e3e9ed','stroke-width':1}),txt(left-9,py(y)+4,axis?y.toFixed(axis.digits):fmt(y,5),'end'));
  }
  for(let j=0;j<=(xmin===xmax?0:4);j++){
-  const x=xmin===xmax?xmin:xmin+(xmax-xmin)*j/4;
+  const raw=xmin===xmax?xmin:xmin+(xmax-xmin)*j/4;
+  const x=/attempt|iteration|moves/i.test(xLabel)?Math.round(raw):raw;
   s.append(txt(px(x),bottom+19,fmt(x,7)));
  }
  s.append(svgNode('path',{d:'M'+left+' '+top+'V'+bottom+'H'+right,stroke:'#a8b6bf',fill:'none'}),txt((left+right)/2,H-8,xLabel));
  if(zero)s.append(svgNode('line',{x1:left,x2:right,y1:py(0),y2:py(0),stroke:'#8798a4','stroke-width':2.5}));
- const xy=(x,y)=>px(x).toFixed(2)+','+py(y).toFixed(2);
+ const xy=(x,y)=>px(x).toFixed(2)+','+py(bounded?Math.max(min,Math.min(max,y)):y).toFixed(2);
  const poly=(p,color,width)=>svgNode('polyline',{points:p.map(t=>xy(t.x,t.y)).join(' '),fill:'none',stroke:color,'stroke-width':width,'stroke-linecap':'round','stroke-linejoin':'round'});
  const subsets=[];let block=[];
  // Do not connect a standard deviation band across points with n<2.
