@@ -114,7 +114,7 @@ async function calibration(d){
 }
 async function known(d,q,meta){
  if(!d.valid?.length)return null;
- return record('sgc_known',{quality:q.status==='verified'&&q.diagnostics.every(x=>x.pass)?'stationarity_screen_pass':'execution_verified_only',model:model(d.study?.energy_model??fromMeta(meta??d.metadata)),system:system(d.system),observations:{temperature_K:q.temperature,reference_type:q.reference,delta_mu_eV:q.mu,late_composition_at_percent:q.composition,late_potential_eV_per_atom:q.potential,diagnostics:q.diagnostics,replicas:q.verified,expected:q.expected,active_types:q.types,active_atom_count:d.s.active_atom_count,atom_count:d.s.atom_count,source:{exportId:d.study?.exportId??null,seeds:d.valid.map(r=>r.result.summary.seed)}}});
+ return record('sgc_known',{quality:q.status==='verified'&&q.diagnostics.every(x=>x.pass)?'stationarity_screen_pass':'execution_verified_only',model:model(d.study?.energy_model??fromMeta(meta??d.metadata)),system:system(d.system),observations:{temperature_K:q.temperature,reference_type:q.reference,delta_mu_eV:q.mu,...(d.discovery?{discovery:d.discovery}:{}),late_composition_at_percent:q.composition,late_potential_eV_per_atom:q.potential,diagnostics:q.diagnostics,replicas:q.verified,expected:q.expected,active_types:q.types,active_atom_count:d.s.active_atom_count,atom_count:d.s.atom_count,source:{exportId:d.study?.exportId??null,seeds:d.valid.map(r=>r.result.summary.seed)}}});
 }
 function canonicalData(data){
  const {g,rows}=data,valid=rows.filter(r=>r.eligible);
@@ -167,7 +167,7 @@ function guideRange(records,identity,condition,low,high){
  }
  const lower=bound(low,false),upper=bound(high,true);
  if(!(upper>lower))throw Error('Observed composition interval does not resolve a Δμ range.');
- return {lower_eV:lower,upper_eV:upper,points,confidence_level:Math.min(...points.map(p=>p.level)),method:'observed_composition_interpolation',target_fractions:[low,high]};
+ return {lower_eV:lower,upper_eV:upper,observed_points:points,confidence_level:Math.min(...points.map(p=>p.level)),method:'observed_composition_interpolation',target_fractions:[low,high]};
 }
 const api={schema,librarySchema,identify,model,system,hash,record,all,put,remove,importRecords,saveQuiet,calibration,known,canonicalMC,csro,neb,confidence,compatibility,candidates,seedFor,guideRange};
 root.SFKnowledge=api;if(typeof module!=='undefined')module.exports=api;

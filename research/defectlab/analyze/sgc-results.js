@@ -119,6 +119,15 @@ async function discover(files){
  return {sets,remaining:files.filter(f=>!claimed.has(path(f)))};
 }
 function compatible(a,b){return a.kind===b.kind&&near(a.temperature_K,b.temperature_K)&&a.atom_count===b.atom_count&&a.active_atom_count===b.active_atom_count&&a.attempts===b.attempts&&a.reference_type===b.reference_type&&same(a.delta_mu_eV,b.delta_mu_eV)&&same(a.type_populations_initial,b.type_populations_initial)&&JSON.stringify(a.swap_types??[])===JSON.stringify(b.swap_types??[])&&(!a.swap_types||near(a.swap_move_fraction,b.swap_move_fraction));}
+function validatedProbe(value,request,summary,study){
+ check(value?.schema==='simsforge.sgc-discovery-probe.v1'&&value.method==='dilute_energy_probe'&&value.index===request.index&&value.points===request.points&&near(value.temperature_K,summary.temperature_K)&&value.reference_type===summary.reference_type&&Array.isArray(value.active_types)&&same(Object.fromEntries(value.active_types.map(t=>[t,1])),Object.fromEntries(summary.active_types.map(t=>[t,1])))&&finite(value.lower_eV)&&finite(value.upper_eV)&&value.upper_eV>value.lower_eV,'Missing or inconsistent energy-probe provenance.');
+ check(summary.active_types.length===2&&summary.active_atom_count===summary.atom_count&&request.reference_type===summary.reference_type,'Energy probe requires the requested binary active bulk pool.');
+ const ref=summary.reference_type,t=summary.active_types.find(t=>t!==ref),expected=value.index===value.points-1?value.upper_eV:value.lower_eV+(value.upper_eV-value.lower_eV)*value.index/(value.points-1);
+ check(same(value.delta_mu_eV,summary.delta_mu_eV)&&near(value.delta_mu_eV[t],expected)&&value.delta_mu_eV[ref]===0,'Energy-probe grid point differs from the executed Δμ.');
+ const keys=Object.keys(study?.energy_model?.fingerprints??{}).sort();
+ check(keys.length>0&&keys.length===Object.keys(value.fingerprints??{}).length&&keys.every(k=>value.fingerprints[k]===study.energy_model.fingerprints[k]),'Energy-probe input fingerprints differ from the study.');
+ return value;
+}
 async function readKnown(set,c){
  const {index,folders,stage}=set,study=c.study??await json(index.get(c.base+'research-study.json')),plan=study?.protocol?.find(s=>String(s.id)===String(stage)),system={...study?.system,typeMap:study?.system?.typeMap??{}};
  const entries=new Map(),ids=study?.replicas??Array.from({length:c.replicaCount??0},(_,i)=>({id:'R'+String(i+1).padStart(2,'0')}));
@@ -144,6 +153,7 @@ async function readKnown(set,c){
    const s=await json(r.source.get('summary.json')),f=r.source.get('moves.csv');
    if(!s||!f){r.status='Missing';continue;}
    check(f.size<=512*1024*1024,'Move log exceeds 512 MiB.');
+   if(c.discovery?.method==='dilute_energy_probe')r.discovery=validatedProbe(await json(index.get(c.base+'replicas/'+e.id+'/discovery.json')),c.discovery,s,study);
    check((stage==null||String(s.id)===String(stage))&&(c.temperature_K==null||near(s.temperature_K,c.temperature_K))&&(!c.delta_mu_eV||same(c.delta_mu_eV,s.delta_mu_eV)),'Stage differs from condition metadata.');
    if(plan)check(plan.kind===s.kind&&plan.attempts===s.attempts&&(!plan.referenceType||plan.referenceType===s.reference_type)&&(!plan.activeTypes||JSON.stringify([...plan.activeTypes].sort())===JSON.stringify([...s.active_types].sort())),'Stage differs from planned protocol.');
    if(system.atomCount!=null)check(system.atomCount===s.atom_count,'Atom count differs from manifest.');
@@ -159,7 +169,7 @@ async function readKnown(set,c){
  const counts=new Map();for(const r of rows.filter(r=>r.eligible)){const s=r.result.summary.seed;counts.set(s,(counts.get(s)??0)+1);}
  for(const r of rows.filter(r=>r.eligible))if(counts.get(r.result.summary.seed)>1){r.eligible=false;r.status='Duplicate seed';r.note='Not an independent replica.';}
  const valid=rows.filter(r=>r.eligible),s=valid[0]?.result.summary??rows.find(r=>r.result)?.result.summary;
- return {mode:'known',c,rows,valid,s,system,stage,base:c.base,study,metadata:await json(index.get(c.base+'metadata.json'))};
+ return {mode:'known',c,rows,valid,s,system,stage,base:c.base,study,discovery:c.discovery?.method==='dilute_energy_probe'?valid[0]?.discovery??null:c.discovery??null,metadata:await json(index.get(c.base+'metadata.json'))};
 }
 async function readCalibration(set,c){
  const {index}=set,base=c.calDir??c.base+'calibration/';
@@ -202,7 +212,7 @@ async function sampling(set,d,iteration){
 function summarize(d){
  if(d.mode==='calibrate')return {id:d.c.id,status:d.status,certified:!!d.certified,temperature:d.c.temperature_K??d.raw?.temperature_K,target:d.c.target_fractions??d.raw?.target_fractions,raw:d.raw,note:d.note};
  const v=d.valid??[],s=d.s;
- return {id:d.c.id,status:d.status??(v.length===d.rows.length?'verified':v.length?'partial':d.rows.some(r=>r.status==='Invalid'||r.status==='failed')?'failed':'missing'),verified:v.length,expected:d.rows?.length??d.c.replicaCount??0,temperature:s?.temperature_K??d.c.temperature_K,mu:s?.delta_mu_eV??d.c.delta_mu_eV,reference:s?.reference_type??null,types:s?.active_types??[],labels:d.system?.typeMap??{},composition:Object.fromEntries((s?.active_types??[]).map(t=>[t,stats(v.map(r=>r.result.late(x=>r.result.compAt(t,x))))])),potential:stats(v.map(r=>r.result.late(x=>r.result.potential[x]/s.atom_count))),diagnostics:v.map(r=>({id:r.id,...r.result.diagnostics()})),note:d.note};
+ return {id:d.c.id,status:d.status??(v.length===d.rows.length?'verified':v.length?'partial':d.rows.some(r=>r.status==='Invalid'||r.status==='failed')?'failed':'missing'),verified:v.length,expected:d.rows?.length??d.c.replicaCount??0,temperature:s?.temperature_K??d.c.temperature_K,mu:s?.delta_mu_eV??d.c.delta_mu_eV,reference:s?.reference_type??null,types:s?.active_types??[],labels:d.system?.typeMap??{},composition:Object.fromEntries((s?.active_types??[]).map(t=>[t,stats(v.map(r=>r.result.late(x=>r.result.compAt(t,x))))])),potential:stats(v.map(r=>r.result.late(x=>r.result.potential[x]/s.atom_count))),diagnostics:v.map(r=>({id:r.id,...r.result.diagnostics()})),discovery:d.discovery??undefined,note:d.note};
 }
 const api={discover,read,parse,sampling,summarize,stats,label};
 root.SFSGCResults=api;if(typeof module!=='undefined')module.exports=api;

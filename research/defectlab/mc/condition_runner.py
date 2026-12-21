@@ -10,6 +10,7 @@ import tempfile
 
 from .replica_runner import INPUT_DIRS, main as replica_main, read, write
 from .launcher import driver_command
+from .discovery_probe import verify_inputs
 
 
 def tasks(matrix):
@@ -51,19 +52,41 @@ def execute_task(root, matrix, condition, replica):
             if spec['kind'] not in ('sgc_transmute','hybrid_c_sgc'):
                 raise ValueError('Invalid SGC study stage.')
             spec['temperature_K']=condition['temperature_K']
+            write(sub/'config.json',cfg)
+            probe=None
             if replica is not None:
-                spec['delta_mu_eV']=stage['delta_mu_eV']=condition['delta_mu_eV']
+                mode=matrix.get('discovery_mode')
+                if mode in ('guided','probe'):
+                    verify_inputs(sub,cfg['energy_model'])
+                if mode=='probe':
+                    request=sub/'probe-request.json'
+                    output=sub/'probe-result.json'
+                    write(request,condition)
+                    command=driver_command(sub)[:-2]+['-m','mc.discovery_probe','--request',str(request),'--out',str(output)]
+                    with (dest/(name+'-probe.log')).open('x') as log:
+                        rc=subprocess.call(command,cwd=sub,stdout=log,stderr=subprocess.STDOUT)
+                    if rc!=0 or not output.is_file():
+                        raise RuntimeError('Energy probe failed; see '+name+'-probe.log.')
+                    probe=read(output)
+                    mu=probe['delta_mu_eV']
+                else:
+                    mu=condition['delta_mu_eV']
+                spec['delta_mu_eV']=stage['delta_mu_eV']=mu
             write(plan_path,plan)
             write(sub/'config.json',cfg)
             result=sub/'results';result.mkdir()
             if replica is not None:
                 manifest=condition['researchStudy']
+                if probe is not None:
+                    manifest['protocol'][int(matrix['stageId'])-1]['deltaMuEV']=mu
                 write(sub/'configuration'/'research-study.json',manifest)
                 write(result/'research-study.json',manifest)
                 rc=replica_main(sub,replica=replica)
                 (dest/'replicas').mkdir(exist_ok=True)
                 source=result/'replicas'/f'R{replica:02}'
                 if source.exists():
+                    if probe is not None:
+                        write(source/'discovery.json',probe)
                     source.rename(dest/'replicas'/source.name)
                 source_status=result/(name+'-status.json')
                 value=read(source_status) if source_status.exists() else {'id':f'R{replica:02}','exportId':manifest['exportId']}
