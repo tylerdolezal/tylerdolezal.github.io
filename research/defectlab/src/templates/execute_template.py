@@ -81,7 +81,7 @@ def main():
     results = root / 'results'
     plan_file = root / 'sims_file' / 'neb_plan.json'
     neb = plan_file.is_file()
-    if neb and results.exists() and any(results.iterdir()):
+    if neb and results.exists() and any(p.name not in {'metadata.json','runtime.json'} for p in results.iterdir()):
         print('Archive or empty results/ before rerunning NEB.', file=sys.stderr)
         return 2
     results.mkdir(exist_ok=True)

@@ -69,7 +69,7 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource){if(!
   add('configuration/research-study.json',metadata);
   add('results/research-study.json',metadata);
  }
- if(!matrix)add('results/metadata.json',json({schema:'simsforge.results.v1',exportId:exportId??null,design:p.design,configuration:p.metadata??{},energy_model,neb_plan:files['neb_plan.json']?JSON.parse(files['neb_plan.json']):undefined,replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.19.3",job:c,design:p.design,energy_model}));if(usesMC){
+ if(!matrix)add('results/metadata.json',json({schema:'simsforge.results.v1',exportId:exportId??null,design:p.design,configuration:p.metadata??{},energy_model,neb_plan:files['neb_plan.json']?JSON.parse(files['neb_plan.json']):undefined,replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.19.5",job:c,design:p.design,energy_model}));if(usesMC){
  if(p.quickStart)throw Error('Python Monte Carlo export is available in Custom Build only.');
 
  const pure=root.SimsForgeMCPython??(typeof module!=='undefined'?require('./mc-python-assets.js'):null);
@@ -93,16 +93,23 @@ if __name__ == '__main__':
         sys.exit(2)
     sys.exit(subprocess.call([sys.executable, str(Path(__file__).resolve().with_name('_execute_impl.py')), *sys.argv[1:]]))
 `);if(c.environment==='hpc'){
- if(matrix?.initial_relaxation_policy&&c.replica_execution==='array'){
-  if(!['slurm','pbs'].includes(c.scheduler))throw Error('Unsupported preparation scheduler.');
-  const prepare=submit.split('\n').filter(line=>!/^#SBATCH --(?:array|output|error)=|^#PBS -J /.test(line)).map(line=>line.startsWith('python3 execute.py')?'python3 execute.py --prepare':line).join('\n');
-  if(!prepare.includes('python3 execute.py --prepare'))throw Error('Cannot construct scheduler preparation script.');
-  add('prepare.sh',prepare);
-  add('production.sh',submit);
-  add('submit.sh',c.scheduler==='slurm'?
-   '#!/bin/bash\nset -eu\ncd "$(dirname "$0")"\nPREP=$(sbatch --parsable prepare.sh)\nPREP=${PREP%%;*}\necho "Preparation job: $PREP"\nsbatch --dependency=afterok:"$PREP" production.sh\n':
-   '#!/bin/bash\nset -eu\ncd "$(dirname "$0")"\nPREP=$(qsub prepare.sh)\necho "Preparation job: $PREP"\nqsub -W depend=afterok:"$PREP" production.sh\n');
- }else add('submit.sh',submit);
+ if(!['slurm','pbs'].includes(c.scheduler))throw Error('Unsupported preparation scheduler.');
+ const sharedRelax=!!matrix?.initial_relaxation_policy&&c.replica_execution==='array';
+ const prepare=submit.split('\n').filter(line=>!/^#SBATCH --(?:array|output|error)=|^#PBS -J /.test(line)).map(line=>{
+  if(/^#SBATCH --time=/.test(line))return '#SBATCH --time=02:00:00';
+  if(/^#PBS -l walltime=/.test(line))return '#PBS -l walltime=02:00:00';
+  if(line.startsWith('python3 execute.py'))return 'python3 configure.py --prepare-runtime\nsource ./.simsforge-runtime.env'+(sharedRelax?'\npython3 execute.py --prepare':'');
+  return line;
+ }).join('\n');
+ if(!prepare.includes('python3 configure.py --prepare-runtime'))throw Error('Cannot construct scheduler preparation script.');
+ const production=submit.split('\n').map(line=>line.startsWith('python3 execute.py')?'source ./.simsforge-runtime.env\n'+line:line).join('\n');
+ add('prepare.sh',prepare);
+ add('production.sh',production);
+ const wrapper='#!/bin/bash\nset -eu\ncd "$(dirname "$0")"\nif [[ -n "${SLURM_JOB_ID:-}${PBS_JOBID:-}" ]]; then echo "Run bash submit.sh on the login node, not through sbatch or qsub." >&2; exit 2; fi\nif [[ "${1:-}" == "--allow-build" ]]; then python3 configure.py --allow-build; shift; fi\nif (( $# )); then echo "Usage: bash submit.sh [--allow-build]" >&2; exit 2; fi\n';
+ add('submit.sh',wrapper+(c.scheduler==='slurm'?
+  'PREP=$(sbatch --parsable prepare.sh)\nPREP=${PREP%%;*}\necho "Preparation job: $PREP"\nsbatch --dependency=afterok:"$PREP" production.sh\n':
+  'PREP=$(qsub prepare.sh)\necho "Preparation job: $PREP"\nqsub -W depend=afterok:"$PREP" production.sh\n'));
+
 }add('results/','');let guidedNote=usesMC?'\nThis is a Python-orchestrated MPI-capable preview job. Install NumPy, MPI-compatible mpi4py for multiple ranks, and a working LAMMPS Python module with its shared library (the command-line lmp binary alone is not enough). Launch execute.py, not main.in. MC steps share the live LAMMPS state with native steps. MC attempts do not advance MD time; velocities are reinitialized at the first MD step after MC. For each stage, see results/mc_NNN for trial logs, summary and an end-of-stage data/restart snapshot. Fixed-site GCMC retains an immutable catalog, and the imported host must be the exact host used to find those sites. This preview has no in-place restart for mixed protocols. Adaptive calibration studies run calibration automatically. The separate calibrate_sgc.py command also supports standalone bulk calibration from JSON settings.\n':'';
  if(matrix)guidedNote+='\nSGC '+matrix.mode+' study: '+matrix.conditions.length+' condition(s), '+matrix.replicas+' independent sampling replicas per condition. Results are isolated in results/conditions/CNNN/. For prescribed and discovery sweeps, open the outer results folder to compare conditions. Energy-probe sweeps resolve the actual signed Δμ on the compute system; the probe report is retained per replica. Knowledge-guided sweeps explicitly record the compatible observations used to interpolate the range. Eligible bulk studies automatically perform one shared zero-pressure isotropic CG relaxation before all probes or MC; results/preparation retains the relaxed structure and provenance. All subsequent conditions and replicas use the same fixed coordinates and volume. Inspect calibration/calibration.json for composition convergence; nonconvergence never supplies a usable Δμ. HPC job arrays assign one known-Δμ replica or one whole adaptive calibration condition per allocation.\n';
  else if(plannedReplicas)guidedNote+='\nThis study runs '+p.studySettings.replicas+' independent replica(s) '+(c.replica_execution==='array'?'via scheduler job array':'sequentially')+' using the configured MPI ranks per replica. Every replica reloads the original structure and uses its own recorded seed. Its output is under results/replicas/RNN/. Open the outer results/ folder once to compare the whole study. replica-status.json records progress and failures; a failed replica is not part of completed-run statistics. Allow wall time for all replicas and use a fresh extraction to rerun.\n';
@@ -155,7 +162,7 @@ if(p.quickStart){
  add('configuration/'+qs.MANIFEST_NAME,manifest);
  add('results/'+qs.MANIFEST_NAME,manifest);
  guidedNote='\nFor guided analysis, keep the project manifest in results/ and import that folder in simsForge → Analyze Results. The manifest is present before execution; its presence does not mean the simulation finished.\n';
-}add('README.md',`# ${c.job_name}\n\nGenerated by simsForge v0.19.3.\n\nExtract the archive and open a terminal in this directory. Requires Python 3 and a compatible LAMMPS installation.\n\n${c.environment==='hpc'?`Run \`${matrix?.initial_relaxation_policy&&c.replica_execution==='array'?'bash':c.scheduler==='slurm'?'sbatch':'qsub'} submit.sh\` on your HPC login node.`:'Run `python3 execute.py` (or `python execute.py` on Windows).'}\n\nVerify your launch command and scheduler resources before running. The launch command is trusted user-supplied shell code.\n\n## Simulation results
+}add('README.md',`# ${c.job_name}\n\nGenerated by simsForge v0.19.5.\n\nExtract the archive and open a terminal in this directory. Requires Python 3 and a compatible LAMMPS installation.\n\n${c.environment==='hpc'?`Run \`${'bash'} submit.sh\` on your HPC login node.`:'Run `python3 execute.py` (or `python execute.py` on Windows).'}\n\nHPC packages run a separate runtime preparation job before production. A missing capability can be resolved by authorizing a user-local build with bash submit.sh --allow-build. Preparation uses a two-hour allocation; adjust prepare.sh to your site's policy. Verify your launch command and scheduler resources before running. The launch command is trusted user-supplied shell code.\n\n## Simulation results
 
 If configuration/metadata.json includes mechanical boundary preparation, sims_file/mechanical_groups.in defines the upper, lower, grip and mobile groups by atom ID. Stress-controlled grips are integrated with NVE and retain unconstrained y velocities and forces. Applied force uses the face area at the start of each loading stage (lx*lz for periodic x; atomic x span times lz for nonperiodic x), then remains constant. Strain control prescribes grip displacement using reference separation. NPT controls only selected periodic normal axes; pressure includes any box vacuum. Nonperiodic x (m m p) may permit rigid-body rotation. Nonperiodic x/y boundaries use minimum shrink-wrap (m).
 
