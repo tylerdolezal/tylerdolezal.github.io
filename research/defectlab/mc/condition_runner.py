@@ -86,6 +86,17 @@ def execute_task(root, matrix, condition, replica, prepared=None):
                 else:
                     mu=condition['delta_mu_eV']
                 spec['delta_mu_eV']=stage['delta_mu_eV']=mu
+                initialization=condition.get('initialization')
+                if initialization is not None:
+                    if mode!='guided' or relaxation is None or matrix.get('composition_initialization')!='target_offset_v1':
+                        raise ValueError('Target-centered initialization requires a prepared guided bulk study.')
+                    if initialization != condition['researchStudy'].get('initialization'):
+                        raise ValueError('Initialization plan differs from the research manifest.')
+                    row=initialization['replicas'][replica-1]
+                    if row['id']!=f'R{replica:02}':
+                        raise ValueError('Initialization replica identity mismatch.')
+                    spec['composition_initialization']={**initialization,'replica':row['id'],'fraction':row['fraction']}
+                    del spec['composition_initialization']['replicas']
             write(plan_path,plan)
             write(sub/'config.json',cfg)
             result=sub/'results';result.mkdir()

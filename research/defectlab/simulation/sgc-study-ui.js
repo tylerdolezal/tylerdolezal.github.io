@@ -7,6 +7,14 @@ function render(card,s,{typeName,refresh,update,manualBulk,atomCount,replicas}){
  const o={...lib.defaults(),...s.sgcStudy},cal=o.mode==='calibrate',auto=o.mode==='probe',guided=o.mode==='guided',discovery=auto||guided;
  const names=(s.active_types??[]).filter(t=>t!==s.reference_type).map(typeName);
  const change=(fields,rerender=false)=>{s.sgcStudy={...lib.defaults(),...s.sgcStudy,...fields};if(rerender)refresh();else{update();preview();}};
+ function chooseMode(mode){
+  const wasDiscovery=['probe','guided'].includes(o.mode),nextDiscovery=['probe','guided'].includes(mode),fields={mode,...(mode!==o.mode&&(mode==='calibrate'||o.mode==='calibrate')?{values:''}:{}),...(mode==='known'&&names.length!==1?{entry:'list'}:{})};
+  if(s.kind==='hybrid_c_sgc'&&wasDiscovery!==nextDiscovery){
+   if(nextDiscovery){fields.productionSwapShare=s.swap_move_fraction;s.swap_move_fraction=.2;}
+   else{s.swap_move_fraction=o.productionSwapShare??.5;}
+  }
+  change(fields,true);
+ }
  function tile(parent,active,title,description,click,disabled=false){const b=el('button','',parent);b.type='button';b.disabled=disabled;b.setAttribute('aria-pressed',String(active));el('strong',title,b);el('small',description,b);b.onclick=click;return b}
  const tiles=el('div','');tiles.className='ensemble-tiles sgc-mode-tiles';
  for(const [mode,title,desc] of [
@@ -14,7 +22,7 @@ function render(card,s,{typeName,refresh,update,manualBulk,atomCount,replicas}){
   ['probe','Energy-probe sweep','Estimate both dilute limits using your potential on the compute system'],
   ['guided','Knowledge-guided sweep','Predict Δμ for evenly spaced target compositions'],
   ['calibrate','Target composition','Adaptive calibration with independent confirmation']
- ])tile(tiles,o.mode===mode,title,desc,()=>change({mode,...(mode!==o.mode&&(mode==='calibrate'||o.mode==='calibrate')?{values:''}:{}),...(mode==='known'&&names.length!==1?{entry:'list'}:{})},true),['probe','guided'].includes(mode)&&names.length!==1);
+ ])tile(tiles,o.mode===mode,title,desc,()=>chooseMode(mode),['probe','guided'].includes(mode)&&names.length!==1);
  if(names.length!==1)el('small','Automatic discovery is currently binary only. Prescribed multicomponent vectors and calibration remain available.');
  const known=o.mode==='known',body=known?el('details',''):d;
  if(known){body.open=!!(o.temperatures||o.values||o.entry==='range');el('summary','Temperature / Δμ sweep (optional)',body)}
@@ -38,6 +46,10 @@ function render(card,s,{typeName,refresh,update,manualBulk,atomCount,replicas}){
   field(grid,guided?'Number of target compositions per temperature':'Number of Δμ points per temperature','points','9','number','1');
   if(guided){
    field(grid,names[0]+' lower target (at.%)','guideLow','5','number');field(grid,names[0]+' upper target (at.%)','guideHigh','30','number');
+   const starts=el('div','',body);starts.className='ensemble-tiles sgc-mode-tiles';
+   tile(starts,o.initializeNearTarget!==false,'Target-centered starts','Random independent species assignments; replicas span ±2 at.% around each target.',()=>change({initializeNearTarget:true},true));
+   tile(starts,o.initializeNearTarget===false,'Supplied composition','Keep the original species assignments for controlled comparisons.',()=>change({initializeNearTarget:false},true));
+   el('small','The shared relaxed geometry remains fixed; starting compositions are not constraints on the MC moves.',body);
    el('small','The library is consulted at job export using exact input fingerprints and temperature. Targets are evenly spaced in composition; predicted Δμ values usually are not evenly spaced. Nonmonotonic measurements may be pooled for exploratory guidance, with warnings. Unbracketed targets and ambiguous plateaus are rejected. Predictions do not certify equilibrium.',body);
   }else el('small','The compute system calculates forward and reverse dilute transmutation costs on your fixed bulk geometry. It pads the signed range by a temperature-dependent margin; no assumption about the sign of Δμ. All production replicas restart from the original structure.',body);
  }

@@ -851,6 +851,41 @@ class CombinedMoves(HybridSGCGCMC):
         return {**s,'swap_types':list(self.swap_types),'swap_move_fraction':self.swap_fraction,'gc_move_fraction':self.gc_fraction,'canonical_attempts':self.swap_attempts,'accepted_swaps':self.swap_accepted,'unavailable_swaps':self.swap_unavailable,'rejected_swaps':self.swap_attempts-self.swap_accepted-self.swap_unavailable,'sgc_attempts':self.sgc.proposals,'gcmc_attempts':self.gc.proposals if self.gc is not None else 0}
 
 
+def initialize_composition(state, spec, seed):
+    """Reassign binary labels once, independently of the MC RNG, on verified frozen sites."""
+    request=spec['composition_initialization']
+    require(spec['kind'] in ('sgc_transmute','hybrid_c_sgc') and request['policy']=='target_offset_v1',
+            'Unsupported composition initialization.')
+    solute,ref=request['solute_type'],request['reference_type']
+    fraction=number(request['fraction'],'initial solute fraction',0)
+    require(fraction<=1 and solute!=ref and set(spec['active_types'])=={solute,ref}
+            and spec['reference_type']==ref and max(solute,ref)<=state.ntypes,
+            'Invalid binary composition initialization.')
+    ids,old,coords=state.arrays()
+    require(np.all(state.box[2]) and np.isin(old,[solute,ref]).all(),
+            'Composition initialization requires fully periodic active bulk.')
+    n=len(ids)
+    count=min(n,max(0,math.floor(n*fraction+0.5)))
+    init_seed=seed ^ 0x53464743
+    # Sorted global IDs provide identical assignments regardless of MPI rank layout.
+    labels=None
+    if state.rank==0:
+        labels=np.full(n,ref,dtype=old.dtype)
+        labels[:count]=solute
+        random.Random(init_seed).shuffle(labels)
+    if state.comm is not None:
+        labels=state.comm.bcast(labels,root=0)
+    local=int(state.lmp.extract_global('nlocal'))
+    local_ids=state.lmp.numpy.extract_atom('id')[:local]
+    local_types=state.lmp.numpy.extract_atom('type')[:local]
+    local_types[:]=labels[np.searchsorted(ids,local_ids)]
+    found,types,xyz=state.arrays()
+    require(np.array_equal(found,ids) and np.array_equal(types,labels),
+            'Composition initialization did not reach requested populations.')
+    state.check_positions(xyz,coords)
+    return {**request,'seed':init_seed,'actual_solute_count':count,'atom_count':n}
+
+
 def run_stage(lmp, spec, output_dir, comm=None):
     """Run one audited MC stage; raises on failure and does not close LAMMPS.
 
@@ -882,6 +917,9 @@ def run_stage(lmp, spec, output_dir, comm=None):
         state.rollback_interval = 1 if state.validation else 0
         if state.comm is not None: state.comm.Barrier()
         rng=SharedRandom(seed,state)
+        initialization=None
+        if spec.get('composition_initialization') is not None:
+            initialization=initialize_composition(state,spec,seed)
         handler=strategies[kind](state,spec)
         energy=state.score()
         initial_energy=energy
@@ -918,6 +956,8 @@ def run_stage(lmp, spec, output_dir, comm=None):
                  'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback,**extra}
         if kind in ('sgc_transmute','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc','hybrid_c_sgc_gcmc') and spec.get('element_by_type'):
             summary['element_by_type'] = spec['element_by_type']
+        if initialization is not None:
+            summary['composition_initialization']=initialization
         summary.update(validation_mode=state.validation, rollback_audit_every=state.rollback_interval,
                        rollback_count=state.rollback_count,
                        rollback_energy_audits=state.rollback_energy_audits)

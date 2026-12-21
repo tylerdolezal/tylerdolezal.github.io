@@ -2,7 +2,7 @@
 (function(root){
 'use strict';
 const kinds=new Set(['sgc_transmute','hybrid_c_sgc']);
-const defaults=()=>({mode:'known',temperatures:'',values:'',entry:'list',rangeMin:-0.5,rangeMax:0.5,points:9,guideLow:5,guideHigh:30,burn:24,production:120,iterations:12,tolerance:1,step:0.05,initialMu:'',confirmBulk:false});
+const defaults=()=>({mode:'known',temperatures:'',values:'',entry:'list',rangeMin:-0.5,rangeMax:0.5,points:9,guideLow:5,guideHigh:30,initializeNearTarget:true,burn:24,production:120,iterations:12,tolerance:1,step:0.05,initialMu:'',confirmBulk:false});
 const requested=s=>!!s?.sgcStudy&&(s.sgcStudy.mode!=='known'||s.sgcStudy.entry==='range'||!!s.sgcStudy.temperatures?.trim()||!!s.sgcStudy.values?.trim());
 const num=(v,label)=>{if(String(v).trim()===''||!Number.isFinite(Number(v)))throw Error('Enter numeric '+label+'.');return Number(v)};
 const ints=(v,min,max,label)=>{if(!Number.isSafeInteger(v)||v<min||v>max)throw Error(label+' must be '+min+'–'+max+'.');return v};
@@ -84,7 +84,7 @@ function make(design,metadata,settings){
   if(!Number.isInteger(replicas)||replicas<2||replicas>16)throw Error('Calibration requires 2–16 independent sampling replicas per condition.');
  }
  const mode=cal?'calibrate':'known',stageId=String(index+1).padStart(3,'0');
- return {schema:'simsforge.sgc-study.v1',mode,stageId,replicas,...(eligibleBulk(design,metadata,stage)?{initial_relaxation_policy:POLICY}:{}),...(discovery?{discovery_mode:o.mode}:{}),conditions:list.map((v,i)=>{
+ return {schema:'simsforge.sgc-study.v1',mode,stageId,replicas,...(eligibleBulk(design,metadata,stage)?{initial_relaxation_policy:POLICY}:{}),...(discovery?{discovery_mode:o.mode}:{}),...(o.mode==='guided'&&o.initializeNearTarget!==false?{composition_initialization:'target_offset_v1'}:{}),conditions:list.map((v,i)=>{
   const condition={id:'C'+String(i+1).padStart(3,'0'),...v};
   if(discovery)condition.discovery.confirm_manual_bulk=!!o.confirmBulk;
   if(cal)condition.calibration={schema:'simsforge.sgc-calibration-input.v1',ensemble:'fixed_volume',confirm_manual_bulk:!!o.confirmBulk,
@@ -107,6 +107,11 @@ function resolveGuided(matrix,records,identity,knowledge){
   const prediction=knowledge.predict(plan.curve,target),{curve,...provenance}=plan;
   c.delta_mu_eV={[d.reference_type]:0,[solute]:prediction.delta_mu_eV};
   c.discovery={...d,...provenance,target_fraction:target,prediction,confidence_level:Math.min(plan.confidence_level,prediction.confidence_level)};
+  if(matrix.composition_initialization==='target_offset_v1'){
+   const count=matrix.replicas,offset=0.02;
+   c.initialization={policy:'target_offset_v1',solute_type:solute,reference_type:d.reference_type,target_fraction:target,offset_fraction:offset,
+    replicas:Array.from({length:count},(_,i)=>({id:'R'+String(i+1).padStart(2,'0'),fraction:Math.max(0,Math.min(1,target+(count===1?0:offset*(2*i/(count-1)-1))))}))};
+  }
  
  }
  for(const T of plans.keys()){

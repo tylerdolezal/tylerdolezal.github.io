@@ -53,7 +53,7 @@ function apply(stage,phase,context,previous){
  const base={
   active_types:ids,reference_type:ref,delta_mu_eV:{1:0,2:0},
   swap_types:[...(previous?.swap_types?.length===2?previous.swap_types:ids)],
-  swap_move_fraction:previous?.swap_move_fraction>0&&previous.swap_move_fraction<1?previous.swap_move_fraction:.4,
+  swap_move_fraction:['probe','guided'].includes(prior.mode)&&previous?.swap_move_fraction>0&&previous.swap_move_fraction<1?previous.swap_move_fraction:.2,
   attempts:Number.isSafeInteger(previous?.attempts)&&previous.attempts>0?previous.attempts:40000,
   temperature_K:previous?.temperature_K??600,
   seed:previous?.seed??stage.seed,snapshot_every:previous?.snapshot_every??stage.snapshot_every,

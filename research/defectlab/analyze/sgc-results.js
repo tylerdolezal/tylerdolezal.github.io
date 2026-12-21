@@ -118,7 +118,7 @@ async function discover(files){
  }
  return {sets,remaining:files.filter(f=>!claimed.has(path(f)))};
 }
-function compatible(a,b){return a.kind===b.kind&&near(a.temperature_K,b.temperature_K)&&a.atom_count===b.atom_count&&a.active_atom_count===b.active_atom_count&&a.attempts===b.attempts&&a.reference_type===b.reference_type&&same(a.delta_mu_eV,b.delta_mu_eV)&&same(a.type_populations_initial,b.type_populations_initial)&&JSON.stringify(a.swap_types??[])===JSON.stringify(b.swap_types??[])&&(!a.swap_types||near(a.swap_move_fraction,b.swap_move_fraction));}
+function compatible(a,b,planned=false){return a.kind===b.kind&&near(a.temperature_K,b.temperature_K)&&a.atom_count===b.atom_count&&a.active_atom_count===b.active_atom_count&&a.attempts===b.attempts&&a.reference_type===b.reference_type&&same(a.delta_mu_eV,b.delta_mu_eV)&&(planned||same(a.type_populations_initial,b.type_populations_initial))&&JSON.stringify(a.swap_types??[])===JSON.stringify(b.swap_types??[])&&(!a.swap_types||near(a.swap_move_fraction,b.swap_move_fraction));}
 function validatedProbe(value,request,summary,study){
  check(value?.schema==='simsforge.sgc-discovery-probe.v1'&&value.method==='dilute_energy_probe'&&value.index===request.index&&value.points===request.points&&near(value.temperature_K,summary.temperature_K)&&value.reference_type===summary.reference_type&&Array.isArray(value.active_types)&&same(Object.fromEntries(value.active_types.map(t=>[t,1])),Object.fromEntries(summary.active_types.map(t=>[t,1])))&&finite(value.lower_eV)&&finite(value.upper_eV)&&value.upper_eV>value.lower_eV,'Missing or inconsistent energy-probe provenance.');
  check(summary.active_types.length===2&&summary.active_atom_count===summary.atom_count&&request.reference_type===summary.reference_type,'Energy probe requires the requested binary active bulk pool.');
@@ -128,8 +128,28 @@ function validatedProbe(value,request,summary,study){
  check(keys.length>0&&keys.length===Object.keys(value.fingerprints??{}).length&&keys.every(k=>value.fingerprints[k]===study.energy_model.fingerprints[k]),'Energy-probe input fingerprints differ from the study.');
  return value;
 }
+function validateInitialization(plan,report,s,id,relaxation){
+ if(!plan){check(!report,'Unplanned composition initialization.');return;}
+ const row=plan.replicas?.find(r=>r.id===id);
+ check(plan.policy==='target_offset_v1'&&report?.policy===plan.policy&&row&&relaxation&&s.active_types.length===2&&s.active_atom_count===s.atom_count&&
+  s.active_types.includes(plan.solute_type)&&plan.reference_type===s.reference_type&&plan.solute_type!==s.reference_type&&
+  report.replica===id&&report.solute_type===plan.solute_type&&report.reference_type===plan.reference_type&&near(report.target_fraction,plan.target_fraction)&&near(report.offset_fraction,plan.offset_fraction)&&near(report.fraction,row.fraction)&&
+  finite(row.fraction)&&row.fraction>=0&&row.fraction<=1&&report.atom_count===s.atom_count&&report.seed===(s.seed^0x53464743),'Invalid target-centered initialization provenance.');
+ const count=Math.floor(row.fraction*s.atom_count+0.5);
+ check(report.actual_solute_count===count&&s.type_populations_initial[plan.solute_type]===count&&s.type_populations_initial[s.reference_type]===s.atom_count-count,'Initial populations differ from the planned composition.');
+}
+function conditionDiagnostics(d){
+ const rows=d.valid??[],diagnostics=rows.map(r=>({id:r.id,...r.result.diagnostics()}));
+ if(d.initialization&&rows.length>1){
+  const range=Math.max(...d.s.active_types.map(t=>{const a=rows.map(r=>r.result.late(x=>r.result.compAt(t,x)));return Math.max(...a)-Math.min(...a);}));
+  for(const v of diagnostics){v.replicaCompositionRange=range;if(range>1){v.pass=false;v.reason='Late compositions differ by more than 1 pp across independent starts';}}
+ }
+ return diagnostics;
+}
 async function readKnown(set,c){
  const {index,folders,stage}=set,study=c.study??await json(index.get(c.base+'research-study.json')),plan=study?.protocol?.find(s=>String(s.id)===String(stage)),system={...study?.system,typeMap:study?.system?.typeMap??{}};
+ const initialization=c.initialization??study?.initialization??null;
+ if(c.initialization&&study?.initialization)check(JSON.stringify(c.initialization)===JSON.stringify(study.initialization),'Initialization manifests disagree.');
  const entries=new Map(),ids=study?.replicas??Array.from({length:c.replicaCount??0},(_,i)=>({id:'R'+String(i+1).padStart(2,'0')}));
  for(const r of ids)entries.set(r.id,{id:r.id,dir:c.base+'replicas/'+r.id+'/mc_'+stage+'/',expected:r});
  for(const e of c.entries??[])entries.set(e.id,e);
@@ -165,17 +185,18 @@ async function readKnown(set,c){
    if(system.atomCount!=null)check(system.atomCount===s.atom_count,'Atom count differs from manifest.');
    const seed=status?.stageSeeds?.[stage]??(study?.protocol?.find(p=>known(p.kind)||p.kind==='canonical_swap')?.id===stage?e.expected?.seed:null);
    if(seed!=null)check(s.seed===seed,'Stage seed mismatch.');
+   validateInitialization(initialization,s.composition_initialization,s,e.id,r.relaxation);
    r.result=parse(await f.text(),s);r.status=r.result.verified?'Stage verified':'Partial';r.eligible=r.result.verified;r.note=r.eligible?'Complete move log agrees with summary.':'Incomplete move log; excluded.';
    if(status?.status==='complete'&&r.eligible)r.status='Complete';
    if(!Object.keys(system.typeMap).length)system.typeMap=s.element_by_type??{};
   }catch(err){r.eligible=false;r.status='Invalid';r.note=err.message;}
  }
  const eligible=rows.filter(r=>r.eligible);
- if(eligible.some(r=>!compatible(r.result.summary,eligible[0].result.summary)||r.relaxation?.relaxed_structure_sha256!==eligible[0].relaxation?.relaxed_structure_sha256))for(const r of eligible){r.eligible=false;r.status='Incompatible';r.note='Thermodynamic conditions or starting populations differ.';}
+ if(eligible.some(r=>!compatible(r.result.summary,eligible[0].result.summary,!!initialization)||r.relaxation?.relaxed_structure_sha256!==eligible[0].relaxation?.relaxed_structure_sha256))for(const r of eligible){r.eligible=false;r.status='Incompatible';r.note='Thermodynamic conditions or starting populations differ.';}
  const counts=new Map();for(const r of rows.filter(r=>r.eligible)){const s=r.result.summary.seed;counts.set(s,(counts.get(s)??0)+1);}
  for(const r of rows.filter(r=>r.eligible))if(counts.get(r.result.summary.seed)>1){r.eligible=false;r.status='Duplicate seed';r.note='Not an independent replica.';}
  const valid=rows.filter(r=>r.eligible),s=valid[0]?.result.summary??rows.find(r=>r.result)?.result.summary;
- return {mode:'known',c,rows,valid,s,system,stage,base:c.base,study,initial_relaxation:valid[0]?.relaxation??null,discovery:c.discovery?.method==='dilute_energy_probe'?valid[0]?.discovery??null:c.discovery??null,metadata:await json(index.get(c.base+'metadata.json'))};
+ return {mode:'known',c,rows,valid,s,system,stage,base:c.base,study,initialization,initial_relaxation:valid[0]?.relaxation??null,discovery:c.discovery?.method==='dilute_energy_probe'?valid[0]?.discovery??null:c.discovery??null,metadata:await json(index.get(c.base+'metadata.json'))};
 }
 async function readCalibration(set,c){
  const {index}=set,base=c.calDir??c.base+'calibration/';
@@ -218,8 +239,8 @@ async function sampling(set,d,iteration){
 function summarize(d){
  if(d.mode==='calibrate')return {id:d.c.id,status:d.status,certified:!!d.certified,temperature:d.c.temperature_K??d.raw?.temperature_K,target:d.c.target_fractions??d.raw?.target_fractions,raw:d.raw,note:d.note};
  const v=d.valid??[],s=d.s;
- return {id:d.c.id,status:d.status??(v.length===d.rows.length?'verified':v.length?'partial':d.rows.some(r=>r.status==='Invalid'||r.status==='failed')?'failed':'missing'),verified:v.length,expected:d.rows?.length??d.c.replicaCount??0,temperature:s?.temperature_K??d.c.temperature_K,mu:s?.delta_mu_eV??d.c.delta_mu_eV,reference:s?.reference_type??null,types:s?.active_types??[],labels:d.system?.typeMap??{},composition:Object.fromEntries((s?.active_types??[]).map(t=>[t,stats(v.map(r=>r.result.late(x=>r.result.compAt(t,x))))])),potential:stats(v.map(r=>r.result.late(x=>r.result.potential[x]/s.atom_count))),diagnostics:v.map(r=>({id:r.id,...r.result.diagnostics()})),discovery:d.discovery??undefined,note:d.note};
+ return {id:d.c.id,status:d.status??(v.length===d.rows.length?'verified':v.length?'partial':d.rows.some(r=>r.status==='Invalid'||r.status==='failed')?'failed':'missing'),verified:v.length,expected:d.rows?.length??d.c.replicaCount??0,temperature:s?.temperature_K??d.c.temperature_K,mu:s?.delta_mu_eV??d.c.delta_mu_eV,reference:s?.reference_type??null,types:s?.active_types??[],labels:d.system?.typeMap??{},composition:Object.fromEntries((s?.active_types??[]).map(t=>[t,stats(v.map(r=>r.result.late(x=>r.result.compAt(t,x))))])),potential:stats(v.map(r=>r.result.late(x=>r.result.potential[x]/s.atom_count))),diagnostics:conditionDiagnostics(d),discovery:d.discovery??undefined,note:d.note};
 }
-const api={discover,read,parse,sampling,summarize,stats,label};
+const api={discover,read,parse,sampling,summarize,stats,label,conditionDiagnostics,validateInitialization};
 root.SFSGCResults=api;if(typeof module!=='undefined')module.exports=api;
 })(globalThis);
