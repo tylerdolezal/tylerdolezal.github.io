@@ -35,7 +35,8 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource){if(!
  const knowledge=root.SFKnowledge??(typeof module!=='undefined'?require('./knowledge.js'):null);
  const energy_model=await knowledge.identify(p);
  let knowledgeRecords=[];
- if(matrix?.mode==='calibrate')try{knowledgeRecords=await knowledge.all()}catch(e){console.warn('Knowledge Library unavailable; using physical initial guess.',e.message)}
+ if(matrix?.mode==='calibrate'||matrix?.discovery_mode==='guided')try{knowledgeRecords=await knowledge.all()}catch(e){if(matrix.discovery_mode==='guided')throw Error('Knowledge Library unavailable: '+e.message);console.warn('Knowledge Library unavailable; using physical initial guess.',e.message)}
+ if(matrix?.discovery_mode==='guided')sgc.resolveGuided(matrix,knowledgeRecords,energy_model,knowledge);
  if(matrix){
   if(!plannedReplicas)throw Error('Recompile the SGC study before exporting.');
   const rs=root.SFResearchStudy??(typeof module!=='undefined'?require('./research-study.js'):null);
@@ -44,11 +45,15 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource){if(!
   for(const [i,cond] of matrix.conditions.entries()){
    const conditionDesign=structuredClone(p.design),stage=conditionDesign.protocol[Number(matrix.stageId)-1];
    stage.temperature_K=cond.temperature_K;
-   if(matrix.mode==='known')stage.delta_mu_eV=cond.delta_mu_eV;
+   if(matrix.mode==='known')stage.delta_mu_eV=cond.delta_mu_eV??Object.fromEntries(stage.active_types.map(t=>[t,0]));
    const settings={...p.studySettings,seed:1+((p.studySettings.seed-1+i*matrix.replicas*7919)%maxSeed)};
    if(cond.calibration){cond.calibration.sampling.seed=settings.seed;if(cond.calibration.initial_guess_mode==='auto'){const hint=knowledge.seedFor(knowledgeRecords,energy_model,cond);if(hint)cond.calibration.knowledge_seed=hint;}}
-   else cond.researchStudy={...rs.create({...p,design:conditionDesign,studySettings:settings},baseId+'-'+cond.id),energy_model};
-   add('results/conditions/'+cond.id+'/condition.json',json({schema:'simsforge.sgc-condition.v1',mode:matrix.mode,id:cond.id,temperature_K:cond.temperature_K,delta_mu_eV:cond.delta_mu_eV,target_fractions:cond.target_fractions,calibration:cond.calibration}));
+   else {
+    cond.researchStudy={...rs.create({...p,design:conditionDesign,studySettings:settings},baseId+'-'+cond.id),energy_model};
+    if(cond.discovery)cond.researchStudy.discovery=cond.discovery;
+    if(matrix.discovery_mode==='probe'){delete cond.researchStudy.protocol[Number(matrix.stageId)-1].deltaMuEV;delete stage.delta_mu_eV;}
+   }
+   add('results/conditions/'+cond.id+'/condition.json',json({schema:'simsforge.sgc-condition.v1',mode:matrix.mode,id:cond.id,temperature_K:cond.temperature_K,delta_mu_eV:cond.delta_mu_eV,target_fractions:cond.target_fractions,calibration:cond.calibration,discovery:cond.discovery}));
    if(matrix.mode==='known'){
     add('results/conditions/'+cond.id+'/research-study.json',json(cond.researchStudy));
     add('results/conditions/'+cond.id+'/metadata.json',json({schema:'simsforge.results.v1',exportId:cond.researchStudy.exportId,design:conditionDesign,configuration:p.metadata??{},energy_model,replicas:matrix.replicas}));
@@ -63,7 +68,7 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource){if(!
   add('configuration/research-study.json',metadata);
   add('results/research-study.json',metadata);
  }
- if(!matrix)add('results/metadata.json',json({schema:'simsforge.results.v1',exportId:exportId??null,design:p.design,configuration:p.metadata??{},energy_model,neb_plan:files['neb_plan.json']?JSON.parse(files['neb_plan.json']):undefined,replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.19.1",job:c,design:p.design,energy_model}));if(usesMC){
+ if(!matrix)add('results/metadata.json',json({schema:'simsforge.results.v1',exportId:exportId??null,design:p.design,configuration:p.metadata??{},energy_model,neb_plan:files['neb_plan.json']?JSON.parse(files['neb_plan.json']):undefined,replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.19.2",job:c,design:p.design,energy_model}));if(usesMC){
  if(p.quickStart)throw Error('Python Monte Carlo export is available in Custom Build only.');
 
  const pure=root.SimsForgeMCPython??(typeof module!=='undefined'?require('./mc-python-assets.js'):null);
@@ -87,7 +92,7 @@ if __name__ == '__main__':
         sys.exit(2)
     sys.exit(subprocess.call([sys.executable, str(Path(__file__).resolve().with_name('_execute_impl.py')), *sys.argv[1:]]))
 `);if(c.environment==='hpc')add('submit.sh',submit);add('results/','');let guidedNote=usesMC?'\nThis is a Python-orchestrated MPI-capable preview job. Install NumPy, MPI-compatible mpi4py for multiple ranks, and a working LAMMPS Python module with its shared library (the command-line lmp binary alone is not enough). Launch execute.py, not main.in. MC steps share the live LAMMPS state with native steps. MC attempts do not advance MD time; velocities are reinitialized at the first MD step after MC. For each stage, see results/mc_NNN for trial logs, summary and an end-of-stage data/restart snapshot. Fixed-site GCMC retains an immutable catalog, and the imported host must be the exact host used to find those sites. This preview has no in-place restart for mixed protocols. Adaptive calibration studies run calibration automatically. The separate calibrate_sgc.py command also supports standalone bulk calibration from JSON settings.\n':'';
- if(matrix)guidedNote+='\nSGC '+matrix.mode+' study: '+matrix.conditions.length+' condition(s), '+matrix.replicas+' independent sampling replicas per condition. Results are isolated in results/conditions/CNNN/. For known chemical potentials, analyze each condition folder independently. Calibration runs one fixed-volume CG minimization per condition and saves calibration/relaxed.data and relaxation.json before MC. All subsequent iterations and replicas use these coordinates. Inspect calibration/calibration.json for composition convergence; nonconvergence never supplies a usable Δμ. HPC job arrays assign one known-Δμ replica or one whole adaptive calibration condition per allocation.\n';
+ if(matrix)guidedNote+='\nSGC '+matrix.mode+' study: '+matrix.conditions.length+' condition(s), '+matrix.replicas+' independent sampling replicas per condition. Results are isolated in results/conditions/CNNN/. For prescribed and discovery sweeps, open the outer results folder to compare conditions. Energy-probe sweeps resolve the actual signed Δμ on the compute system; the probe report is retained per replica. Knowledge-guided sweeps explicitly record the compatible observations used to interpolate the range. Calibration runs one fixed-volume CG minimization per condition and saves calibration/relaxed.data and relaxation.json before MC. All subsequent iterations and replicas use these coordinates. Inspect calibration/calibration.json for composition convergence; nonconvergence never supplies a usable Δμ. HPC job arrays assign one known-Δμ replica or one whole adaptive calibration condition per allocation.\n';
  else if(plannedReplicas)guidedNote+='\nThis study runs '+p.studySettings.replicas+' independent replica(s) '+(c.replica_execution==='array'?'via scheduler job array':'sequentially')+' using the configured MPI ranks per replica. Every replica reloads the original structure and uses its own recorded seed. Its output is under results/replicas/RNN/. Open the outer results/ folder once to compare the whole study. replica-status.json records progress and failures; a failed replica is not part of completed-run statistics. Allow wall time for all replicas and use a fresh extraction to rerun.\n';
  if(typeof files['neb_plan.json']==='string'){
  const n=p.design.protocol[0]?.images;

@@ -38,6 +38,7 @@ function knownPanel(d,into){
  table(['Replica','Late Y range (meV/atom)','Largest composition range (pp)','SGC acceptance change (pp)','Diagnostic'],diagnostics.map(r=>[r.id,fmt(r.potentialRange*1000),fmt(r.compositionRange),fmt(r.acceptanceChange),r.pass?'Stationary':r.reason??'Uncertain'])),
  heading('Replica results','Only compatible, complete, independently seeded stages enter ensemble statistics.'),
  table(['Replica','Status','Seed','Attempts','SGC accepted (%)','Swap accepted (%)','Final Y (eV/atom)','MPI ranks','Wall time','Notes'],rows.map(r=>{const q=r.result;return [r.id,r.status,q?.summary.seed??'—',q?.n??'—',q?fmt(q.acceptance('sgc',q.n,q.n)):'—',q?.families.canonical?fmt(q.acceptance('canonical',q.n,q.n)):'—',q?fmt(q.potential[q.n]/s.atom_count,8):'—',q?.summary.mpi_ranks??'—',q?fmt(q.summary.wall_seconds)+' s':'—',r.note];})));
+ if(d.discovery){const q=d.discovery;h.append(heading('Discovery provenance',q.method==='dilute_energy_probe'?'Two-sided dilute estimates on fixed input geometry; not equilibrium chemical potentials.':'Compatible observed composition interpolation; not an equilibrium prediction.'),make('pre',JSON.stringify(q,null,2),'sgc-provenance'));}
  h.append(heading('Accepted move statistics','Late acceptance uses the final half of attempts. Accepted moves are not independent samples.'),table(['Replica','SGC accepted (total)','Swap accepted (total)','Late SGC (%)','Late swap (%)','Accepted moves / atom'],valid.map(r=>{const q=r.result,n=q.n,w=n-Math.floor(n/2),a=q.families.sgc.accepted[n],b=q.families.canonical?.accepted[n]??0;return [r.id,a,b,fmt(q.acceptance('sgc',n,w)),q.families.canonical?fmt(q.acceptance('canonical',n,w)):'—',fmt((a+b)/s.atom_count,6)];})));
  const thermo=tile('Thermodynamic histories','Semi-grand potential, internal potential energy and move acceptance','↗','#527f9b');into.append(thermo.d);
  const scope=select('Replica view',[['all','All verified replicas'],...rows.filter(r=>r.result).map(r=>[r.id,r.id+' · '+r.status])],'all');
@@ -133,7 +134,7 @@ async function exportData(set,list,active,container,progress,alive){
   for(const [p,f] of set.index){
    if(!p.startsWith(c.base))continue;
    const rel=p.slice(c.base.length);
-   if(!rel||!/(?:^|\/)(?:condition|research-study|metadata|replica-status|replica-R\d+-status|execution|summary|calibration-status|calibration-config|calibration|bulk-provenance|sampling)\.json$|(?:^|\/)(?:moves|occupancy|species_audit|transition_audit)\.csv$|(?:^|\/)iteration-trace\.jsonl$/.test(rel))continue;
+   if(!rel||!/(?:^|\/)(?:condition|research-study|metadata|replica-status|replica-R\d+-status|execution|summary|calibration-status|calibration-config|calibration|bulk-provenance|sampling|discovery)\.json$|(?:^|\/)(?:moves|occupancy|species_audit|transition_audit)\.csv$|(?:^|\/)iteration-trace\.jsonl$/.test(rel))continue;
    if(set.conditions.length===1&&set.stage&&set.mode==='known'&&/mc_\d+\//.test(rel)&&!rel.includes('mc_'+set.stage+'/'))continue;
    files.set(prefix+'source/'+rel,f);
   }
@@ -158,11 +159,11 @@ async function exportData(set,list,active,container,progress,alive){
   }
  }
  csv(files,set.mode==='known'?'replica_late_statistics.csv':'calibrated_chemical_potentials.csv',set.mode==='known'?['condition','replica','temperature_K','atom_type','delta_mu_eV','late_mean_active_at_pct','final_active_at_pct','late_mean_Y_eV_per_atom','sgc_acceptance_pct','seed']:['condition','temperature_K','atom_type','species','target_fraction','achieved_fraction','calibrated_delta_mu_eV','confirmed_iteration'],overviewRows);
- put(files,'analysis_manifest.json',{version:'0.18.0',mode:set.mode,selectedCondition:active,statistics:'Equal-weight independent replica averages; sample SD; final 50% of known Δμ attempts',chemicalPotential:'Y = U − Σ Δμᵢ Nᵢ; normalized by total atom count; composition normalized by active sites',calibration:'Only certified outputs in calibrated_chemical_potentials.csv; report uncertainty is not replica SD',figures:'Current dashboard figures and already-calculated CSRO only; original snapshots remain in the results folder.',files:[...files.keys(),'analysis_manifest.json']});
+ put(files,'analysis_manifest.json',{version:'0.19.2',mode:set.mode,selectedCondition:active,statistics:'Equal-weight independent replica averages; sample SD; final 50% of known Δμ attempts',chemicalPotential:'Y = U − Σ Δμᵢ Nᵢ; normalized by total atom count; composition normalized by active sites',calibration:'Only certified outputs in calibrated_chemical_potentials.csv; report uncertainty is not replica SD',figures:'Current dashboard figures and already-calculated CSRO only; original snapshots remain in the results folder.',files:[...files.keys(),'analysis_manifest.json']});
  const blob=await zipFiles(files),url=URL.createObjectURL(blob),a=make('a');a.href=url;a.download='simsForge_SGC_analysis.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 async function render(set,into,alive){
- const shell=make('div',null,'ra-dashboard sgc-dashboard'),top=heading(set.mode==='known'?'Fixed Δμ · SGC-MC':'Adaptive Δμ calibration',set.conditions.length+' thermodynamic condition'+(set.conditions.length===1?'':'s')+' · '+(set.manifest?.exportId??'Imported results'));
+ const shell=make('div',null,'ra-dashboard sgc-dashboard'),top=heading(set.mode==='known'?(set.manifest?.discovery_mode==='probe'?'Energy-probe Δμ sweep':set.manifest?.discovery_mode==='guided'?'Knowledge-guided Δμ sweep':'Fixed Δμ · SGC-MC'):'Adaptive Δμ calibration',set.conditions.length+' thermodynamic condition'+(set.conditions.length===1?'':'s')+' · '+(set.manifest?.exportId??'Imported results'));
  const progress=make('p','Checking condition results…','ra-muted'),cards=make('div',null,'sgc-conditions'),compare=make('div'),detail=make('div'),archive=make('div',null,'ra-panel');
  shell.append(top,progress,cards,compare,detail,archive);into.append(shell);
  const list=[];let first=null;
