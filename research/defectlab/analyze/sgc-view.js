@@ -167,13 +167,23 @@ async function exportData(set,list,active,container,progress,alive){
   }
  }
  csv(files,set.mode==='known'?'replica_late_statistics.csv':'calibrated_chemical_potentials.csv',set.mode==='known'?['condition','replica','temperature_K','atom_type','delta_mu_eV','late_mean_active_at_pct','final_active_at_pct','late_mean_Y_eV_per_atom','sgc_acceptance_pct','seed']:['condition','temperature_K','atom_type','species','target_fraction','achieved_fraction','calibrated_delta_mu_eV','confirmed_iteration'],overviewRows);
- put(files,'analysis_manifest.json',{version:'0.19.2',mode:set.mode,selectedCondition:active,statistics:'Equal-weight independent replica averages; sample SD; final 50% of known Δμ attempts',chemicalPotential:'Y = U − Σ Δμᵢ Nᵢ; normalized by total atom count; composition normalized by active sites',calibration:'Only certified outputs in calibrated_chemical_potentials.csv; report uncertainty is not replica SD',figures:'Current dashboard figures and already-calculated CSRO only; original snapshots remain in the results folder.',files:[...files.keys(),'analysis_manifest.json']});
+ if(set.manifest?.workflow?.schema==='simsforge.workflow.v1')put(files,'workflow.json',set.manifest.workflow);
+ put(files,'analysis_manifest.json',{version:'0.19.7',mode:set.mode,selectedCondition:active,statistics:'Equal-weight independent replica averages; sample SD; final 50% of known Δμ attempts',chemicalPotential:'Y = U − Σ Δμᵢ Nᵢ; normalized by total atom count; composition normalized by active sites',calibration:'Only certified outputs in calibrated_chemical_potentials.csv; report uncertainty is not replica SD',figures:'Current dashboard figures and already-calculated CSRO only; original snapshots remain in the results folder.',files:[...files.keys(),'analysis_manifest.json']});
  const blob=await zipFiles(files),url=URL.createObjectURL(blob),a=make('a');a.href=url;a.download='simsForge_SGC_analysis.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 async function render(set,into,alive){
  const shell=make('div',null,'ra-dashboard sgc-dashboard'),top=heading(set.mode==='known'?(set.manifest?.discovery_mode==='probe'?'Energy-probe Δμ sweep':set.manifest?.discovery_mode==='guided'?'Knowledge-guided Δμ sweep':'Fixed Δμ · SGC-MC'):'Adaptive Δμ calibration',set.conditions.length+' thermodynamic condition'+(set.conditions.length===1?'':'s')+' · '+(set.manifest?.exportId??'Imported results'));
  const progress=make('p','Checking condition results…','ra-muted'),cards=make('div',null,'sgc-conditions'),compare=make('div'),detail=make('div'),archive=make('div',null,'ra-panel');
- shell.append(top,progress,cards,compare,detail,archive);into.append(shell);
+ const workflow=set.manifest?.workflow;
+ const isPreset=workflow?.schema==='simsforge.workflow.v1'&&workflow.id==='chemical_potential_mapping'&&workflow.exportId===set.manifest.exportId&&['discovery','targeted'].includes(workflow.phase);
+ let continuation=null;
+ if(isPreset){
+  const panel=make('div',null,'ra-panel');
+  panel.append(heading('Chemical potential mapping',workflow.phase==='discovery'?'Discovery phase · signed Δμ response':'Targeted phase · composition window'));
+  continuation=make('p','Checking the exported phase.','ra-muted');
+  panel.append(continuation);shell.append(top,panel,progress,cards,compare,detail,archive);
+ }else shell.append(top,progress,cards,compare,detail,archive);
+ into.append(shell);
  const list=[];let first=null;
  for(const [i,c] of set.conditions.entries()){
   const d=await S.read(set,c);if(!alive())return;
@@ -184,6 +194,7 @@ async function render(set,into,alive){
  if(!alive())return;
  const ok=list.filter(q=>set.mode==='known'?q.status==='verified':q.certified).length;
  progress.textContent=ok+' / '+list.length+(set.mode==='known'?' conditions fully verified':' calibrations confirmed')+'.';
+ if(continuation)continuation.textContent=workflow.phase==='discovery'?(ok===list.length?'Discovery execution verified. Review stationarity and the measured composition range before using Explore a composition window in Simulation Designer. Compatible observations can guide, but do not certify, the next sweep.':'Discovery incomplete or failed. Review available conditions before attempting targeted exploration.'): 'Compare the achieved compositions against their targets. Predictions are exploratory; execution verification alone does not establish equilibrium.';
  if(set.conditions.length>1)comparison(set,list,compare);
  let seq=0,active=null;const opts=[];
  async function choose(i,d=null){
