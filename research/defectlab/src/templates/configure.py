@@ -238,9 +238,25 @@ def probe_env(path):
     return result.returncode==0
 
 def setup_text(job):
+    bootstrap=ROOT/'bootstrap.sh'
+    # Embed initialization functions in the saved environment, so it does not depend
+    # on the original simulation directory continuing to exist.
+    init=bootstrap.read_text()+'\nsf_init_modules || true\n' if bootstrap.is_file() else ''
+    if os.environ.get('SF_BOOTSTRAP_SAVED')=='1' and (BASE/'simsForge.env').is_file():
+        init=(BASE/'simsForge.env').read_text()+'\n'+init
     if job.get('system_profile'):
-        return 'source '+shlex.quote(str(profile_path(job['system_profile'])))+'\n'
-    return job.get('environment_setup','')+'\n'
+        user='source '+shlex.quote(str(profile_path(job['system_profile'])))+'\n'
+    else:
+        user=job.get('environment_setup','')+'\n'
+    modules=os.environ.get('SF_BOOTSTRAP_MODULES',os.environ.get('SF_BOOTSTRAP_MODULE','')).split()
+    if not job.get('system_profile') and not job.get('environment_setup'):
+        # Persist the site modules already inherited from the submission environment.
+        modules=list(dict.fromkeys([m for m in os.environ.get('LOADEDMODULES','').split(':') if m]+modules))
+    for module in modules:
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+/-]*',module):
+            raise ValueError('Invalid bootstrapped module name')
+        user+='\nmodule load '+shlex.quote(module)+'\n'
+    return init+user
 
 def publish_runtime(env, kind, extra=None):
     content=env.read_text()
@@ -320,6 +336,97 @@ def build_runtime(policy, setup):
     publish_runtime(env,'managed',info)
     atomic_text(BASE/'simsForge.env',env.read_text())
 
+def shell_setup(setup, command, timeout=45):
+    """Try a candidate in an isolated shell; do not alter the preparation process."""
+    with tempfile.NamedTemporaryFile(mode='w',dir=BASE,delete=False) as f:
+        f.write(setup)
+        path=Path(f.name)
+    try:
+        try:
+            return run(['bash','-c','set -e; source "$1"; '+command,'simsforge',str(path)],timeout=timeout,cwd=ROOT)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess([],124,'Site module command timed out: '+command)
+    finally:
+        path.unlink(missing_ok=True)
+
+def module_variants(setup, family, limit=2):
+    # Discover only names actually exposed by the cluster's module hierarchy.
+    yield setup
+    listing=shell_setup(setup,'printf "__SF_MODULE_LIST__\\n"; sf_module_names '+family)
+    if listing.returncode: return
+    names=[n for n in listing.stdout.split('__SF_MODULE_LIST__\n')[-1].splitlines() if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+/-]*',n)]
+    for name in list(dict.fromkeys(names))[:limit]:
+        candidate=setup+'\nmodule load '+shlex.quote(name)+'\n'
+        if shell_setup(candidate,'true').returncode==0:
+            yield candidate
+
+def python_dependencies(setup):
+    job=job_config()
+    cmd='sf_python_ready'
+    if (ROOT/'sims_file/mc_plan.json').is_file():
+        imports='import numpy'+('; import mpi4py' if ranks(job)>1 else '')
+        cmd+=' && python3 -c '+shlex.quote(imports)
+    return shell_setup(setup,cmd).returncode==0
+
+def launcher_ready(setup):
+    job=job_config()
+    if (ROOT/'sims_file/mc_plan.json').is_file():
+        token=shlex.split(job.get('mc_mpi_launcher') or 'mpirun -np {ranks}')[0]
+    else:
+        token=shlex.split(job['launch_command'])[0]
+    return shell_setup(setup,'command -v '+shlex.quote(token)+' >/dev/null').returncode==0
+
+def build_tools(setup):
+    names=['cmake','mpicc','mpicxx']
+    if not read_policy().get('source'): names.append('git')
+    return shell_setup(setup,' && '.join('command -v '+name+' >/dev/null' for name in names)).returncode==0
+
+def discover_site_runtime(setup, candidate):
+    """Try bounded module combinations with cheap dependency checks before MPI probes.
+    Return one build-ready toolchain only if no installed runtime passes."""
+    if not (ROOT/'bootstrap.sh').is_file(): return None
+    build_setup=None
+    seen=set()
+    probe_count=0
+    valid_python=False
+    # Python, compiler and MPI must coexist in the same shell; hierarchy is queried after each load.
+    for compiler in module_variants(setup,'compiler',1):
+        for py in module_variants(compiler,'python',3):
+            for mpi in module_variants(py,'mpi',2):
+                if not python_dependencies(mpi): continue
+                valid_python=True
+                if not launcher_ready(mpi): continue
+                if build_setup is None:
+                    for cmake in module_variants(mpi,'cmake',1):
+                        for git in module_variants(cmake,'git',1):
+                            if build_tools(git):
+                                build_setup=git
+                                break
+                        if build_setup is not None: break
+                for lmp in module_variants(mpi,'lammps',3):
+                    if lmp in seen or lmp==setup: continue
+                    seen.add(lmp)
+                    # Importing the wrapper is safe here; initializing LAMMPS occurs only in the MPI probe.
+                    if (ROOT/'sims_file/mc_plan.json').is_file():
+                        if shell_setup(lmp,'python3 -c "import numpy, lammps"').returncode: continue
+                    elif not launcher_ready(lmp): continue
+                    if probe_count>=12: return build_setup
+                    probe_count+=1
+                    atomic_text(candidate,lmp)
+                    print('simsForge: testing site module combination '+str(probe_count),flush=True)
+                    if probe_env(candidate):
+                        import hashlib
+                        key=hashlib.sha256(lmp.encode()).hexdigest()[:16]
+                        saved=BASE/'site-runtimes'/(key+'.sh')
+                        atomic_text(saved,lmp)
+                        publish_runtime(saved,'site-modules')
+                        atomic_text(BASE/'simsForge.env',lmp)
+                        return True
+    if not valid_python:
+        raise ValueError('No compatible Python environment with required NumPy/mpi4py was discovered. A LAMMPS rebuild alone cannot fix Python dependencies. See runtime-preflight.log; use a site Python module supplying these packages.')
+    return build_setup
+
+
 def prepare_runtime():
     import fcntl
     BASE.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -339,7 +446,7 @@ def prepare_runtime():
                 publish_runtime(candidate,'existing')
                 if not (BASE/'simsForge.env').exists(): atomic_text(BASE/'simsForge.env',setup)
                 return
-            candidates=sorted((BASE/'runtimes').glob('*/environment.sh'))+[BASE/'simsForge.env']
+            candidates=sorted((BASE/'runtimes').glob('*/environment.sh'))+sorted((BASE/'site-runtimes').glob('*.sh'))+[BASE/'simsForge.env']
             for env in candidates:
                 if not env.is_file(): continue
                 if env.parent.parent==BASE/'runtimes' and not (env.parent/'verified.json').is_file(): continue
@@ -347,7 +454,17 @@ def prepare_runtime():
                     info=env.parent/'verified.json'
                     publish_runtime(env,'saved',json.loads(info.read_text()) if info.is_file() else None)
                     return
-            build_runtime(read_policy(),setup)
+            selected=discover_site_runtime(setup,candidate)
+            if selected is True: return
+            if selected is None:
+                if (ROOT/'bootstrap.sh').is_file():
+                    raise ValueError('No compatible site runtime or complete build toolchain was found. Check runtime-preflight.log and available compiler, MPI, CMake and Git modules.')
+                build_runtime(read_policy(),setup)
+                return
+            # Compile using the exact site toolchain chosen in the isolated search.
+            atomic_text(candidate,selected)
+            result=subprocess.run(['bash','-c','set -e; source "$1"; python3 "$2" --build-runtime "$1"','simsforge',str(candidate),str(ROOT/'configure.py')],cwd=ROOT)
+            if result.returncode: raise ValueError('Managed runtime preparation failed; inspect the preparation output and build log.')
 
 
 def main():
@@ -361,6 +478,7 @@ def main():
     parser.add_argument('--replace', action='store_true')
     parser.add_argument('--prepare-runtime', action='store_true')
     parser.add_argument('--probe-runtime', action='store_true')
+    parser.add_argument('--build-runtime', help=argparse.SUPPRESS)
     parser.add_argument('--allow-build', action='store_true', help='Persist permission for user-local LAMMPS builds')
     parser.add_argument('--revoke-build', action='store_true')
     parser.add_argument('--source', help='Trusted full LAMMPS Git checkout for managed builds')
@@ -368,6 +486,9 @@ def main():
     try:
         if args.allow_build or args.revoke_build or args.source:
             approve_build(args)
+            return 0
+        if args.build_runtime:
+            build_runtime(read_policy(),Path(args.build_runtime).read_text())
             return 0
         if args.prepare_runtime:
             prepare_runtime()
