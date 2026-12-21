@@ -150,7 +150,10 @@ def read_policy():
 def approve_build(args):
     if args.allow_build and args.revoke_build: raise ValueError('Choose allow or revoke, not both.')
     policy = read_policy()
-    policy['allow_build'] = not args.revoke_build
+    if args.allow_build or args.revoke_build:
+        policy['allow_build'] = not args.revoke_build
+    else:
+        policy.setdefault('allow_build', True)
     if args.source:
         source = Path(args.source).expanduser().resolve(strict=True)
         if not (source/'cmake/CMakeLists.txt').is_file() or not (source/'src/lammps.cpp').is_file():
@@ -252,8 +255,8 @@ def build_runtime(policy, setup):
     # Only a separately scheduled preparation job may compile. No sudo, no pip/global changes.
     if not (os.environ.get('SLURM_JOB_ID') or os.environ.get('PBS_JOBID')):
         raise ValueError('Run managed builds in a site-approved preparation allocation.')
-    if not policy.get('allow_build'):
-        raise ValueError('No compatible runtime. To authorize a user-local build, run bash submit.sh --allow-build. To reuse a trusted full clone, first run python3 configure.py --allow-build --source /path/to/lammps.')
+    if not policy.get('allow_build', True):
+        raise ValueError('No compatible runtime; automatic user-local builds have been disabled by your local policy. To re-enable them, run python3 configure.py --allow-build.')
     for tool in ('cmake','mpicc','mpicxx'):
         if not shutil.which(tool): raise ValueError('Build needs '+tool+'; load site compiler/CMake/MPI modules in Job Builder.')
     # Native commands with an absolute executable bypass PATH and cannot use a managed build.
@@ -363,7 +366,7 @@ def main():
     parser.add_argument('--source', help='Trusted full LAMMPS Git checkout for managed builds')
     args = parser.parse_args()
     try:
-        if args.allow_build or args.revoke_build:
+        if args.allow_build or args.revoke_build or args.source:
             approve_build(args)
             return 0
         if args.prepare_runtime:
