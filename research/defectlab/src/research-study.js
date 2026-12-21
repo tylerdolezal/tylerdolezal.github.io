@@ -24,6 +24,7 @@ function validate(p){
  if(!proto.length||proto.at(-1)?.kind!==canon||!proto.slice(0,-1).every(q=>q.kind==='minimization'))
   return ['CSRO requires one final canonical MC stage, with only optional minimization before it.'];
  const step=proto.at(-1), allowed=step.swap_types;
+ if(step.site_permissions)return ['The runtime CSRO objective is unavailable for site-aware MC. Use the Data Analyzer for supported host-only structures.'];
  if(!Array.isArray(s.pair)||s.pair.length!==2||s.pair[0]===s.pair[1]||!s.pair.every(t=>integer(t,1,10000)&&m[t]&&allowed?.includes(t))||m[s.pair[0]]===m[s.pair[1]])
   return ['Choose two distinct species matching the canonical swap types.'];
  if(!integer(s.shell,1,3)||!integer(s.burnInSweeps,0,1000000)||!integer(s.sampleEverySweeps,1,1000000))

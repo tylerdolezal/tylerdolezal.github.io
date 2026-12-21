@@ -24,15 +24,20 @@ function parse(text,s){
  const cols=['attempt','atom_id_1','atom_id_2','decision','state_E_eV'];
  require(new Set(head).size===head.length&&cols.every(k=>head.includes(k))&&!head.includes('move_family')&&!head.includes('N_after')&&!head.includes('old_type'),'Not a native canonical MC move log.');
  const ix=Object.fromEntries(head.map((k,i)=>[k,i]));
+ const siteAware=head.includes('site_move_family'),families={substitutional:{attempts:0,accepted:0,rejected:0,unavailable:0},interstitial:{attempts:0,accepted:0,rejected:0,unavailable:0}};
  const n=rows.length,energy=new Float64Array(n+1),accepted=new Uint32Array(n+1);
  energy[0]=finite(s?.initial_energy_eV)?s.initial_energy_eV:NaN;
  for(let i=1;i<=n;i++){
   const v=rows[i-1].split(',');
   require(v.length===head.length&&num(v[ix.attempt])===i,'Missing or out-of-order MC attempt '+i+'.');
   const u=num(v[ix.state_E_eV]),d=v[ix.decision].trim(),a=num(v[ix.atom_id_1]),b=num(v[ix.atom_id_2]);
-  require(finite(u)&&integer(a,1)&&integer(b,1)&&a!==b&&(d==='accepted'||d==='rejected'),'Invalid canonical attempt '+i+'.');
+  if(siteAware){
+   const f=v[ix.site_move_family];require(Object.hasOwn(families,f)&&['accepted','rejected','unavailable'].includes(d)&&integer(a,1)&&(f==='interstitial'?(v[ix.atom_id_2]===''||integer(b,1)&&(a!==b||d==='unavailable')):integer(b,1)&&a!==b&&d!=='unavailable'),'Invalid site-aware canonical attempt '+i+'.');
+   families[f].attempts++;families[f][d]++;
+  }else require(integer(a,1)&&integer(b,1)&&a!==b&&(d==='accepted'||d==='rejected'),'Invalid canonical attempt '+i+'.');
+  require(finite(u),'Invalid energy at attempt '+i+'.');
   if(finite(energy[i-1])){
-   if(d==='rejected')require(near(u,energy[i-1]),'Rejected move changed the accepted energy at attempt '+i+'.');
+   if(d!=='accepted')require(near(u,energy[i-1]),'Rejected move changed the accepted energy at attempt '+i+'.');
    else if(ix.delta_E_eV!=null)require(finite(num(v[ix.delta_E_eV]))&&near(u-energy[i-1],num(v[ix.delta_E_eV])),'Accepted move energy difference disagrees at attempt '+i+'.');
   }
   energy[i]=u;accepted[i]=accepted[i-1]+(d==='accepted'?1:0);
@@ -42,13 +47,15 @@ function parse(text,s){
   require(s.schema==='simsforge.mc-stage-summary.v1'&&s.kind==='canonical_swap','Summary does not describe native canonical MC.');
   require(integer(s.attempts,1)&&s.attempts>=n&&integer(s.atom_count,1)&&finite(s.initial_energy_eV)&&finite(s.final_energy_eV)&&finite(s.temperature_K)&&s.temperature_K>0&&integer(s.seed,0),'Invalid canonical stage summary.');
   require(validPop(s.type_populations_initial)&&validPop(s.type_populations_final)&&samePop(s.type_populations_initial,s.type_populations_final)&&Object.values(s.type_populations_initial).reduce((a,b)=>a+b,0)===s.atom_count,'Canonical populations are not conserved.');
-  require(Array.isArray(s.swap_types)&&s.swap_types.length===2&&s.swap_types[0]!==s.swap_types[1]&&s.swap_types.every(t=>integer(t,1)&&s.type_populations_initial[t]>0),'Invalid canonical swap species.');
+  require(!!s.site_canonical===siteAware,'Site-aware summary and log disagree.');
+  require(Array.isArray(s.swap_types)&&s.swap_types.length>=(siteAware?1:2)&& (siteAware||s.swap_types.length===2)&&new Set(s.swap_types).size===s.swap_types.length&&s.swap_types.every(t=>integer(t,1)&&(siteAware||s.type_populations_initial[t]>0)),'Invalid canonical swap species.');
+  if(siteAware&&s.attempts===n)for(const [f,v] of Object.entries(families))for(const [k,count] of Object.entries(v))require(s.move_families?.[f]?.[k]===count,'Move family accounting differs from summary.');
   if(s.attempts===n){
    require(near(energy[n],s.final_energy_eV)&&s.accepted_swaps===accepted[n]&&s.rejected_swaps===n-accepted[n],'Final energy or acceptance counts disagree with the stage summary.');
    verified=true;
   }
  }
- return {n,energy,accepted,summary:s,verified};
+ return {n,energy,accepted,summary:s,verified,moveFamilies:siteAware?families:null};
 }
 function stats(values){
  const a=values.filter(Number.isFinite),n=a.length;
@@ -68,7 +75,7 @@ function sampleAt(r,x,metric,window=100,mode='atom'){
  return mode==='atom'?(r.summary?.atom_count?r.energy[x]/r.summary.atom_count:NaN):r.energy[x];
 }
 function compatible(a,b){
- return a.atom_count===b.atom_count&&near(a.temperature_K,b.temperature_K)&&a.attempts===b.attempts&&samePop(a.type_populations_initial,b.type_populations_initial)&&JSON.stringify([...a.swap_types].sort())===JSON.stringify([...b.swap_types].sort());
+ return !!a.site_canonical===!!b.site_canonical&&(!a.site_canonical||JSON.stringify(a.site_permissions)===JSON.stringify(b.site_permissions)&&a.interstitial_move_fraction===b.interstitial_move_fraction)&&a.atom_count===b.atom_count&&near(a.temperature_K,b.temperature_K)&&a.attempts===b.attempts&&samePop(a.type_populations_initial,b.type_populations_initial)&&JSON.stringify([...a.swap_types].sort())===JSON.stringify([...b.swap_types].sort());
 }
 function systemInfo(study,meta){
  const c=meta?.configuration||{},d=meta?.design||{};

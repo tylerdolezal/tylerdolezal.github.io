@@ -21,7 +21,7 @@ function updateReference(force=false){
 const I=slabLab?null:globalThis.SFCrystalInterstitials;
 const lightInterstitials=new Set(['H','He','Li','Be','B','C','N','O','F']);
 let interstitials={oct:{},tet:{}},interstitialFocus=null,interstitialPicker,interstitialControls,showInterstitialSites=new Set();
-let chemistryTable,chemistryControls,phaseAlternatives;
+let chemistryTable,chemistryControls,phaseAlternatives,interstitialPickMode=false;
 function hostSelected(symbol){return $('prototype').value?ordered.includes(symbol):Object.hasOwn(composition,symbol);}
 function toggleHost(symbol){
  const proto=$('prototype').value;
@@ -64,7 +64,7 @@ function renderInterstitialControls(){
   show.onclick=()=>{if(showInterstitialSites.has(family))showInterstitialSites.delete(family);else showInterstitialSites.add(family);show.setAttribute('aria-pressed',String(showInterstitialSites.has(family)));show.textContent=showInterstitialSites.has(family)?'Hide sites':'Show sites';draw();};
   const status=el('small','Site count updates with the configuration.',section);status.id='interstitial-status-'+family;
   const keys=Object.keys(interstitials[family]);
-  if(!keys.length){el('small','Select a light element in the periodic table to occupy these sites.',section);continue;}
+  if(!keys.length){el('small','Select an element in the periodic table to occupy these sites.',section);continue;}
   const controls={};
   function refresh(){
    for(const e of keys){const [slider,num]=controls[e],remaining=100-keys.filter(k=>k!==e).reduce((s,k)=>s+interstitials[family][k],0);slider.max=num.max=Math.max(0,remaining);slider.value=num.value=interstitials[family][e];}
@@ -103,7 +103,7 @@ function updateInterstitialStatus(){
  }
 }
 function pickElement(symbol){
- if(I&&lightInterstitials.has(symbol)){interstitialFocus=symbol;chemistry();updateInterstitialStatus();return;}
+ if(I&&(interstitialPickMode||lightInterstitials.has(symbol))){interstitialFocus=symbol;chemistry();updateInterstitialStatus();return;}
  interstitialFocus=null;toggleHost(symbol);chemistry();schedule();
 }
 function chemistry(){
@@ -118,7 +118,7 @@ function chemistry(){
   chemistryTable=SFPeriodicTable.mount(container,{id:'crystal-periodic-elements',label:'Select alloy elements',describedBy:hint.id,onPick:pickElement,symbols:G.symbols});
   SFPeriodicTable.legend(container);
   phaseAlternatives=el('div','',container);phaseAlternatives.className='phase-alternatives';
-  if(I){interstitialPicker=el('div','',container);interstitialPicker.className='interstitial-picker';}
+  if(I){const choose=el('button','Choose any interstitial species',container);choose.type='button';choose.className='ptable-reset';choose.setAttribute('aria-pressed','false');choose.onclick=()=>{interstitialPickMode=!interstitialPickMode;choose.setAttribute('aria-pressed',String(interstitialPickMode));choose.textContent=interstitialPickMode?'Select an element in the periodic table':'Choose any interstitial species';chemistry();};interstitialPicker=el('div','',container);interstitialPicker.className='interstitial-picker';}
   chemistryControls=el('div','',container);
   if(I){interstitialControls=el('section','',container);interstitialControls.className='interstitial-panel';}
  }
@@ -126,7 +126,7 @@ function chemistry(){
  chemistryTable.refresh(symbol=>{
   const i=proto?ordered.indexOf(symbol):-1;
   const phase=PolyLabElements.option(parent,symbol);
-  const light=!!I&&lightInterstitials.has(symbol),interstitialSelected=light&&I.families.some(f=>Object.hasOwn(interstitials[f],symbol));
+  const light=!!I&&(interstitialPickMode||lightInterstitials.has(symbol)||I.families.some(f=>Object.hasOwn(interstitials[f],symbol))),interstitialSelected=light&&I.families.some(f=>Object.hasOwn(interstitials[f],symbol));
   return {selected:(proto?i>=0:Object.hasOwn(composition,symbol))||interstitialSelected,disabled:!!proto&&i<0&&ordered.length>=n&&!light,
     phase:phase?.kind,title:(phase?.note??'No pure-element '+parent+' reference.')+(light?' · Choose substitutional or interstitial sites.':''),color:i>=0?colors[i]:null};
  },{centerOn:firstRender?(proto?ordered[0]:chosen[0]):null});

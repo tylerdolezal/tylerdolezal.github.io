@@ -25,7 +25,7 @@ function describe(c,u){
  const multiplier=c.prototype==='D019'?[2,2,1]:['D03','L21'].includes(c.prototype)?[2,2,2]:c.prototype==='D022'?[1,1,2]:[1,1,1];
  const repeats=[c.nx,c.ny,c.nz].map((v,i)=>v*multiplier[i]),cell=u.d.map((v,i)=>v/multiplier[i]),cells=repeats.reduce((a,b)=>a*b,1),basis=templates[c.parent];
  const counts=Object.fromEntries(families.map(f=>[f,cells*basis[f].length]));
- return {counts,position(f,i){
+ return {counts,grid:{repeats,cell_A:cell,basis},position(f,i){
   if(!families.includes(f)||!Number.isSafeInteger(i)||i<0||i>=counts[f])throw Error('Invalid interstitial site index.');
   const m=basis[f].length,p=basis[f][i%m],r=Math.floor(i/m),ix=r%repeats[0],iy=Math.floor(r/repeats[0])%repeats[1],iz=Math.floor(r/(repeats[0]*repeats[1]));
   return [ix,iy,iz].map((v,j)=>(v+p[j])*cell[j]);
@@ -51,20 +51,20 @@ function decorate(c,u,atoms,masses){
  const p=plan(c,u,masses),hostCount=atoms.length;
  if(hostCount+p.total>1000000)throw Error('Host plus interstitials exceed one million atoms.');
  const hostSpecies=Object.fromEntries([...new Set(atoms.map(a=>a.element))].sort().map(e=>[e,0]));for(const atom of atoms)hostSpecies[atom.element]++;
- const metadata={schema:'simsforge.crystal-interstitials.v1',geometry:'ideal_parent_sites',host_atom_count:hostCount,host_composition:hostSpecies,sublattices:{}};
+ const metadata={schema:'simsforge.crystal-interstitials.v1',geometry:'ideal_parent_sites',grid:p.sites.grid,host_atom_count:hostCount,host_composition:hostSpecies,sublattices:{}};
  for(const [fi,f] of families.entries()){
   const {sites,occupancy}=p;let seed=((c.seed>>>0)^ (fi===0?0x5f356495:0x1b56c4e9))>>>0;
   const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
   // Sparse partial Fisher-Yates: no complete list of millions of empty sites.
   const swaps=new Map();let k=0;
   function draw(){const j=k+Math.floor(random()*(sites.counts[f]-k));const value=swaps.get(j)??j;const v=swaps.get(k)??k;if(j!==k)swaps.set(j,v);swaps.delete(k++);return value;}
-  const counts={},ranges={};
+  const counts={},ranges={},site_indices={};
   for(const {element,count} of occupancy[f]){
    counts[element]=count;
    if(count)ranges[element]=[atoms.length+1,atoms.length+count];
-   for(let i=0;i<count;i++){const siteIndex=draw();atoms.push({p:sites.position(f,siteIndex),element,site:null,interstitial:f,siteIndex,fixed:false});}
+   for(let i=0;i<count;i++){const siteIndex=draw();site_indices[atoms.length+1]=siteIndex;atoms.push({p:sites.position(f,siteIndex),element,site:null,interstitial:f,siteIndex,fixed:false});}
   }
-  metadata.sublattices[f]={site_count:sites.counts[f],occupied_count:p.counts[f],vacant_count:sites.counts[f]-p.counts[f],requested_occupancy_percent:{...c.interstitials?.[f]},species_counts:counts,atom_id_ranges:ranges};
+  metadata.sublattices[f]={site_count:sites.counts[f],occupied_count:p.counts[f],vacant_count:sites.counts[f]-p.counts[f],requested_occupancy_percent:{...c.interstitials?.[f]},species_counts:counts,atom_id_ranges:ranges,site_indices};
  }
  return {metadata,sites:p.sites};
 }

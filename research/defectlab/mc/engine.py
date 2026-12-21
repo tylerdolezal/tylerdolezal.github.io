@@ -920,7 +920,12 @@ def run_stage(lmp, spec, output_dir, comm=None):
         initialization=None
         if spec.get('composition_initialization') is not None:
             initialization=initialize_composition(state,spec,seed)
-        handler=strategies[kind](state,spec)
+        if spec.get('site_canonical') is not None:
+            require(kind=='canonical_swap' and spec.get('csro') is None,'Site-aware canonical MC requires a standalone canonical stage; analyze CSRO afterwards')
+            from .site_canonical import SiteCanonical
+            handler=SiteCanonical(state,spec)
+        else:
+            handler=strategies[kind](state,spec)
         energy=state.score()
         initial_energy=energy
         handler.audit(handler.occupied if kind=='fixed_site_gcmc' else handler.labels)

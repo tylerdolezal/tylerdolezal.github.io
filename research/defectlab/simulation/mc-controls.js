@@ -29,6 +29,32 @@ function populatedSGC(structure,reserved=[]){
  const reference_type=active_types[0]??null;
  return {active_types,reference_type,delta_mu_eV:reference_type===null?{}:{[reference_type]:0}};
 }
+function permissions(s,structure,metadata,reserved=[]){
+ const ids=Array.from({length:structure?.t??0},(_,i)=>i+1);
+ const info=metadata?.interstitials,valid=info?.schema==='simsforge.crystal-interstitials.v1'&&metadata.count===structure?.n;
+ const initial={host:ids.filter(t=>!reserved.includes(t)&&structure.counts[t]>0),oct:[],tet:[]};
+ if(valid){for(const f of ['oct','tet'])initial[f]=Object.values(info.sublattices[f]?.species_type_ids??{});}
+ if(hasC(s.kind)&&!hasSGC(s.kind)&&!valid)initial.host=(s.swap_types??[]).filter(t=>initial.host.includes(t));
+ if(hasSGC(s.kind))initial.host=(s.active_types??initial.host).filter(t=>!reserved.includes(t));
+ if(hasGC(s.kind)&&s.interstitial_type)initial.oct=[s.interstitial_type];
+ return s.site_permissions??initial;
+}
+function siteEnabled(s,metadata){return s.kind==='canonical_swap'&&!!s.site_permissions;}
+function siteErrors(s,structure,metadata,index){
+ if(!siteEnabled(s,metadata))return [];
+ const p=s.site_permissions,info=metadata?.interstitials,decorated=info?.schema==='simsforge.crystal-interstitials.v1'&&metadata.count===structure?.n;
+ const invalid=['host','oct','tet'].some(f=>!Array.isArray(p[f])||new Set(p[f]).size!==p[f].length||p[f].some(t=>!Number.isInteger(t)||t<1||t>structure?.t));
+ if(invalid)return ['Invalid lattice permissions.'];
+ const inter=p.oct.length+p.tet.length>0,host=p.host.filter(t=>structure?.counts[t]>0).length>=2;
+ const mobile=decorated&&['oct','tet'].some(f=>Object.values(info.sublattices[f]?.species_type_ids??{}).some(t=>p[f].includes(t)));
+ const errors=[];
+ if(inter&&!decorated)errors.push('Interstitial relocation requires original crystalLab site metadata.');
+ if(decorated&&!info.grid)errors.push('Regenerate this crystal in crystalLab to obtain the new site catalog.');
+ if(decorated&&index!==0)errors.push('Site canonical MC must start on the original ideal crystal; place relaxation afterwards.');
+ if(!host&&!mobile)errors.push('Enable at least two populated host species or an occupied interstitial species.');
+ if(host&&mobile&&!(s.interstitial_move_fraction>0&&s.interstitial_move_fraction<1))errors.push('Set interstitial move share strictly between 0 and 100%.');
+ return errors;
+}
 const inRange=(a,min,max)=>Number.isSafeInteger(a)&&a>=min&&a<=max;
 function catalogErrors(catalog,structure,metadata){
   const surface=catalog?.schema==='simsforge.adsorption-sites.v1';
@@ -86,13 +112,15 @@ function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,totalStages,g
   if(slab&&totalStages>1)messages.push('surface fixed-site GC must be a standalone stage.');
   if(metadata?.mechanical?.enabled||metadata?.frozen_atom_ids?.length&&!(slab&&s.kind==='fixed_site_gcmc'))messages.push('Python MC stages do not support preassigned fixed atom groups or mechanical grips.');
   const validType=n=>structure?inRange(n,1,structure.t):inRange(n,1,Number.MAX_SAFE_INTEGER);
-  if(hasC(s.kind)&&(!Array.isArray(s.swap_types)||s.swap_types.length!==2||!s.swap_types.every(validType)||s.swap_types[0]===s.swap_types[1])){
+  messages.push(...siteErrors(s,structure,metadata,index));
+  if(metadata?.interstitials?.schema==='simsforge.crystal-interstitials.v1'&&(hasGC(s.kind)||hasC(s.kind)&&hasSGC(s.kind)))messages.push('Combined or GC moves on an initially occupied crystal catalog are not yet validated; use standalone canonical MC or an original empty-site GC catalog.');
+  if(hasC(s.kind)&&!siteEnabled(s,metadata)&&(!Array.isArray(s.swap_types)||s.swap_types.length!==2||!s.swap_types.every(validType)||s.swap_types[0]===s.swap_types[1])){
     messages.push('choose two distinct atom type IDs declared in the data file.');
   }
-  if(hasC(s.kind)&&structure&&s.swap_types?.length===2&&!s.swap_types.every(id=>structure.counts[id]>0)){
+  if(hasC(s.kind)&&!siteEnabled(s,metadata)&&structure&&s.swap_types?.length===2&&!s.swap_types.every(id=>structure.counts[id]>0)){
     messages.push('both selected atom types must be populated in the imported host.');
   }
-  if(hasC(s.kind)&&s.swap_types?.some(id=>priorInterstitialTypes.includes(id))){
+  if(hasC(s.kind)&&!siteEnabled(s,metadata)&&s.swap_types?.some(id=>priorInterstitialTypes.includes(id))){
     messages.push('keep reserved fixed-site interstitial species out of canonical swaps.');
   }
   if(hasC(s.kind)&&hasGC(s.kind)&&s.swap_types?.some(id=>id===s.interstitial_type||mapping[s.interstitial_type-1]&&mapping[id-1]===mapping[s.interstitial_type-1]))messages.push('Exclude the GC element from swaps.');
@@ -130,7 +158,7 @@ function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,totalStages,g
   }
   return messages;
 }
-const api=Object.freeze({names,limits,defaults,isMC,hasC,hasSGC,hasGC,kindForMoves,movesOf,populatedSGC,catalogErrors,stageErrors,rebaseSGC});
+const api=Object.freeze({names,limits,defaults,isMC,hasC,hasSGC,hasGC,kindForMoves,movesOf,populatedSGC,catalogErrors,stageErrors,rebaseSGC,permissions,siteEnabled,siteErrors});
 root.SimsForgeMCControls=api;
 if(typeof module==='object'&&module.exports)module.exports=api;
 })(globalThis);

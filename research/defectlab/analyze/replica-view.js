@@ -161,6 +161,7 @@ function csroPanel(data,selection,into){
  const tileCSRO=tile('Chemical Short-Range Order','Warren–Cowley parameters · evolution and final states','◇','#527f9b');
  const panel=tileCSRO.body;panel.className='ra-csro';into.append(tileCSRO.d);
  panel.append(make('p','Negative unlike-pair α indicates preferential unlike neighbors; zero is the random-mixing reference.'));
+ if(verified.some(r=>Object.keys(r.result.summary?.interstitial_site_counts??{}).length)){panel.append(make('p','Host-shell CSRO is not valid for mixed host and interstitial site families. Sublattice-resolved CSRO will be added separately.','ra-muted'));return;}
  if(!available.length){panel.append(make('p','No verified stage structures or snapshots are available. Import the complete results folder, including mc_'+g.stage+'/end.data or snapshot_*.dump.','ra-muted'));return;}
  if(system.geometry&&system.geometry!=='bulk'){panel.append(make('p','Bulk shell CSRO is not enabled for this geometry. A grain boundary, surface, defect or multiphase structure needs a spatially resolved method.','ra-muted'));return;}
  if(Array.isArray(system.boundary)&&system.boundary.join(' ')!=='p p p'){panel.append(make('p','Bulk shell CSRO requires periodic boundaries in all three directions.','ra-muted'));return;}
@@ -312,6 +313,10 @@ function render(data,into){
   const healthy=selected.length>0&&selected.every(r=>r.eligible),eq=stationarity(valid);
   const health=tile('Simulation Statistics & Health',valid.length+' / '+selected.length+' verified · '+(failed?'Execution or validation failure':healthy?(eq.pass?'Execution verified; stationarity criteria satisfied':'Execution verified; equilibration uncertain'):'Incomplete or unverified results'),'♥',failed?'#b84d48':healthy&&eq.pass?'#478568':'#b58a38');
   out.append(health.d);const statsBody=health.body;statsBody.append(metrics,heading('Equilibration diagnostic',eq.method+'. This is not proof of equilibrium.'),table(['Replica','Late energy range (meV/atom)','Diagnostic'],eq.records.map(r=>[r.id,fmt(r.range_eV_per_atom*1000),r.pass?'Stationary':'Uncertain'])));
+  if(valid.some(r=>r.result.moveFamilies)){
+   const entries=valid.flatMap(r=>Object.entries(r.result.moveFamilies??{}).filter(([,v])=>v.attempts).map(([f,v])=>[r.id,f,fmt(v.attempts,12),fmt(v.accepted,12),fmt(v.rejected,12),fmt(v.unavailable,12),fmt(100*v.accepted/v.attempts,5)+'%']));
+   statsBody.append(heading('Acceptance by move family','Unavailable proposals are counted separately; acceptance uses all attempted moves.'),table(['Replica','Family','Attempts','Accepted','Rejected','Unavailable','Acceptance'],entries));
+  }
   if(selected.some(r=>!r.eligible))statsBody.append(make('p','Only verified, independent, compatible completed stages contribute to statistics. Other traces can be inspected separately; see Replica results.','ra-warning'));
   const charts=make('div',null,'ra-charts');
   const toolbar=make('div',null,'ra-controls');const energyPlot=make('div'),acceptPlot=make('div');

@@ -94,9 +94,33 @@ async function buildMC(p,d,b,dataText){
        temperature_K:numeric(s.temperature_K,label+'MC temperature',Number.MIN_VALUE),seed:mcNumber(s.seed,label+'MC seed',1,2147483647)};
    if(s.snapshot_every!=null)spec.snapshot_every=mcNumber(s.snapshot_every,label+'snapshot interval',0,2000000);
    requireThat(spec.temperature_K>=0.01&&spec.temperature_K<=1e6,label+'MC temperature must be 0.01–1,000,000 K.');
+   if(p.metadata?.interstitials?.schema==='simsforge.crystal-interstitials.v1'){
+    requireThat(s.kind!=='canonical_swap'||s.site_permissions,label+'reselect lattice permissions for the decorated crystal.');
+    requireThat(!['hybrid_c_sgc','hybrid_c_sgc_gcmc','hybrid_c_gcmc','fixed_site_gcmc','hybrid_sgc_gcmc'].includes(s.kind),label+'combined occupied-site workflows are not yet validated.');
+    if(s.kind==='sgc_transmute'){
+     const intTypes=Object.values(p.metadata.interstitials.sublattices).flatMap(f=>Object.values(f.species_type_ids??{}));
+     requireThat(!(s.active_types??[]).some(t=>intTypes.includes(t)),label+'interstitial species cannot enter the substitutional SGC pool.');
+    }
+   }
    const combined=['hybrid_c_sgc','hybrid_c_sgc_gcmc'].includes(s.kind);
    const hybrid=['hybrid_sgc_gcmc','hybrid_c_sgc_gcmc'].includes(s.kind);
-   if(s.kind==='canonical_swap'||s.kind==='hybrid_c_gcmc'||combined){
+   if(s.kind==='canonical_swap'&&s.site_permissions){
+    const pms=s.site_permissions,info=p.metadata?.interstitials,decorated=info?.schema==='simsforge.crystal-interstitials.v1';
+    requireThat(['host','oct','tet'].every(f=>Array.isArray(pms[f])&&new Set(pms[f]).size===pms[f].length&&pms[f].every(t=>Number.isSafeInteger(t)&&t>=1&&t<=input.atomTypes)),label+'invalid site permissions.');
+    requireThat(!decorated||i===0&&info.grid&&p.metadata.count===input.atoms.size,label+'regenerate the original decorated crystal and place MC first.');
+    requireThat(decorated||!pms.oct.length&&!pms.tet.length,label+'interstitial site metadata required.');
+    requireThat(!decorated||!d.protocol.slice(i+1).some(t=>mcKinds.has(t.kind)),label+'additional MC stages on a relocated site catalog are not yet supported.');
+    const n=decorated?info.host_atom_count:input.atoms.size;
+    requireThat(Number.isSafeInteger(n)&&n>0&&n<=input.atoms.size&&[...input.atoms.keys()].every(k=>k<=input.atoms.size),label+'site-aware canonical requires original contiguous IDs.');
+    const hostTypes=[...new Set([...input.atoms].filter(([id,a])=>id<=n&&pms.host.includes(a.type)).map(([,a])=>a.type))];
+    const assigned=decorated?Object.fromEntries(['oct','tet'].map(f=>[f,info.sublattices[f].site_indices??{}])):{};
+    const mobile=decorated&&['oct','tet'].some(f=>Object.keys(assigned[f]).some(id=>pms[f].includes(input.atoms.get(Number(id))?.type)));
+    requireThat(hostTypes.length>=2||mobile,label+'no eligible canonical moves.');
+    const share=s.interstitial_move_fraction??.5;
+    requireThat(Number.isFinite(share)&&share>=0&&share<=1&&(!(hostTypes.length>=2&&mobile)||share>0&&share<1),label+'invalid interstitial move fraction.');
+    spec.swap_types=[...new Set([...hostTypes,...pms.oct,...pms.tet])];
+    spec.site_canonical={schema:'simsforge.site-canonical.v1',host_atom_count:n,permissions:pms,grid:decorated?info.grid:null,occupied:assigned,interstitial_move_fraction:share};
+   }else if(s.kind==='canonical_swap'||s.kind==='hybrid_c_gcmc'||combined){
     requireThat(Array.isArray(s.swap_types)&&s.swap_types.length===2&&s.swap_types[0]!==s.swap_types[1]&&s.swap_types.every(t=>Number.isSafeInteger(t)&&occupied.has(t)),label+'choose two different populated atom types.');
     spec.swap_types=s.swap_types.slice();
     requireThat(!s.swap_types.includes(reservedInterstitial),label+'exclude reserved interstitial from swaps.');
