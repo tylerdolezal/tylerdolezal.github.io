@@ -207,6 +207,9 @@ finally:
     lmp.close()
 '''
         cmd=prefix+[sys.executable,'-c',code,str(n),json.dumps(sorted(required)),json.dumps(cmds)]
+        if prefix and not shutil.which(prefix[0]):
+            raise ValueError('MPI launcher '+prefix[0]+' is not on PATH in this candidate environment; continuing runtime discovery.')
+        print('Runtime probe: '+str(shutil.which(prefix[0]) if prefix else sys.executable)+'; Python: '+sys.executable,flush=True)
         p=run(cmd,timeout=600,cwd=ROOT)
     else:
         # Keep the user's native launcher and flags, except the NEB partition split.
@@ -267,6 +270,69 @@ def publish_runtime(env, kind, extra=None):
     atomic_text(ROOT/'results/runtime.json',json.dumps(doc,indent=2)+'\n')
     print('Runtime verified for '+style,flush=True)
 
+def installed_package_inventory(output):
+    """Read the advertised package section only, not arbitrary help text."""
+    section=re.search(r'(?im)^\s*Installed packages\s*:\s*$',output)
+    if not section:
+        return None
+    lines=output[section.end():].lstrip().splitlines()
+    tokens=[]
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith(('List of','Individual','*')):
+            break
+        tokens.extend(line.split())
+    return sorted(set(t for t in tokens if re.fullmatch(r'[A-Z][A-Z0-9-]*',t)))
+
+def verify_managed_install(dest, packages=BUILD_PACKAGES, source_commit=None, recovered=False):
+    """Verify an installed managed build. Missing optional packages do not block
+    a job whose actual LAMMPS energy probe succeeds."""
+    prefix=dest/'install'
+    env=dest/'environment.sh'
+    log=dest/'build.log'
+    if not ((prefix/'bin/lmp').is_file() and (dest/'python/lammps/__init__.py').is_file() and env.is_file()):
+        return False
+    job=job_config()
+    if (ROOT/'sims_file/mc_plan.json').is_file():
+        launcher=(job.get('mc_mpi_launcher') or 'mpirun -np {ranks}').replace('{ranks}','1')
+        help_command=shlex.join(shlex.split(launcher)+[str(prefix/'bin/lmp'),'-h'])
+    else:
+        help_command=re.sub(r'\s+-partition\s+\d+x1(?=\s|$)','',job['launch_command'])
+        if not help_command.endswith(' -in sims_file/main.in'):
+            raise ValueError('Unrecognized native LAMMPS launcher.')
+        help_command=help_command[:-len(' -in sims_file/main.in')]+' -h'
+    inventory=None
+    try:
+        help_result=run(['bash','-c','set -e; source "$1"; '+help_command,'simsforge',str(env)],timeout=120,cwd=ROOT)
+        with log.open('a') as f:
+            f.write('\nManaged package inventory: '+help_command+'\nExit code: '+str(help_result.returncode)+'\n'+help_result.stdout+'\n')
+        if help_result.returncode==0:
+            inventory=installed_package_inventory(help_result.stdout)
+    except (OSError,subprocess.TimeoutExpired) as error:
+        with log.open('a') as f:
+            f.write('\nManaged package inventory failed: '+str(error)+'\n')
+    if inventory is None:
+        print('Managed package inventory unavailable; checking actual job requirements. Details: '+str(log),flush=True)
+    else:
+        missing=sorted(set(packages)-set(inventory))
+        if missing:
+            print('Managed packages not advertised: '+', '.join(missing)+'; actual job probe determines compatibility.',flush=True)
+    if not probe_env(env):
+        print('Managed installation failed the actual job probe: '+str(dest),flush=True)
+        return False
+    if source_commit is None and (dest/'source/.git').exists():
+        try:
+            commit=run(['git','-C',str(dest/'source'),'rev-parse','HEAD']).stdout.strip()
+            if re.fullmatch('[0-9a-f]{40}',commit): source_commit=commit
+        except (OSError,subprocess.TimeoutExpired):
+            pass
+    info=dict(source_commit=source_commit,build_packages_requested=list(packages),
+              build_packages=inventory or [],package_inventory_verified=inventory is not None,
+              runtime_id=dest.name,build_log=str(log),recovered=recovered)
+    atomic_text(dest/'verified.json',json.dumps(info,indent=2)+'\n')
+    publish_runtime(env,'managed-recovered' if recovered else 'managed',info)
+    atomic_text(BASE/'simsForge.env',env.read_text())
+    return True
+
 def build_runtime(policy, setup):
     # Only a separately scheduled preparation job may compile. No sudo, no pip/global changes.
     if not (os.environ.get('SLURM_JOB_ID') or os.environ.get('PBS_JOBID')):
@@ -277,6 +343,10 @@ def build_runtime(policy, setup):
         if not shutil.which(tool): raise ValueError('Build needs '+tool+'; load site compiler/CMake/MPI modules in Job Builder.')
     # Native commands with an absolute executable bypass PATH and cannot use a managed build.
     job=job_config()
+    if (ROOT/'sims_file/mc_plan.json').is_file():
+        launcher=shlex.split(job.get('mc_mpi_launcher') or 'mpirun -np {ranks}')[0]
+        if not shutil.which(launcher):
+            raise ValueError('Selected MPI build environment cannot locate '+launcher+'; refusing to begin compilation.')
     if not (ROOT/'sims_file/mc_plan.json').is_file():
         if not any(t=='lmp' for t in shlex.split(job['launch_command'])):
             raise ValueError('Managed native builds require a PATH-resolved lmp command.')
@@ -321,20 +391,9 @@ def build_runtime(policy, setup):
     atomic_text(env,setup+'\nexport PATH='+shlex.quote(str(prefix/'bin'))+':"$PATH"\n'
                 +'export LD_LIBRARY_PATH='+shlex.quote(str(prefix/'lib'))+':'+shlex.quote(str(prefix/'lib64'))+':"${LD_LIBRARY_PATH:-}"\n'
                 +'export PYTHONPATH='+shlex.quote(str(dest/'python'))+':"${PYTHONPATH:-}"\n')
-    if (ROOT/'sims_file/mc_plan.json').is_file():
-        launcher=(job.get('mc_mpi_launcher') or 'mpirun -np {ranks}').replace('{ranks}','1')
-        help_command=shlex.join(shlex.split(launcher)+['lmp','-h'])
-    else:
-        help_command=re.sub(r'\s+-partition\s+\d+x1(?=\s|$)','',job['launch_command'])
-        help_command=help_command[:-len(' -in sims_file/main.in')]+' -h'
-    help_result=run(['bash','-c','set -e; source "$1"; '+help_command,'simsforge',str(env)],timeout=120)
-    if help_result.returncode or any(not re.search(r'(?<![\w-])'+re.escape(p)+r'(?![\w-])',help_result.stdout) for p in packages):
-        raise ValueError('Managed executable does not advertise every requested package; see '+str(log))
-    if not probe_env(env): raise ValueError('Built runtime failed actual-job smoke test; see '+str(log))
-    info=dict(source_commit=source_commit,build_packages=list(packages),runtime_id=dest.name,build_log=str(log))
-    atomic_text(dest/'verified.json',json.dumps(info,indent=2)+'\n')
-    publish_runtime(env,'managed',info)
-    atomic_text(BASE/'simsForge.env',env.read_text())
+    if not verify_managed_install(dest,packages,source_commit):
+        raise ValueError('Built runtime failed actual-job smoke test; see '+str(ROOT/'runtime-preflight.log')+' and '+str(log))
+
 
 def shell_setup(setup, command, timeout=45):
     """Try a candidate in an isolated shell; do not alter the preparation process."""
@@ -399,7 +458,7 @@ def discover_site_runtime(setup, candidate):
                 if build_setup is None:
                     for cmake in module_variants(mpi,'cmake',1):
                         for git in module_variants(cmake,'git',1):
-                            if build_tools(git):
+                            if build_tools(git) and launcher_ready(git) and python_dependencies(git):
                                 build_setup=git
                                 break
                         if build_setup is not None: break
@@ -453,6 +512,17 @@ def prepare_runtime():
                 if probe_env(env):
                     info=env.parent/'verified.json'
                     publish_runtime(env,'saved',json.loads(info.read_text()) if info.is_file() else None)
+                    return
+            # A previous preparation may have finished cmake install but failed
+            # before writing verified.json (e.g. optional package inventory).
+            # Never trust the marker alone: re-probe the exact current job.
+            for dest in sorted((BASE/'runtimes').glob('lammps-*')):
+                if not dest.is_dir() or (dest/'verified.json').is_file():
+                    continue
+                if not (dest/'environment.sh').is_file():
+                    continue
+                print('simsForge: checking previously installed managed runtime '+dest.name,flush=True)
+                if verify_managed_install(dest,recovered=True):
                     return
             selected=discover_site_runtime(setup,candidate)
             if selected is True: return
