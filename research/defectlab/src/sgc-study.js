@@ -103,11 +103,19 @@ function resolveGuided(matrix,records,identity,knowledge){
   const d=c.discovery,T=c.temperature_K,key=String(T);
   if(!plans.has(key))plans.set(key,knowledge.guideRange(records,identity,{...d,temperature_K:T},...d.target_fractions));
   const plan=plans.get(key),solute=d.active_types.find(t=>t!==d.reference_type);
-  const value=d.index===d.points-1?plan.upper_eV:plan.lower_eV+(plan.upper_eV-plan.lower_eV)*d.index/(d.points-1);
-  c.delta_mu_eV={[d.reference_type]:0,[solute]:value};c.discovery={...d,...plan};
+  const [low,high]=d.target_fractions,target=d.index===d.points-1?high:low+(high-low)*d.index/(d.points-1);
+  const prediction=knowledge.predict(plan.curve,target),{curve,...provenance}=plan;
+  c.delta_mu_eV={[d.reference_type]:0,[solute]:prediction.delta_mu_eV};
+  c.discovery={...d,...provenance,target_fraction:target,prediction,confidence_level:Math.min(plan.confidence_level,prediction.confidence_level)};
+ 
+ }
+ for(const T of plans.keys()){
+  const values=matrix.conditions.filter(c=>String(c.temperature_K)===T).map(c=>c.delta_mu_eV[c.discovery.active_types.find(t=>t!==c.discovery.reference_type)]);
+  if(values.some((v,i)=>i&&v<=values[i-1]))throw Error('Predicted Δμ conditions are not distinct and increasing; resolve the composition interval with a prescribed sweep.');
  }
  return matrix;
 }
 function taskCount(matrix){return matrix.conditions.length*(matrix.mode==='calibrate'?1:matrix.replicas)}
 root.SFSGCStudy={defaults,requested,expand,effective,make,taskCount,resolveGuided};if(typeof module!=='undefined')module.exports=root.SFSGCStudy;
 })(globalThis);
+

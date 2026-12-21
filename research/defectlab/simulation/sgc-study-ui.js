@@ -12,7 +12,7 @@ function render(card,s,{typeName,refresh,update,manualBulk,atomCount,replicas}){
  for(const [mode,title,desc] of [
   ['known','Prescribed Δμ','Enter a value, list or signed range'],
   ['probe','Energy-probe sweep','Estimate both dilute limits using your potential on the compute system'],
-  ['guided','Knowledge-guided sweep','Use compatible measured composition data to choose a Δμ interval'],
+  ['guided','Knowledge-guided sweep','Predict Δμ for evenly spaced target compositions'],
   ['calibrate','Target composition','Adaptive calibration with independent confirmation']
  ])tile(tiles,o.mode===mode,title,desc,()=>change({mode,...(mode!==o.mode&&(mode==='calibrate'||o.mode==='calibrate')?{values:''}:{}),...(mode==='known'&&names.length!==1?{entry:'list'}:{})},true),['probe','guided'].includes(mode)&&names.length!==1);
  if(names.length!==1)el('small','Automatic discovery is currently binary only. Prescribed multicomponent vectors and calibration remain available.');
@@ -35,10 +35,10 @@ function render(card,s,{typeName,refresh,update,manualBulk,atomCount,replicas}){
   field(body,(cal?'Target at.%: ':'Δμ (eV): ')+names.join(', '),'values',names.length===1?(cal?'10, 20, 25':'-0.25, -0.10, 0'):(cal?'10, 20; 15, 25':'-0.2, 0.1; -0.1, 0.2'));
   el('small',names.length>1?'Each semicolon-separated row is one vector in the displayed species order. All temperatures are paired with every row.':'All temperatures are paired with every listed value.',body);
  }else{
-  field(grid,'Number of Δμ points per temperature','points','9','number','1');
+  field(grid,guided?'Number of target compositions per temperature':'Number of Δμ points per temperature','points','9','number','1');
   if(guided){
    field(grid,names[0]+' lower target (at.%)','guideLow','5','number');field(grid,names[0]+' upper target (at.%)','guideHigh','30','number');
-   el('small','The library is consulted at job export using exact input fingerprints and temperature. Exploratory observations may guide the range, but do not certify equilibrium. Unbracketed or nonmonotonic data are rejected; choose another mode if needed.',body);
+   el('small','The library is consulted at job export using exact input fingerprints and temperature. Targets are evenly spaced in composition; predicted Δμ values usually are not evenly spaced. Nonmonotonic measurements may be pooled for exploratory guidance, with warnings. Unbracketed targets and ambiguous plateaus are rejected. Predictions do not certify equilibrium.',body);
   }else el('small','The compute system calculates forward and reverse dilute transmutation costs on your fixed bulk geometry. It pads the signed range by a temperature-dependent margin; no assumption about the sign of Δμ. All production replicas restart from the original structure.',body);
  }
  if(cal){
@@ -59,3 +59,4 @@ function render(card,s,{typeName,refresh,update,manualBulk,atomCount,replicas}){
 }
 root.SFSGCStudyUI={render};
 })(globalThis);
+

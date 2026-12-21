@@ -104,6 +104,14 @@ function comparison(set,list,into){
  overview.append(heading(mode==='known'?'Condition comparison':'Calibration map',mode==='known'?'Final-half composition means from independent replicas. Different temperatures and chemical potentials are never pooled.':'Only confirmed calibrations are included in the chemical-potential map. Unconverged candidates remain visible in their condition details.'));
  if(mode==='known'){
   overview.append(table(['Condition','Temperature (K)','Δμ relative to reference','Verified','Late active composition (at.% ± SD)','Late Y (eV/atom)'],list.map(q=>[q.id,fmt(q.temperature),mapText(q.mu,labels,q.reference),(q.verified??0)+' / '+(q.expected??0),Object.entries(q.composition??{}).map(([t,s])=>(labels[t]??'Type '+t)+' '+plus(s)).join(' · ')||'—',plus(q.potential??{n:0})])));
+  const predictions=list.filter(q=>Number.isFinite(q.discovery?.target_fraction)&&q.discovery?.prediction);
+  if(predictions.length){
+   overview.append(heading('Prediction validation','Measured late-window composition minus the original predicted target. These are independent production results, not calibration confirmations. Every completed condition is stored for future guidance.'),
+    table(['Condition','Temperature (K)','Species','Target (at.%)','Predicted Δμ (eV)','Measured (at.% ± SD)','Error (pp)','Evidence'],predictions.map(q=>{
+     const d=q.discovery,t=d.active_types.find(t=>String(t)!==String(d.reference_type)),p=d.prediction,st=q.composition?.[t],target=100*d.target_fraction;
+     return [q.id,fmt(q.temperature),labels[t]??'Type '+t,fmt(target,6),fmt(p.delta_mu_eV,8),st?plus(st):'—',Number.isFinite(st?.mean)?fmt(st.mean-target,5):'—',q.status==='verified'?(q.diagnostics?.length&&q.diagnostics.every(d=>d.pass)?'Stationarity screened':'Exploratory'):'Incomplete'];
+    })));
+  }
  }else overview.append(table(['Condition','Temperature (K)','Target composition','Status','Confirmed Δμ'],list.map(q=>[q.id,fmt(q.temperature),targets(q.target,labels),statusText(q.status),q.certified?mapText(q.raw.delta_mu_eV,labels,q.raw.reference_type):'—'])));
  const good=list.filter(q=>mode==='known'?q.verified>0:q.certified);
  // A binary isotherm can be represented by one chemical potential and one composition.
@@ -197,4 +205,5 @@ async function render(set,into,alive){
 }
 window.SFSGCView={render};
 })();
+
 

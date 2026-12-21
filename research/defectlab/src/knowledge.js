@@ -146,30 +146,86 @@ function seedFor(records,identity,condition){
  matches.sort((a,b)=>b.level-a.level||a.distance-b.distance||a.r.id.localeCompare(b.r.id));
  const m=matches[0];return m?{record_id:m.r.id,initial_relaxation_policy:identity.initial_relaxation_policy,fingerprints:fingerprints(identity.fingerprints),temperature_K:c.temperature_K,reference_type:ref,target_fractions:target,delta_mu_eV:m.mu,source_fractions:m.source,source_kind:m.r.kind,confidence_level:m.level,ideal_mixing_adjustment:m.distance>0}:null;
 }
-// Binary discovery: only interpolate within an observed composition interval.
-// No extrapolation, cross-temperature reuse, or missing-fingerprint guessing.
-function guideRange(records,identity,condition,low,high){
+// Binary prediction, derived from immutable compatible observations. Equal-weight
+// condition means (not inverse-variance weighting): replicate SD is not equilibrium uncertainty.
+function isotherm(records,identity,condition){
  const keys=condition.active_types.map(String),solute=keys.find(k=>k!==String(condition.reference_type));
- if(keys.length!==2||!(low>=0&&high<=1&&low<high))throw Error('Choose a binary composition interval.');
+ if(keys.length!==2||!solute||!keys.includes(String(condition.reference_type)))throw Error('Choose two active species and a reference.');
  const eligible=candidates(records,identity,condition,1),groups=new Map();
+ const geometries=new Set(eligible.map(m=>m.record.observations.initial_relaxation?.relaxed_structure_sha256??null));
+ if(geometries.size>1)throw Error('Compatible input records contain different relaxed geometries; resolve the conflicting provenance before guidance.');
  for(const m of eligible){
-  const x=m.source[solute],mu=m.mu[solute];
+  const x=m.source[solute],mu=m.mu[solute],o=m.record.observations;
   if(!Number.isFinite(mu)||!Number.isFinite(x))continue;
-  const at=groups.get(mu)??[];at.push({...m,x,mu});groups.set(mu,at);
+  const sd=o.late_composition_at_percent?.[solute]?.sd,spread=m.record.kind==='sgc_known'?(Number.isFinite(sd)?sd/100:null):o.uncertainty_half_width?.[solute];
+  const at=groups.get(mu)??[];
+  at.push({mu,x,level:m.level,id:m.record.id,spread:Number.isFinite(spread)&&spread>=0?spread:null,spread_kind:m.record.kind==='sgc_known'?'replica_sd':'calibration_half_width',replicas:o.replicas??null,passed:o.diagnostics?.filter(d=>d.pass===true).length??null,source_kind:m.record.kind,prediction_target:o.discovery?.target_fraction??null,prediction_solute:String(o.discovery?.active_types?.find(t=>String(t)!==String(o.discovery?.reference_type))??'')});
+  groups.set(mu,at);
  }
- const points=[...groups.values()].map(g=>{const level=Math.max(...g.map(m=>m.level)),best=g.filter(m=>m.level===level);return {mu:g[0].mu,x:best.reduce((a,m)=>a+m.x,0)/best.length,level,ids:best.map(m=>m.record.id)};}).sort((a,b)=>a.mu-b.mu);
- if(points.length<2)throw Error('Need at least two compatible measured Δμ values at '+condition.temperature_K+' K; use manual or energy-probe discovery.');
- if(points.some((p,i)=>i&&p.x<points[i-1].x-1e-8))throw Error('Compatible observations are nonmonotonic; resolve the sampling inconsistency with a manual or energy-probe sweep.');
- if(low<points[0].x-1e-9||high>points.at(-1).x+1e-9)throw Error('Requested composition is not bracketed by compatible observations at '+condition.temperature_K+' K; no extrapolation is performed.');
- function bound(x,upper){
-  const exact=points.filter(p=>Math.abs(p.x-x)<1e-9);if(exact.length)return (upper?exact.at(-1):exact[0]).mu;
-  for(let i=1;i<points.length;i++){const a=points[i-1],b=points[i];if(a.x<x&&x<b.x)return a.mu+(b.mu-a.mu)*(x-a.x)/(b.x-a.x);}
-  throw Error('Unable to bracket requested composition.');
+ const raw=[...groups.values()].flat().sort((a,b)=>a.mu-b.mu||a.id.localeCompare(b.id));
+ const points=[...groups.values()].map(g=>{
+  const level=Math.max(...g.map(m=>m.level)),best=g.filter(m=>m.level===level);
+  return {mu:g[0].mu,x:best.reduce((a,m)=>a+m.x,0)/best.length,level,ids:best.map(m=>m.id),min_x:Math.min(...best.map(m=>m.x)),max_x:Math.max(...best.map(m=>m.x))};
+ }).sort((a,b)=>a.mu-b.mu);
+ if(points.length<2)throw Error('Need at least two compatible measured Δμ values at '+condition.temperature_K+' K; use prescribed or energy-probe discovery.');
+ // Pool adjacent violators (PAVA), weighting each distinct chemical potential equally.
+ const blocks=[];
+ for(const p of points){
+  blocks.push({x:p.x,weight:1,lower_eV:p.mu,upper_eV:p.mu,level:p.level,ids:p.ids.slice(),min_x:p.min_x,max_x:p.max_x});
+  while(blocks.length>1&&blocks.at(-2).x>blocks.at(-1).x+1e-12){
+   const b=blocks.pop(),a=blocks.pop(),weight=a.weight+b.weight;
+   blocks.push({x:(a.x*a.weight+b.x*b.weight)/weight,weight,lower_eV:a.lower_eV,upper_eV:b.upper_eV,level:Math.min(a.level,b.level,1),ids:a.ids.concat(b.ids),min_x:Math.min(a.min_x,b.min_x),max_x:Math.max(a.max_x,b.max_x)});
+  }
  }
- const lower=bound(low,false),upper=bound(high,true);
- if(!(upper>lower))throw Error('Observed composition interval does not resolve a Δμ range.');
- return {lower_eV:lower,upper_eV:upper,observed_points:points,confidence_level:Math.min(...points.map(p=>p.level)),method:'observed_composition_interpolation',target_fractions:[low,high]};
+ const fit=blocks.reduce((out,b)=>{
+  const a=out.at(-1);
+  if(a&&Math.abs(a.x-b.x)<=1e-12){a.upper_eV=b.upper_eV;a.weight+=b.weight;a.level=Math.min(a.level,b.level);a.ids.push(...b.ids);a.min_x=Math.min(a.min_x,b.min_x);a.max_x=Math.max(a.max_x,b.max_x);}
+  else out.push({...b,ids:b.ids.slice()});
+  return out;
+ },[]);
+ const nonmonotonic=blocks.some(b=>b.weight>1),warnings=[];
+ if(nonmonotonic)warnings.push('Nonmonotonic observations were pooled; exploratory guidance only. Original observations are retained.');
+ if(points.some(p=>p.max_x-p.min_x>0.01))warnings.push('Repeated chemical potentials differ by more than 1 percentage point; independent sampling needs review.');
+ if(raw.some(p=>p.level===1))warnings.push('Some observations did not pass all stationarity checks; these are not equilibrium isotherms.');
+ return {schema:'simsforge.sgc-isotherm.v1',method:'monotonic_piecewise_linear_v1',temperature_K:condition.temperature_K,reference_type:condition.reference_type,solute_type:Number(solute),raw,points,fit,nonmonotonic,warnings,relaxed_structure_sha256:[...geometries][0]??null};
 }
-const api={schema,librarySchema,identify,model,system,hash,record,all,put,remove,importRecords,saveQuiet,calibration,known,canonicalMC,csro,neb,confidence,compatibility,candidates,seedFor,guideRange};
+function predict(curve,x){
+ const f=curve.fit;
+ if(!Number.isFinite(x)||x<f[0].x-1e-9||x>f.at(-1).x+1e-9)throw Error('Requested composition is not bracketed by compatible observations at '+curve.temperature_K+' K; no extrapolation is performed.');
+ if(f.length<2)throw Error('Observed compositions do not resolve an inverse isotherm.');
+ const exact=f.find(b=>Math.abs(b.x-x)<1e-9);
+ if(exact&&exact.upper_eV>exact.lower_eV)throw Error('Target lies on a pooled or flat composition plateau at '+curve.temperature_K+' K; use a prescribed sweep to resolve it.');
+ if(curve.nonmonotonic&&f.some(b=>b.weight>1&&x>=b.min_x-1e-9&&x<=b.max_x+1e-9))throw Error('Target crosses an inconsistent pooled composition region at '+curve.temperature_K+' K; use a prescribed sweep to resolve it.');
+ let a,b,value;
+ if(exact){a=b=exact;value=exact.lower_eV;}
+ else{const i=f.findIndex(p=>p.x>x);if(i<1)throw Error('Unable to bracket requested composition.');a=f[i-1];b=f[i];value=a.upper_eV+(b.lower_eV-a.upper_eV)*(x-a.x)/(b.x-a.x);}
+ const gap=b.x-a.x,warnings=[...curve.warnings];
+ if(gap>=0.1)warnings.push('Sparse bracket: neighboring measured compositions differ by '+(100*gap).toFixed(1)+' percentage points.');
+ return {target_fraction:x,delta_mu_eV:value,lower_eV:a.upper_eV,upper_eV:b.lower_eV,lower_fraction:a.x,upper_fraction:b.x,composition_gap_at_percent:100*gap,confidence_level:Math.min(a.level,b.level,curve.nonmonotonic?1:3),source_record_ids:[...new Set([...a.ids,...b.ids])],warnings};
+}
+function guideRange(records,identity,condition,low,high){
+ if(!(low>=0&&high<=1&&low<high))throw Error('Choose a binary composition interval.');
+ const curve=isotherm(records,identity,condition),a=predict(curve,low),b=predict(curve,high);
+ if(!(b.delta_mu_eV>a.delta_mu_eV))throw Error('Observed composition interval does not resolve a Δμ range.');
+ return {lower_eV:a.delta_mu_eV,upper_eV:b.delta_mu_eV,observed_points:curve.points,confidence_level:Math.min(...curve.points.map(p=>p.level),curve.nonmonotonic?1:3),method:'observed_composition_interpolation',prediction_method:curve.method,target_fractions:[low,high],warnings:curve.warnings,relaxed_structure_sha256:curve.relaxed_structure_sha256,curve};
+}
+// A viewer group has identical model, active species, temperature and reference gauge.
+// Normalize reversed reference gauges to the first mapped species as solute for display.
+function isothermGroups(records){
+ const groups=new Map();
+ for(const r of records){
+  if(!['sgc_known','sgc_calibration'].includes(r.kind)||confidence(r).level<1)continue;
+  const o=r.observations,types=Object.keys(o.delta_mu_eV??{}).map(Number).sort((a,b)=>a-b);
+  if(types.length!==2)continue;
+  const condition={active_types:types,reference_type:types[1],temperature_K:o.temperature_K};
+  if(!compatibility(r,r.model,condition).compatible)continue;
+  const key=canonical({model:model(r.model),condition,relaxed:o.initial_relaxation?.relaxed_structure_sha256??null});
+  if(!groups.has(key))groups.set(key,{identity:r.model,condition,records:[],system:r.system});
+  groups.get(key).records.push(r);
+ }
+ return [...groups.values()].sort((a,b)=>a.identity.files.join(',').localeCompare(b.identity.files.join(','))||a.condition.temperature_K-b.condition.temperature_K);
+}
+const api={schema,librarySchema,identify,model,system,hash,record,all,put,remove,importRecords,saveQuiet,calibration,known,canonicalMC,csro,neb,confidence,compatibility,candidates,seedFor,guideRange,isotherm,predict,isothermGroups};
 root.SFKnowledge=api;if(typeof module!=='undefined')module.exports=api;
 })(globalThis);
+
