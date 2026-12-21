@@ -1,7 +1,7 @@
 /* Replica-aware canonical MC dashboard. Separate from the simulation engine. */
 (()=>{
 'use strict';
-const R=window.SFReplicaResults,NS='http://www.w3.org/2000/svg';
+const A=window.SFPlotAxes,R=window.SFReplicaResults,NS='http://www.w3.org/2000/svg';
 const make=(tag,txt,cls)=>{const n=document.createElement(tag);if(txt!=null)n.textContent=txt;if(cls)n.className=cls;return n;};
 const fmt=(x,d=5)=>Number.isFinite(x)?Number(x.toPrecision(d)).toLocaleString('en-US',{maximumSignificantDigits:d}):'—';
 const plus=s=>s.n?fmt(s.mean,7)+(s.sd===null?'':' ± '+fmt(s.sd,3)):'—';
@@ -34,12 +34,6 @@ function heading(title,desc){const h=make('div',null,'ra-heading');h.append(make
 function metric(label,value,note){const b=make('div',null,'ra-metric');b.append(make('p',label),make('strong',value));if(note)b.append(make('small',note));return b;}
 function svgNode(tag,attrs={},txt){const n=document.createElementNS(NS,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);if(txt!=null)n.textContent=txt;return n;}
 const palette=['#91a7ad','#b6a29b','#a5af95','#a79db5','#8c9fb5','#b8a77c','#92acaa','#b3a0ae'];
-function niceAxis(lo,hi){
- lo=Math.min(lo,0);hi=Math.max(hi,0);const raw=(hi-lo||.1)/10,p=10**Math.floor(Math.log10(raw));
- const step=([1,2,2.5,5,10].find(v=>v*p>=raw-1e-14)||10)*p;
- const a=Math.floor(lo/step+1e-10),b=Math.max(a+1,Math.ceil(hi/step-1e-10));
- return {min:a*step,max:b*step,ticks:Array.from({length:b-a+1},(_,i)=>(a+i)*step),digits:Math.max(0,-Math.floor(Math.log10(step))+((step/p===2.5)?1:0))};
-}
 function stationarity(rows){
  const tolerance=.001,records=rows.map(r=>{
  const q=r.result,n=q.n,N=q.summary.atom_count,w=Math.floor(n/5),means=[];
@@ -51,33 +45,26 @@ function stationarity(rows){
  });
  return {method:'Heuristic: last three fifths energy block mean range ≤1 meV/atom; last two fifths acceptance difference ≤2 percentage points and nonzero acceptance',energyTolerance_eV_per_atom:tolerance,records,pass:records.length>0&&records.every(r=>r.pass)};
 }
-function lineChart(title,units,lines,mean,{bounded=null,zero=false,xLabel='Attempted MC moves',exportName='plot',note='',groups=[]}={}){
+function lineChart(title,units,lines,mean,{bounded=null,xBounds=null,zero=false,xLabel='Attempted MC moves',yLabel=null,exportName='plot',note='',groups=[]}={}){
  const fig=make('figure',null,'ra-chart'),head=make('div',null,'ra-chart-head');
  head.append(make('figcaption',title));fig.append(head);
- const all=lines.flatMap(l=>l.points).concat(groups.flatMap(g=>g.points.flatMap(p=>p.n>1?[{x:p.x,y:p.mean-p.sd},{x:p.x,y:p.mean+p.sd}]:[{x:p.x,y:p.mean}]))).concat(mean.flatMap(p=>p.n>1?[{x:p.x,y:p.mean-p.sd},{x:p.x,y:p.mean+p.sd}]:[{x:p.x,y:p.mean}])).filter(p=>Number.isFinite(p.y));
+ const all=lines.flatMap(l=>l.points).concat(groups.flatMap(g=>g.points.flatMap(p=>p.n>1?[{x:p.x,y:p.mean-p.sd},{x:p.x,y:p.mean+p.sd}]:[{x:p.x,y:p.mean}]))).concat(mean.flatMap(p=>p.n>1?[{x:p.x,y:p.mean-p.sd},{x:p.x,y:p.mean+p.sd}]:[{x:p.x,y:p.mean}])).filter(p=>Number.isFinite(p.y)&&Number.isFinite(p.x));
  if(!all.length){fig.append(make('p','No valid samples for this selection.'));return fig;}
  let min=Infinity,max=-Infinity,xmin=Infinity,xmax=-Infinity;
  for(const p of all){min=Math.min(min,p.y);max=Math.max(max,p.y);xmin=Math.min(xmin,p.x);xmax=Math.max(xmax,p.x);}
- if(zero){min=Math.min(min,0);max=Math.max(max,0);}
- const axis=zero?niceAxis(min,max):null;
- const pad=(max-min)*.075||Math.max(.001,Math.abs(max)*.02);min-=pad;max+=pad;
- if(axis){min=axis.min;max=axis.max;}
- if(bounded){min=bounded[0];max=bounded[1];}
- const W=650,H=276,left=92,right=620,top=25,bottom=222;
- const px=x=>xmin===xmax?(left+right)/2:left+(x-xmin)/(xmax-xmin)*(right-left),py=y=>bottom-(y-min)/(max-min)*(bottom-top);
- const s=svgNode('svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':title,xmlns:NS,style:'font-family:system-ui,sans-serif;font-size:15px;color:#536575'});
- const txt=(x,y,t,anchor='middle')=>svgNode('text',{x,y,'text-anchor':anchor,fill:'#536575','font-size':15},t);
- for(const y of axis?axis.ticks:Array.from({length:5},(_,j)=>min+(max-min)*j/4)){
-  s.append(svgNode('line',{x1:left,x2:right,y1:py(y),y2:py(y),stroke:'#e3e9ed','stroke-width':1}),txt(left-9,py(y)+4,axis?y.toFixed(axis.digits):fmt(y,5),'end'));
- }
- for(let j=0;j<=(xmin===xmax?0:4);j++){
-  const raw=xmin===xmax?xmin:xmin+(xmax-xmin)*j/4;
-  const x=/attempt|iteration|moves/i.test(xLabel)?Math.round(raw):raw;
-  s.append(txt(px(x),bottom+19,fmt(x,7)));
- }
- s.append(svgNode('path',{d:'M'+left+' '+top+'V'+bottom+'H'+right,stroke:'#a8b6bf',fill:'none'}),txt((left+right)/2,H-8,xLabel));
- if(zero)s.append(svgNode('line',{x1:left,x2:right,y1:py(0),y2:py(0),stroke:'#8798a4','stroke-width':2.5}));
- const xy=(x,y)=>px(x).toFixed(2)+','+py(bounded?Math.max(min,Math.min(max,y)):y).toFixed(2);
+ const bounds=bounded??A.unitBounds(units),xBound=xBounds??(/\(at\.%\)|\(%\)/.test(xLabel)?[0,100]:null);
+ const ya=A.axis(min,max,{bounds,includeZero:zero,integer:units==='moves'||units==='atoms',nonnegative:units==='moves'||units==='atoms',target:zero?10:5});
+ const xa=A.axis(xmin,xmax,{bounds:xBound,integer:A.countAxis(xLabel),nonnegative:A.countAxis(xLabel),target:7});
+ const yl=yLabel??A.labelWithUnit(title,units);
+ const g=A.layout(xa,ya,yl,xLabel),{W,H,left,right,top,bottom,px,py:scaleY}=g;
+ // A statistical band may extend outside a physical fraction domain.
+ // Keep mean/SD values intact and cap only the drawn interval at the domain boundary.
+ const py=y=>scaleY(bounds?Math.max(ya.min,Math.min(ya.max,y)):y);
+ const clipped=!!bounds&&(min<bounds[0]-1e-9||max>bounds[1]+1e-9);
+ const s=svgNode('svg',{viewBox:'0 0 '+W+' '+(H+(clipped?20:0)),role:'img','aria-label':title,xmlns:NS,class:'sf-scientific-plot',style:'font-family:system-ui,sans-serif;min-width:400px'});
+ A.axes(s,xa,ya,g,{xLabel,yLabel:yl,zero});
+ if(clipped)s.append(A.text((left+right)/2,H+9,'Uncertainty clipped to physical bounds','middle',{style:'font-family:system-ui,sans-serif;font-size:12px;fill:#536575'}));
+ const xy=(x,y)=>px(x).toFixed(2)+','+py(y).toFixed(2);
  const poly=(p,color,width)=>svgNode('polyline',{points:p.map(t=>xy(t.x,t.y)).join(' '),fill:'none',stroke:color,'stroke-width':width,'stroke-linecap':'round','stroke-linejoin':'round'});
  const subsets=[];let block=[];
  // Do not connect a standard deviation band across points with n<2.
@@ -103,24 +90,25 @@ function lineChart(title,units,lines,mean,{bounded=null,zero=false,xLabel='Attem
   if(p.length>1)s.append(poly(p,'#176e75',2.9));else if(p.length)s.append(svgNode('circle',{cx:px(p[0].x),cy:py(p[0].y),r:4,fill:'#176e75'}));
  }
  fig.append(s);
- head.append(button('SVG',()=>save(exportName+'.svg',new XMLSerializer().serializeToString(s),'image/svg+xml')));
+ head.append(button('SVG',()=>{const hovering=probe.parentNode===s;if(hovering)probe.remove();try{save(exportName+'.svg',new XMLSerializer().serializeToString(s),'image/svg+xml');}finally{if(hovering)s.append(probe);}}));
  const legend=make('div',null,'ra-legend');
  if(lines.length)legend.append(make('span',lines.length===1?lines[0].label:'Individual replicas','ra-key individual'));
  if(mean.length){legend.append(make('span','Replica mean','ra-key average'));if(mean.some(p=>p.n>1))legend.append(make('span','±1 sample SD','ra-key spread'));}
- if(units)legend.append(make('span',units,'ra-unit'));fig.append(legend);
+ if(lines.length||mean.length)fig.append(legend);
  // Inspect the nearest actual displayed sample without modifying the data.
- const info=make('p',note||'Move over the plot to inspect samples.','ra-chart-note');fig.append(info);
- const probe=svgNode('line',{y1:top,y2:bottom,stroke:'#8195a1','stroke-dasharray':'3 4',visibility:'hidden'});s.append(probe);
+ const description=(note||'Move over the plot to inspect samples.')+(clipped?' Intervals extending beyond the physical range are visually capped; exported data retain the full uncertainties.':'');
+ const info=make('p',description,'ra-chart-note');fig.append(info);
+ const probe=svgNode('line',{y1:top,y2:bottom,stroke:'#8195a1','stroke-dasharray':'3 4','pointer-events':'none'});
  const xpoints=[...new Set((mean.length?mean:lines.flatMap(l=>l.points)).map(p=>p.x))].sort((a,b)=>a-b),byX=new Map(mean.map(p=>[p.x,p]));
  s.addEventListener('pointermove',e=>{
-  if(!xpoints.length)return;const rect=s.getBoundingClientRect(),v=xmin+(xmax-xmin)*((e.clientX-rect.left)*W/rect.width-left)/(right-left);
+  if(!xpoints.length)return;const rect=s.getBoundingClientRect(),v=xa.min+(xa.max-xa.min)*((e.clientX-rect.left)*W/rect.width-left)/(right-left);
   let l=0,r=xpoints.length-1;while(l<r){const k=(l+r)>>1;if(xpoints[k]<v)l=k+1;else r=k;}
   if(l>0&&Math.abs(xpoints[l-1]-v)<Math.abs(xpoints[l]-v))l--;
-  const x=xpoints[l],p=byX.get(x);probe.setAttribute('x1',px(x));probe.setAttribute('x2',px(x));probe.setAttribute('visibility','visible');
+  const x=xpoints[l],p=byX.get(x);probe.setAttribute('x1',px(x));probe.setAttribute('x2',px(x));if(probe.parentNode!==s)s.append(probe);
   const raw=lines.map(line=>({id:line.label,v:line.points.find(t=>t.x===x)?.y})).filter(t=>Number.isFinite(t.v));
-  info.textContent='Attempt '+fmt(x,12)+(p?' · Mean '+plus(p)+' · N='+p.n:raw.length?' · '+raw.map(t=>t.id+' '+fmt(t.v,6)).join(' · '):'');
+  info.textContent=xLabel+' '+fmt(x,12)+(p?' · Mean '+plus(p)+' · N='+p.n:raw.length?' · '+raw.map(t=>t.id+' '+fmt(t.v,6)).join(' · '):'');
  });
- s.addEventListener('pointerleave',()=>{probe.setAttribute('visibility','hidden');info.textContent=note||'Move over the plot to inspect samples.';});
+ s.addEventListener('pointerleave',()=>{probe.remove();info.textContent=description;});
  return fig;
 }
 function gridSteps(n,stride){const x=[];for(let i=0;i<=n;i+=stride)x.push(i);if(x.at(-1)!==n)x.push(n);return x;}
@@ -228,18 +216,19 @@ function csroPanel(data,selection,into){
     const K=window.SFKnowledge;
     if(K)K.saveQuiet(K.csro({...data,rows:verified},{...calculatedSettings,finalLatticeParameters:finals.map(f=>({replica:f.id,latticeParameterA:f.result.latticeParameterA,inferredLatticeParameterA:f.result.inferredLatticeParameterA}))},records.map(p=>({pair:[species[p.i],species[p.j]],values:p.values,statistics:R.stats(p.values.map(v=>v.y))}))));
     const values=records.flatMap(p=>{const st=R.stats(p.values.map(v=>v.y));return p.values.map(v=>v.y).concat(st.n?[st.mean-(st.sd??0),st.mean+(st.sd??0)]:[]);});
-    const axis=niceAxis(Math.min(0,...values),Math.max(0,...values)),lo=axis.min,hi=axis.max;
-    const W=Math.max(650,records.length*90+100),H=310,L=80,B=220,T=20,step=(W-L-20)/records.length;
+    const axis=A.axis(Math.min(0,...values),Math.max(0,...values),{includeZero:true,target:10}),lo=axis.min,hi=axis.max;
+    const L=Math.ceil(48+Math.max(...axis.ticks.map(v=>A.widthOf(A.tick(v,axis))))),pairWidth=Math.ceil(Math.max(76,...records.map(p=>A.widthOf(p.name)+16)));
+    const W=Math.max(650,records.length*pairWidth+L+26),H=Math.max(330,axis.ticks.length*24+84),B=H-66,T=22,step=(W-L-24)/records.length;
     const y=v=>B-(v-lo)/(hi-lo)*(B-T),x=i=>L+step*(i+.5);
-    const svg=svgNode('svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':'Final-state CSRO by species pair',xmlns:NS,style:'font-family:system-ui,sans-serif;font-size:13px;min-width:'+Math.min(W,records.length*70+100)+'px'});
-    for(const v of axis.ticks){svg.append(svgNode('line',{x1:L,x2:W-20,y1:y(v),y2:y(v),stroke:'#e3e9ed'}),svgNode('text',{x:L-8,y:y(v)+4,'text-anchor':'end',fill:'#536575'},v.toFixed(axis.digits)));}
-    svg.append(svgNode('line',{x1:L,x2:W-20,y1:y(0),y2:y(0),stroke:'#8798a4','stroke-width':2.5}));
+    const svg=svgNode('svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':'Final-state CSRO by species pair',xmlns:NS,class:'sf-scientific-plot',style:'font-family:system-ui,sans-serif;min-width:'+Math.max(400,records.length*pairWidth+L+24)+'px'});
+    for(const v of axis.ticks){svg.append(svgNode('line',{x1:L,x2:W-24,y1:y(v),y2:y(v),stroke:'#e3e9ed'}),A.text(L-9,y(v)+5,A.tick(v,axis),'end'));}
+    svg.append(svgNode('path',{d:'M'+L+' '+T+'V'+B+'H'+(W-24),stroke:'#a8b6bf',fill:'none'}),svgNode('line',{x1:L,x2:W-24,y1:y(0),y2:y(0),stroke:'#8798a4','stroke-width':2.5}));
     records.forEach((p,i)=>{
      const c='hsl('+((i*137.508+195)%360)+' 42% 43%)',st=R.stats(p.values.map(v=>v.y));
      if(st.n){const cx=x(i);if(st.sd!==null){svg.append(svgNode('line',{x1:cx,x2:cx,y1:y(st.mean-st.sd),y2:y(st.mean+st.sd),stroke:c,'stroke-width':2}));for(const v of [st.mean-st.sd,st.mean+st.sd])svg.append(svgNode('line',{x1:cx-5,x2:cx+5,y1:y(v),y2:y(v),stroke:c,'stroke-width':2}));}const dot=svgNode('circle',{cx,cy:y(st.mean),r:5,fill:c});dot.append(svgNode('title',{},plus(st)+' · N='+st.n));svg.append(dot);}
-     svg.append(svgNode('text',{x:x(i),y:B+18,'text-anchor':'end',transform:'rotate(-40 '+x(i)+' '+(B+18)+')',fill:'#536575'},p.name));
+     svg.append(A.text(x(i),B+23,p.name));
     });
-    svg.append(svgNode('text',{x:18,y:120,transform:'rotate(-90 18 120)','text-anchor':'middle',fill:'#536575'},'Warren–Cowley α'));
+    svg.append(A.text(18,(T+B)/2,'Warren–Cowley α','middle',{transform:'rotate(-90 18 '+((T+B)/2)+')'}),A.text((L+W-24)/2,H-12,'Species pair'));
     const fig=make('figure',null,'ra-chart');fig.style.overflowX='auto';fig.append(svg,make('p','Mean ± sample SD. Individual replica values are retained in the CSV.','ra-muted'),button('SVG',()=>save('csro_shell_'+sh+'_final.svg',new XMLSerializer().serializeToString(svg),'image/svg+xml')));
     finalWrap.append(fig);
     output.append(finalWrap);
@@ -258,7 +247,7 @@ function csroPanel(data,selection,into){
      const xs=[...new Set(good.map(f=>f.attempt))].sort((a,b)=>a-b);
      means.push({label:name,color:colors[k],points:xs.map(x=>({x,...R.stats(good.filter(f=>f.attempt===x).map(f=>pair(f,i,j)))}))});
     }
-    plot.replaceChildren(lineChart('CSRO evolution','α',lines,[],{zero:true,exportName:'csro_shell_'+sh,groups:means,note:'Saved attempts only. Bold lines are pair means; shading is ±1 sample SD.'}));
+    plot.replaceChildren(lineChart('CSRO evolution','α',lines,[],{zero:true,yLabel:'Warren–Cowley α',exportName:'csro_shell_'+sh,groups:means,note:'Saved attempts only. Bold lines are pair means; shading is ±1 sample SD.'}));
    };
    draw();
    const actions=make('div',null,'ra-controls');
@@ -387,3 +376,4 @@ function captureExports(container,files){
 }
 window.SFReplicaView={clear,render,tools:{make,fmt,plus,button,table,heading,metric,lineChart,tile,select,csvCell,zipFiles,csroPanel,captureExports,palette}};
 })();
+

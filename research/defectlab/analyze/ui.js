@@ -83,20 +83,13 @@ function plot(rows, key, title, start, steps, target) {
     if (value != null) node.textContent = value;
     return node;
   };
-  const svg = el('svg', { viewBox:'0 0 720 245', role:'img', 'aria-label':caption.textContent });
-  const x0 = 100, x1 = 680, y0 = 20, y1 = 190;
   let min = Number.isFinite(target) ? target : rows[0][key], max = min;
   for (const r of rows) { min = Math.min(min, r[key]); max = Math.max(max, r[key]); }
-  if (min === max) { const pad = Math.abs(min)*0.02 || 1; min -= pad; max += pad; }
-  // Scale in normalized magnitude to avoid overflows for invalid but finite source extremes.
-  const mag = Math.max(1, Math.abs(min), Math.abs(max));
-  const px = n => x0 + Math.min(1, n / Math.max(steps, rows.at(-1).step-start, 1)) * (x1-x0);
-  const py = n => y1 - (n/mag-min/mag) / (max/mag-min/mag) * (y1-y0);
-  svg.append(el('path',{class:'axis',d:`M${x0} ${y0}V${y1}H${x1}`,fill:'none'}),
-    el('text',{x:x0-8,y:y0+6,'text-anchor':'end'},format(max,4)),
-    el('text',{x:x0-8,y:y1+5,'text-anchor':'end'},format(min,4)),
-    el('text',{x:x0,y:y1+25,'text-anchor':'middle'},'0'),
-    el('text',{x:x1,y:y1+25,'text-anchor':'end'},format(Math.max(steps, rows.at(-1).step-start),12)));
+  const A=window.SFPlotAxes,xLabel='Elapsed stage timestep';
+  const xa=A.axis(0,Math.max(steps,rows.at(-1).step-start,1),{integer:true,nonnegative:true});
+  const ya=A.axis(min,max),g=A.layout(xa,ya,title,xLabel),{W,H,left:x0,right:x1,px,py}=g;
+  const svg = el('svg', { viewBox:'0 0 '+W+' '+H, role:'img', 'aria-label':caption.textContent,class:'sf-scientific-plot',xmlns:SVG,style:'min-width:400px' });
+  A.axes(svg,xa,ya,g,{xLabel,yLabel:title});
   if (target != null) {
     svg.append(el('line',{class:'target',x1:x0,x2:x1,y1:py(target),y2:py(target)}));
     const legend = document.createElement('div');
@@ -116,7 +109,7 @@ function plot(rows, key, title, start, steps, target) {
   }
   if (selected.length === 1) svg.append(el('circle',{cx:px(0),cy:py(selected[0][key]),r:4,fill:'#2d7375'}));
   else svg.append(el('polyline',{class:'trace',points:selected.map(r=>px(r.step-start).toFixed(1)+','+py(r[key]).toFixed(1)).join(' ')}));
-  fig.append(svg);
+  fig.insertBefore(svg,caption.nextSibling);
   return fig;
 }
 
@@ -163,4 +156,5 @@ drop.addEventListener('drop', async e => {
   }
 });
 for (const input of [$('folder'),$('resultFiles')]) input.addEventListener('change', e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) importFiles(files); });
+
 
