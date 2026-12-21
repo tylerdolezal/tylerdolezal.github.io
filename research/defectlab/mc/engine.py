@@ -543,9 +543,14 @@ class FixedSites:
         self.cutoff = number(spec.get('exclusion_A',0),'hard exclusion distance in Å',0)
         require(self.cutoff <= 1e6,'Hard exclusion exceeds the supported distance in Å')
         manifest, self.sha, self.manifest_path = _relative_manifest(spec.get('site_manifest'))
-        require(isinstance(manifest,dict) and manifest.get('schema')=='simsforge.interstitial-sites.v1',
+        require(isinstance(manifest,dict) and manifest.get('schema') in ('simsforge.interstitial-sites.v1','simsforge.adsorption-sites.v1'),
                 'Unsupported fixed-site catalog schema')
+        self.catalog_schema=manifest['schema']
+        self.surface=self.catalog_schema=='simsforge.adsorption-sites.v1'
         lo,hi,periodic = state.box
+        if self.surface:
+            require(manifest.get('frame')=='slab-normal-z' and np.array_equal(periodic,[True,True,False]),'Adsorption requires a p p f slab')
+            self.area=float((hi[0]-lo[0])*(hi[1]-lo[1]))
         flags = manifest.get('pbc')
         require(isinstance(flags,list) and len(flags)==3 and all(type(x) is bool for x in flags) and
                 np.array_equal(flags,periodic),'Site catalog boundary flags differ from the LAMMPS box')
@@ -560,6 +565,10 @@ class FixedSites:
         require(isinstance(sites,list) and 0 < len(sites) <= MAX_SITES and all(isinstance(s,dict) for s in sites),
                 f'Site catalog must have 1 to {MAX_SITES} site records')
         self.keys = tuple(s.get('id') for s in sites)
+        self.sides=tuple(s.get('side','') for s in sites)
+        self.kinds=tuple(s.get('kind','') for s in sites)
+        if self.surface:
+            require(all(x in ('upper','lower') for x in self.sides) and all(isinstance(x,str) and x for x in self.kinds),'Invalid surface site labels')
         require(all(isinstance(k,str) and 0<len(k)<=128 and '\n' not in k and '\r' not in k for k in self.keys) and
                 len(set(self.keys))==len(self.keys),'Site IDs must be unique, nonempty strings')
         require(all(s.get('occupancy') is None for s in sites),
@@ -584,25 +593,26 @@ class FixedSites:
         self.host_ids,self.host_types,self.host_xyz = ids[mask],types[mask],xyz[mask]
         require(len(self.host_ids)==self.n_host and self.host_ids[-1]==self.host_max and
                 np.all(self.host_types!=self.atom_type),'Host ID/count/type layout does not match the catalog')
-        if require_host_reference:
+        if require_host_reference or self.surface or manifest.get('host_reference') is not None:
             ref=manifest.get('host_reference')
             require(isinstance(ref,list) and len(ref)==self.n_host and
                     all(isinstance(row,list) and len(row)==4 for row in ref),
-                    'Hybrid MC requires the original host coordinates in the fixed-site catalog')
+                    'Fixed-site MC requires the original host coordinates in the fixed-site catalog')
             rr=sorted(ref,key=lambda row:integer(row[0],'catalog host atom ID'))
             require(all(row[0]==int(id_) for row,id_ in zip(rr,self.host_ids)),
-                    'Hybrid MC catalog host IDs do not match initialized host')
+                    'Fixed-site catalog host IDs do not match initialized host')
             xyz_ref=np.asarray([[number(v,'catalog host coordinate') for v in row[1:]] for row in rr])
             dr=self.host_xyz-xyz_ref
             lengths=(hi-lo)[periodic]
             dr[:,periodic]-=lengths*np.rint(dr[:,periodic]/lengths)
             require(np.all(np.abs(dr)<=1e-7),
-                    'Hybrid MC catalog host positions do not match initialized host')
+                    'Fixed-site catalog host positions do not match initialized host')
         inserted = ids[~mask]
         require(np.all((inserted > self.host_max)&(inserted<=self.host_max+len(self.keys))),
                 'Found atoms outside the immutable host and reserved site ID ranges')
         self.occupied = {int(q)-self.host_max-1 for q in inserted}
         self.initial = len(self.occupied)
+        require(not self.surface or self.initial==0,'Adsorption catalog must start empty')
         self.tallies = [dict.fromkeys(self.counters,0) for _ in self.keys]
         self.boundary_indices = tuple(s.get('nominal_boundary_index','') for s in sites)
         self.min_n = self.max_n = self.initial
@@ -677,12 +687,21 @@ class FixedSites:
                 'Site proposal accounting failed')
         with output_file(out/'site_audit.csv',self.state) as f:
             w=csv.writer(f)
-            w.writerow(['site_id','reserved_atom_id','boundary_index',*self.counters,'occupied_at_end'])
+            w.writerow(['site_id','reserved_atom_id','boundary_index',*self.counters,'occupied_at_end',*(['surface_side','site_kind'] if self.surface else [])])
             for i,key in enumerate(self.keys):
                 w.writerow([key,int(self.reserved[i]),self.boundary_indices[i],
-                            *(self.tallies[i][k] for k in self.counters),int(i in self.occupied)])
+                            *(self.tallies[i][k] for k in self.counters),int(i in self.occupied),*([self.sides[i],self.kinds[i]] if self.surface else [])])
         occupied=[{'site_id':self.keys[i],'atom_id':int(self.reserved[i])} for i in sorted(self.occupied)]
-        return {'host_atoms':self.n_host,'interstitial_type':self.atom_type,'site_catalog_sha256':self.sha,
+        surface_data={}
+        if self.surface:
+            groups={}
+            for i,(side,kind) in enumerate(zip(self.sides,self.kinds)):
+                g=groups.setdefault((side,kind),{'side':side,'kind':kind,'sites':0,'occupied':0})
+                g['sites']+=1
+                g['occupied']+=int(i in self.occupied)
+            surface_data={'surface_area_A2_per_face':self.area,'surface_occupancy':[
+                {**g,'occupied_site_fraction':g['occupied']/g['sites']} for g in groups.values()]}
+        return {'site_catalog_schema':self.catalog_schema,**surface_data,'host_atoms':self.n_host,'interstitial_type':self.atom_type,'site_catalog_sha256':self.sha,
                 'initial_catalog_sites':len(self.keys),'final_catalog_sites':len(self.keys),
                 'mu_eV':self.mu,'exclusion_A':self.cutoff,'initial_interstitials':self.initial,
                 'final_interstitials':len(self.occupied),'accepted_insertions':in_count,'accepted_deletions':out_count,

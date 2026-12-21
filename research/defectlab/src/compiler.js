@@ -43,9 +43,11 @@ function mcAtoms(text){
  requireThat(Number.isSafeInteger(n)&&atoms.size===n&&pressureAxes.every(k=>bounds[k]?.every(Number.isFinite)&&bounds[k][1]>bounds[k][0]),'MC requires a valid orthogonal atomic structure.');
  return {atoms,atomTypes,lo:pressureAxes.map(k=>bounds[k][0]),hi:pressureAxes.map(k=>bounds[k][1])};
 }
-function mcCatalog(m,input,ix,metadata){
+function mcCatalog(m,input,ix,metadata,boundary){
  const prefix='Stage '+(ix+1)+': ';
- requireThat(m?.schema==='simsforge.interstitial-sites.v1'&&m.frame==='gb-normal-y-depth-z'&&m.pbc?.length===3&&m.pbc.every(x=>x===true),prefix+'upload a fully periodic polyLab y-normal site catalog.');
+ const adsorption=m?.schema==='simsforge.adsorption-sites.v1';
+ requireThat(adsorption?(m.frame==='slab-normal-z'&&m.pbc?.join(',')==='true,true,false'&&boundary.join(' ')==='p p f'):(m?.schema==='simsforge.interstitial-sites.v1'&&m.frame==='gb-normal-y-depth-z'&&m.pbc?.length===3&&m.pbc.every(x=>x===true)&&boundary.every(x=>x==='p')),prefix+'use a matching polyLab (p p p) or slabLab (p p f) site catalog.');
+ if(adsorption)requireThat(Array.isArray(m.host_reference)&&m.sites?.every(s=>['upper','lower'].includes(s.side)&&typeof s.kind==='string'),prefix+'surface catalog must contain original host coordinates and face/site labels. Regenerate it in slabLab.');
  const {atoms,lo,hi}=input;const near=(a,b)=>Number.isFinite(a)&&Math.abs(a-b)<=1e-7;
  requireThat(m.host_atom_count===atoms.size&&m.host_id_max===atoms.size&&[...atoms.keys()].every(k=>k<=atoms.size),
     prefix+'site catalog requires the same host count and contiguous original IDs.');
@@ -59,7 +61,7 @@ function mcCatalog(m,input,ix,metadata){
   requireThat(Array.isArray(r)&&r.length===atoms.size&&new Set(r.map(row=>row?.[0])).size===atoms.size&&r.every(row=>{
    if(!Array.isArray(row)||row.length!==4||!atoms.has(row[0]))return false;
    return atoms.get(row[0]).position.every((v,i)=>{
-    let delta=v-row[i+1],len=hi[i]-lo[i];delta-=len*Math.round(delta/len);return near(0,delta);
+    let delta=v-row[i+1],len=hi[i]-lo[i];if(m.pbc[i])delta-=len*Math.round(delta/len);return near(0,delta);
    });
   }),prefix+'catalog host positions do not match the imported structure; rescan that exact snapshot.');
  }
@@ -74,8 +76,12 @@ async function buildMC(p,d,b,dataText){
  const indexes=d.protocol.map((x,i)=>mcKinds.has(x.kind)?i:-1).filter(i=>i>=0);
  if(!indexes.length)return null;
  requireThat(!p.quickStart,'Python MC steps are available in Custom Build only.');
- requireThat(b.every(v=>v==='p')&&!p.metadata?.mechanical?.enabled&&!(p.metadata?.frozen_atom_ids?.length),
-  'Python MC preview requires a fully periodic orthogonal atomic cell without fixed atom groups.');
+ const slab=p.mcSiteManifest?.schema==='simsforge.adsorption-sites.v1';
+ const gcKinds=new Set(['fixed_site_gcmc','hybrid_c_gcmc','hybrid_sgc_gcmc','hybrid_c_sgc_gcmc']);
+ const singleSurface=slab&&b.join(' ')==='p p f'&&d.protocol.length===1&&gcKinds.has(d.protocol[0].kind);
+ requireThat(!p.metadata?.mechanical?.enabled&&(b.every(v=>v==='p')&&!(p.metadata?.frozen_atom_ids?.length)||singleSurface&&(!(p.metadata?.frozen_atom_ids?.length)||d.protocol[0].kind==='fixed_site_gcmc')),
+  'Use a periodic atomic cell without fixed groups, or one fixed-site GC stage on a p p f slab. Surface hybrids require zero preassigned frozen layers.');
+
  const input=mcAtoms(dataText);
  const occupied=new Set([...input.atoms.values()].map(x=>x.type));
  const specs=new Map();let catalog=null,reservedInterstitial=null;
@@ -129,7 +135,11 @@ async function buildMC(p,d,b,dataText){
     requireThat(i===0&&!catalog,label+'fixed-site GCMC must be first and can appear only once; import the host snapshot used to find sites.');
     requireThat(Number.isSafeInteger(s.interstitial_type)&&s.interstitial_type>0&&s.interstitial_type<=input.atomTypes&&!occupied.has(s.interstitial_type),label+'reserve an unused atom type in the structure and map it to the interstitial element.');
     requireThat(typeof s.mu_eV==='number'&&Number.isFinite(s.mu_eV),label+'effective chemical potential must be numeric (eV).');
-    const manifest=mcCatalog(p.mcSiteManifest,input,i,p.metadata);
+    const manifest=mcCatalog(p.mcSiteManifest,input,i,p.metadata,b);
+    if(manifest.schema==='simsforge.adsorption-sites.v1'&&manifest.host_data_sha256){
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await p.data.arrayBuffer())),v=>v.toString(16).padStart(2,'0')).join('');
+      requireThat(hash===manifest.host_data_sha256,label+'surface catalog fingerprint differs from structure.data; export both from the same slab.');
+    }
     if(hybrid||s.kind==='hybrid_c_gcmc')requireThat(Array.isArray(manifest.host_reference),label+'hybrid SGC/GCMC requires a site catalog with reference coordinates for this exact host.');
     requireThat(/^[A-Z][a-z]?$/.test(labelOf(s.interstitial_type)??''),label+'map the reserved type to an element in the potential.');
     if(manifest.element&&occupied.size===1){
@@ -137,7 +147,7 @@ async function buildMC(p,d,b,dataText){
       if(labelOf(hostType))requireThat(labelOf(hostType)===manifest.element,label+'catalog host element and potential map differ.');
     }
     catalog=manifest;reservedInterstitial=s.interstitial_type;
-    Object.assign(spec,{interstitial_type:s.interstitial_type,mu_eV:s.mu_eV,site_manifest:'sims_file/mc_sites.json'});
+    Object.assign(spec,{interstitial_type:s.interstitial_type,mu_eV:s.mu_eV,site_manifest:'sims_file/mc_sites.json',site_catalog_schema:manifest.schema});
     if(manifest.search?.ignore_pbc_gb===true)spec.ignore_pbc_gb=true;
     if(s.exclusion_A!=null)spec.exclusion_A=numeric(s.exclusion_A,label+'site exclusion distance');
    }
@@ -146,8 +156,14 @@ async function buildMC(p,d,b,dataText){
  return {specs,catalog};
 }
 async function compile(p,load){const d=p?.design;requireThat(d&&p.data,'No completed simulation design.');const files={};const render=async(name,values)=>substitute(await load(name+'_template.in'),values);const b=d.structure.boundary;requireThat(Array.isArray(b)&&b.length===3&&b.every(x=>['p','f','s','m'].includes(x)),'Unsupported boundary conditions');requireThat(d.structure.atom_style==='atomic','Only atomic atom style is supported');files['initialize.in']=await render('initialize',{BOUNDARY:b.join(' ')});
-const m=d.potential.manual, names=m.files, actual=p.potentialFiles||[];requireThat(Array.isArray(names)&&names.length&&new Set(names).size===names.length&&names.every(n=>/^[A-Za-z0-9_.+-]+$/.test(n)&&!['.','..'].includes(n)&&actual.some(f=>f.name===n&&f.size>0))&&actual.length===names.length,'Missing or unsafe potential files');requireThat(['eam','eam/alloy','eam/fs','adp','meam'].includes(m.pair_style),'Unsupported pair style');const lines=d.potential.commands?.trim().split(/\r?\n/)||[];requireThat(lines[0]==='pair_style '+m.pair_style&&lines.length>1,'Invalid potential commands');const used=new Set();files['potential.mod']=lines.map((line,i)=>{if(!i)return line;const tokens=line.trim().split(/\s+/);requireThat(tokens[0]==='pair_coeff'&&tokens.every(t=>/^[A-Za-z0-9_.*+-]+$/.test(t)),'Invalid pair coefficient command');return tokens.map(t=>{if(names.includes(t)){used.add(t);return 'potentials/'+t}return t}).join(' ')}).join('\n')+'\n';requireThat(names.every(n=>used.has(n)),'Unused potential file');
-requireThat(Array.isArray(d.protocol)&&d.protocol.length,'Empty protocol');let initialized=false;const dataText=await p.data.text();if(d.protocol.some(s=>s.kind==='neb')){
+const m=d.potential.manual, names=m.files, actual=p.potentialFiles||[];requireThat(Array.isArray(names)&&names.length&&new Set(names).size===names.length&&names.every(n=>/^[A-Za-z0-9_.+-]+$/.test(n)&&!['.','..'].includes(n)&&actual.some(f=>f.name===n&&f.size>0))&&actual.length===names.length,'Missing or unsafe potential files');requireThat(['eam','eam/alloy','eam/fs','adp','meam','pace'].includes(m.pair_style),'Unsupported pair style');if(m.pair_style==='pace'){
+ const ace=root.SFACE??(typeof module==='object'&&module.exports?require('./ace.js'):null);
+ requireThat(ace&&names.length===1&&Array.isArray(m.atom_type_mapping),'ACE requires one YACE file and an explicit type mapping.');
+ const expected=ace.commands(names[0],await actual[0].text(),m.atom_type_mapping);
+ requireThat(d.potential.commands?.trim()===expected.trim(),'ACE commands do not match the validated YACE file and type mapping.');
+}
+const lines=d.potential.commands?.trim().split(/\r?\n/)||[];requireThat(lines[0]==='pair_style '+m.pair_style&&lines.length>1,'Invalid potential commands');const used=new Set();files['potential.mod']=lines.map((line,i)=>{if(!i)return line;const tokens=line.trim().split(/\s+/);requireThat(tokens[0]==='pair_coeff'&&tokens.every(t=>/^[A-Za-z0-9_.*+-]+$/.test(t)),'Invalid pair coefficient command');return tokens.map(t=>{if(names.includes(t)){used.add(t);return 'potentials/'+t}return t}).join(' ')}).join('\n')+'\n';requireThat(names.every(n=>used.has(n)),'Unused potential file');
+requireThat(Array.isArray(d.protocol)&&d.protocol.length,'Empty protocol');let initialized=false;const dataText=await p.data.text();if(m.pair_style==='pace')requireThat(m.atom_type_mapping.length===Number(dataText.match(/^\s*(\d+)\s+atom types\s*$/m)?.[1]),'Map every declared atom type for ACE, including empty insertion types.');if(d.protocol.some(s=>s.kind==='neb')){
  requireThat(d.protocol.length===1,'Climbing-image NEB must be the only stage in its standalone replica job.');
  const neb=root.SFNEB??(typeof module!=='undefined'?require('./neb'):null);
  requireThat(neb,'Reload Simulation Designer to load the NEB compiler.');
@@ -155,7 +171,8 @@ requireThat(Array.isArray(d.protocol)&&d.protocol.length,'Empty protocol');let i
  return {...files,...neb.buildBatch({stage:d.protocol[0],seed:p.metadata?.diffusion_seed,structure:d.structure,
   dataText,parsed:mcAtoms(dataText),boundary:b,guided:!!p.quickStart},p.nebPaths)};
 }
-const fixed=p.metadata?.frozen_atom_ids??[];requireThat(Array.isArray(fixed),'Invalid frozen atom IDs');requireThat(!(fixed.length&&p.metadata?.mechanical?.enabled),'Frozen end caps cannot be combined with automatic shear grips');if(fixed.length){const count=Number(dataText.match(/^\s*(\d+)\s+atoms\s*$/m)?.[1]);requireThat(Number.isSafeInteger(count)&&fixed.length<count&&new Set(fixed).size===fixed.length&&fixed.every(x=>Number.isSafeInteger(x)&&x>0&&x<=count),'Invalid frozen atom IDs');requireThat(b[2]!=='p','Frozen slab requires nonperiodic z');const ids=[...fixed].sort((a,b)=>a-b),ranges=[];for(let i=0;i<ids.length;){let j=i;while(j+1<ids.length&&ids[j+1]===ids[j]+1)j++;ranges.push(i===j?String(ids[i]):ids[i]+':'+ids[j]);i=j+1;}files['initialize.in']+='\ngroup dl_frozen empty\n';for(let i=0;i<ranges.length;i+=100)files['initialize.in']+='group dl_frozen id '+ranges.slice(i,i+100).join(' ')+'\n';files['initialize.in']+='group dl_mobile subtract all dl_frozen\nvelocity dl_frozen set 0 0 0\nfix dl_hold dl_frozen setforce 0 0 0\ncompute dl_mobile_temp dl_mobile temp\nthermo_modify temp dl_mobile_temp\n';}const hasVelocities=/^\s*Velocities\s*(?:#.*)?$/m.test(dataText);const includes=[];
+const pureSurfaceGC=p.mcSiteManifest?.schema==='simsforge.adsorption-sites.v1'&&d.protocol.length===1&&d.protocol[0].kind==='fixed_site_gcmc'&&b.join(' ')==='p p f';
+const fixed=pureSurfaceGC?[]:(p.metadata?.frozen_atom_ids??[]);requireThat(Array.isArray(fixed),'Invalid frozen atom IDs');requireThat(!(fixed.length&&p.metadata?.mechanical?.enabled),'Frozen end caps cannot be combined with automatic shear grips');if(fixed.length){const count=Number(dataText.match(/^\s*(\d+)\s+atoms\s*$/m)?.[1]);requireThat(Number.isSafeInteger(count)&&fixed.length<count&&new Set(fixed).size===fixed.length&&fixed.every(x=>Number.isSafeInteger(x)&&x>0&&x<=count),'Invalid frozen atom IDs');requireThat(b[2]!=='p','Frozen slab requires nonperiodic z');const ids=[...fixed].sort((a,b)=>a-b),ranges=[];for(let i=0;i<ids.length;){let j=i;while(j+1<ids.length&&ids[j+1]===ids[j]+1)j++;ranges.push(i===j?String(ids[i]):ids[i]+':'+ids[j]);i=j+1;}files['initialize.in']+='\ngroup dl_frozen empty\n';for(let i=0;i<ranges.length;i+=100)files['initialize.in']+='group dl_frozen id '+ranges.slice(i,i+100).join(' ')+'\n';files['initialize.in']+='group dl_mobile subtract all dl_frozen\nvelocity dl_frozen set 0 0 0\nfix dl_hold dl_frozen setforce 0 0 0\ncompute dl_mobile_temp dl_mobile temp\nthermo_modify temp dl_mobile_temp\n';}const hasVelocities=/^\s*Velocities\s*(?:#.*)?$/m.test(dataText);const includes=[];
 const mc=await buildMC(p,d,b,dataText), planStages=[];
 let velocityResetAfterMC=false;
 const mechanical=p.metadata?.mechanical;

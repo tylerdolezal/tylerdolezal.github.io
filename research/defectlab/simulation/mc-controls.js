@@ -31,12 +31,13 @@ function populatedSGC(structure,reserved=[]){
 }
 const inRange=(a,min,max)=>Number.isSafeInteger(a)&&a>=min&&a<=max;
 function catalogErrors(catalog,structure,metadata){
+  const surface=catalog?.schema==='simsforge.adsorption-sites.v1';
   const policy=root.SimsForgeGBScope??(typeof module==='object'&&module.exports?require('../src/gb-scope.js'):null);
-  if(!catalog)return [policy?.catalogError(null,metadata)||'Choose a polyLab interstitial site catalog JSON.'];
-  if(typeof catalog!=='object'||catalog.schema!=='simsforge.interstitial-sites.v1'||catalog.frame!=='gb-normal-y-depth-z'){
-    return ['Use an original polyLab interstitial site catalog (simsforge.interstitial-sites.v1).'];
+  if(!catalog)return [policy?.catalogError(null,metadata)||'Choose a polyLab interstitial or slabLab adsorption site catalog JSON.'];
+  if(typeof catalog!=='object'||(surface?catalog.frame!=='slab-normal-z':catalog.schema!=='simsforge.interstitial-sites.v1'||catalog.frame!=='gb-normal-y-depth-z')){
+    return ['Use an original polyLab or slabLab fixed-site catalog.'];
   }
-  if(!Array.isArray(catalog.pbc)||catalog.pbc.length!==3||!catalog.pbc.every(x=>x===true))return ['The site catalog must come from a fully periodic host.'];
+  if(!Array.isArray(catalog.pbc)||catalog.pbc.length!==3||!(surface?catalog.pbc[0]===true&&catalog.pbc[1]===true&&catalog.pbc[2]===false:catalog.pbc.every(x=>x===true)))return ['The catalog must have periodic bulk or in-plane periodic slab boundaries.'];
   if(!inRange(catalog.host_atom_count,1,Number.MAX_SAFE_INTEGER)||!inRange(catalog.host_id_max,catalog.host_atom_count,Number.MAX_SAFE_INTEGER)||catalog.host_id_max!==catalog.host_atom_count)return ['The site catalog is missing valid host count or contiguous ID information.'];
   if(!Array.isArray(catalog.sites)||!catalog.sites.length||catalog.sites.length>24000)return ['The site catalog needs 1–24,000 unoccupied interstitial sites.'];
   const b=catalog.bounds;
@@ -44,9 +45,10 @@ function catalogErrors(catalog,structure,metadata){
      b.lo.some((n,i)=>!Number.isFinite(n)||!Number.isFinite(b.hi[i])||b.hi[i]<=n)){
     return ['The site catalog is missing valid host bounds.'];
   }
+  if(surface&&!Array.isArray(catalog.host_reference))return ['Regenerate the slabLab catalog with original host coordinates.'];
   const ids=new Set();
   for(const site of catalog.sites){
-    if(typeof site?.id!=='string'||!/^[a-zA-Z0-9_.-]{1,72}$/.test(site.id)||ids.has(site.id)||site.occupancy!==null||
+    if(typeof site?.id!=='string'||!/^[a-zA-Z0-9_.-]{1,72}$/.test(site.id)||ids.has(site.id)||site.occupancy!==null||(surface&&(!['upper','lower'].includes(site.side)||typeof site.kind!=='string'||!site.kind))||
       !Array.isArray(site.position_A)||site.position_A.length!==3||site.position_A.some((n,i)=>!Number.isFinite(n)||n<b.lo[i]||n>=b.hi[i])){
       return ['Every catalog site needs a unique ID and an in-box position, and must start unoccupied.'];
     }
@@ -73,14 +75,16 @@ function rebaseSGC(stage,types,reference){
   }
   return {active_types:active,reference_type:next,delta_mu_eV:delta};
 }
-function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,guided,metadata,mapping=[],priorInterstitialTypes=[]}){
+function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,totalStages,guided,metadata,mapping=[],priorInterstitialTypes=[]}){
   const messages=[];
   if(guided)messages.push('Monte Carlo stages are only available in Custom Build.');
   if(!inRange(s.attempts,1,limits.maxAttempts))messages.push('attempts must be an integer from 1 to 2,000,000.');
   if(!Number.isFinite(s.temperature_K)||s.temperature_K<0.01||s.temperature_K>1e6)messages.push('temperature must be 0.01–1,000,000 K.');
   if(!inRange(s.seed,1,limits.maxSeed))messages.push('seed must be an integer from 1 to 2,147,483,647.');
-  if(structure&&(!Array.isArray(boundary)||boundary.length!==3||!boundary.every(x=>x==='p')))messages.push('use a fully periodic orthogonal atomic cell (p p p).');
-  if(metadata?.mechanical?.enabled||metadata?.frozen_atom_ids?.length)messages.push('Python MC stages do not support preassigned fixed atom groups or mechanical grips.');
+  const slab=hasGC(s.kind)&&catalog?.schema==='simsforge.adsorption-sites.v1'&&boundary?.join(' ')==='p p f';
+  if(structure&&(!Array.isArray(boundary)||boundary.length!==3||!boundary.every(x=>x==='p')&&!slab))messages.push('use a periodic orthogonal atomic cell, or a p p f slab with its adsorption catalog.');
+  if(slab&&totalStages>1)messages.push('surface fixed-site GC must be a standalone stage.');
+  if(metadata?.mechanical?.enabled||metadata?.frozen_atom_ids?.length&&!(slab&&s.kind==='fixed_site_gcmc'))messages.push('Python MC stages do not support preassigned fixed atom groups or mechanical grips.');
   const validType=n=>structure?inRange(n,1,structure.t):inRange(n,1,Number.MAX_SAFE_INTEGER);
   if(hasC(s.kind)&&(!Array.isArray(s.swap_types)||s.swap_types.length!==2||!s.swap_types.every(validType)||s.swap_types[0]===s.swap_types[1])){
     messages.push('choose two distinct atom type IDs declared in the data file.');
@@ -116,12 +120,13 @@ function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,guided,metada
   }
   if(hasC(s.kind)&&hasSGC(s.kind)){if(!s.swap_types?.every(t=>s.active_types?.includes(t)))messages.push("Swap species must belong to the SGC pool.");if(!(s.swap_move_fraction>0&&s.swap_move_fraction<1))messages.push("Invalid swap fraction.");}
   if(hasGC(s.kind)){
-    if(index!==0||totalGCMC!==1)messages.push('add exactly one fixed-site GCMC stage and put it first. Start from an already relaxed, empty-site host.');
+    if(index!==0||totalGCMC!==1)messages.push('add exactly one fixed-site GCMC stage and put it first. Start from an empty-site host and matching catalog.');
     if(!validType(s.interstitial_type)||structure&&structure.counts[s.interstitial_type]>0)messages.push('choose a declared but initially unoccupied interstitial type.');
+    if(s.exclusion_A!=null&&(!Number.isFinite(s.exclusion_A)||s.exclusion_A<0||s.exclusion_A>1e6))messages.push('minimum occupied-site separation must be 0–1,000,000 Å.');
     if(!Number.isFinite(s.mu_eV))messages.push('enter a finite effective chemical potential in eV.');
     if((hasGC(s.kind)&&s.kind!=='fixed_site_gcmc')&&!(Number.isFinite(s.gc_move_fraction)&&s.gc_move_fraction>0&&s.gc_move_fraction<1))messages.push('set the fixed-site GC proposal fraction strictly between 0 and 1.');
     messages.push(...catalogErrors(catalog,structure,metadata));
-    if(catalog&&(hasGC(s.kind)&&s.kind!=='fixed_site_gcmc')&&!Array.isArray(catalog.host_reference))messages.push('Combined SGC and fixed-site GC requires a polyLab catalog with reference coordinates for this exact host.');
+    if(catalog&&(hasGC(s.kind)&&s.kind!=='fixed_site_gcmc')&&!Array.isArray(catalog.host_reference))messages.push('Combined SGC and fixed-site GC requires a site catalog with reference coordinates for this exact host.');
   }
   return messages;
 }
