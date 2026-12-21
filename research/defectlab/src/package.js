@@ -26,7 +26,7 @@ function studyError(p){
  const rs=root.SFResearchStudy??(typeof module!=='undefined'?require('./research-study.js'):null);
  return rs?.validate?.(p)?.join(' ')??'';
 }
-async function build(p,c,submit,execute,exportId,nebRunner,configureSource){if(!p?.data||!p.design||!p.compiled?.files?.['main.in']||!p.compiled?.files?.['postprocess.in']||p.compiled.schema_version!==5)throw Error('Return to Simulation Designer and regenerate inputs for this version.');const files=p.compiled.files, names=p.design.potential.manual.files, usesMC=typeof files['mc_plan.json']==='string'; if(!names.every(n=>p.potentialFiles.some(f=>f.name===n&&f.size)))throw Error('Missing potential files');const entries=[],add=(n,v)=>entries.push([c.job_name+'/'+n,v]),json=v=>JSON.stringify(v,null,2)+'\n';
+async function build(p,c,submit,execute,exportId,nebRunner,configureSource,bootstrapSource){if(!p?.data||!p.design||!p.compiled?.files?.['main.in']||!p.compiled?.files?.['postprocess.in']||p.compiled.schema_version!==5)throw Error('Return to Simulation Designer and regenerate inputs for this version.');const files=p.compiled.files, names=p.design.potential.manual.files, usesMC=typeof files['mc_plan.json']==='string'; if(!names.every(n=>p.potentialFiles.some(f=>f.name===n&&f.size)))throw Error('Missing potential files');const entries=[],add=(n,v)=>entries.push([c.job_name+'/'+n,v]),json=v=>JSON.stringify(v,null,2)+'\n';
  const studyProblem=studyError(p);
  if(studyProblem)throw Error(studyProblem);
  const plannedReplicas=!!p.studySettings&&replicaEligible(p);
@@ -94,11 +94,14 @@ if __name__ == '__main__':
     sys.exit(subprocess.call([sys.executable, str(Path(__file__).resolve().with_name('_execute_impl.py')), *sys.argv[1:]]))
 `);if(c.environment==='hpc'){
  if(!['slurm','pbs'].includes(c.scheduler))throw Error('Unsupported preparation scheduler.');
+ if(typeof bootstrapSource!=='string'||!bootstrapSource.trim())throw Error('System bootstrap runtime missing');
+ add('bootstrap.sh',bootstrapSource);
+ add('site-setup.sh',c.system_profile?'source "$HOME/.simsforge/profiles/'+c.system_profile+'/environment.sh"\n':(c.environment_setup||'')+'\n');
  const sharedRelax=!!matrix?.initial_relaxation_policy&&c.replica_execution==='array';
  const prepare=submit.split('\n').filter(line=>!/^#SBATCH --(?:array|output|error)=|^#PBS -J /.test(line)).map(line=>{
   if(/^#SBATCH --time=/.test(line))return '#SBATCH --time=02:00:00';
   if(/^#PBS -l walltime=/.test(line))return '#PBS -l walltime=02:00:00';
-  if(line.startsWith('python3 execute.py'))return 'python3 configure.py --prepare-runtime\nsource ./.simsforge-runtime.env'+(sharedRelax?'\npython3 execute.py --prepare':'');
+  if(line.startsWith('python3 execute.py'))return 'source ./bootstrap.sh\nsf_init_modules || true\nsource ./site-setup.sh\nsf_bootstrap_python\npython3 configure.py --prepare-runtime\nsource ./.simsforge-runtime.env'+(sharedRelax?'\npython3 execute.py --prepare':'');
   return line;
  }).join('\n');
  if(!prepare.includes('python3 configure.py --prepare-runtime'))throw Error('Cannot construct scheduler preparation script.');
