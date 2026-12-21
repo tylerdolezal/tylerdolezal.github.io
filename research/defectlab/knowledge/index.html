@@ -3,18 +3,21 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Knowledge Library | simsForge</title>
-<link rel="stylesheet" href="../analyze/style.css?v=0191">
+<link rel="stylesheet" href="../analyze/style.css?v=0194-axes">
 <style>
 .library-tools{--ra-teal:#176e75}
 .library-tools{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;margin:1rem 0}.library-tools input,.library-tools select{max-width:100%;padding:.6rem;border:1px solid #d6e0e6;border-radius:.5rem;font:inherit;background:white;color:#243744}.library-tools input[type=file]{max-width:240px}.library-entry{padding:1rem;border:1px solid #dbe4ea;border-radius:12px;margin:.65rem 0;background:white}.library-entry summary{cursor:pointer;font-weight:600}.library-entry p{margin:.5rem 0}.library-entry pre{max-height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f8fa;padding:1rem;font-size:.85rem}.library-entry .ra-button{margin-top:.5rem}.library-empty{padding:1.2rem;background:#f5f8fa;border-radius:12px}
-.confidence-counts{display:flex;flex-wrap:wrap;gap:.5rem;margin:1rem 0}.confidence-count,.confidence-chip{border:1px solid #cdd8de;border-radius:8px;padding:.4rem .65rem;font:inherit;font-size:.83rem;background:#f4f6f8;color:#405367}.confidence-count{cursor:pointer}.confidence-count[aria-pressed=true]{outline:2px solid #526e80}.confidence-chip{display:inline-block;margin-left:.75rem;font-weight:500}.confidence-count[data-level="1"],.confidence-chip[data-level="1"]{background:#fff4dd;color:#79510f}.confidence-count[data-level="2"],.confidence-chip[data-level="2"]{background:#e6f2f5;color:#27596b}.confidence-count[data-level="3"],.confidence-chip[data-level="3"]{background:#e4f3e9;color:#286244}</style>
-<script defer src="../src/knowledge.js?v=0193"></script><script defer src="view.js?v=0193"></script>
+.confidence-counts{display:flex;flex-wrap:wrap;gap:.5rem;margin:1rem 0}.confidence-count,.confidence-chip{border:1px solid #cdd8de;border-radius:8px;padding:.4rem .65rem;font:inherit;font-size:.83rem;background:#f4f6f8;color:#405367}.confidence-count{cursor:pointer}.confidence-count[aria-pressed=true]{outline:2px solid #526e80}.confidence-chip{display:inline-block;margin-left:.75rem;font-weight:500}.confidence-count[data-level="1"],.confidence-chip[data-level="1"]{background:#fff4dd;color:#79510f}.confidence-count[data-level="2"],.confidence-chip[data-level="2"]{background:#e6f2f5;color:#27596b}.confidence-count[data-level="3"],.confidence-chip[data-level="3"]{background:#e4f3e9;color:#286244}
+.iso-chart,.iso-table{overflow-x:auto;margin:14px 0}.iso-chart svg{width:100%;height:auto}.iso-table table{width:100%;border-collapse:collapse;font-size:14px}.iso-table th,.iso-table td{text-align:left;border-bottom:1px solid #dbe4ea;padding:9px;white-space:nowrap}.iso-table th{background:#f5f8fa}.iso-warning{padding:10px 12px;background:#fff4dd;color:#79510f;border-radius:8px}.iso-prediction .library-tools input[type=number]{width:90px}.iso-prediction .library-tools select{max-width:100%;width:100%}.iso-prediction .library-tools label:first-child{width:100%}
+</style>
+<script defer src="../src/knowledge.js?v=0194-predict"></script><script defer src="../analyze/plot-axes.js?v=1"></script><script defer src="isotherms.js?v=1"></script><script defer src="view.js?v=0194-predict"></script>
 <link rel="stylesheet" href="../brand.css?v=1"></head>
 <body>
 <header><div><a class="sf-brand" href="../index.html">simsForge</a><a href="../analyze/index.html">Analyze Results</a></div></header>
 <main>
 <p class="eyebrow">Scientific knowledge</p><h1>Knowledge Library</h1>
 <p class="lede">Keep a reusable record of what your simulations have established. The library is private to this browser on this device; nothing is uploaded.</p>
+<section class="card iso-prediction"><h2>Composition isotherms</h2><p>Explore measured binary SGC results and predict Δμ for target compositions using compatible observations.</p><div id="isotherms"></div></section>
 <section class="card">
 <div class="confidence-counts" id="confidence-counts" aria-label="Evidence levels"></div><p class="ra-footnote">Evidence level measures what was verified, not whether the record matches your next simulation. Neither stationarity nor composition confirmation proves equilibrium.</p><div class="library-tools"><label>Research method <select id="kind"><option value="">All methods</option><option value="sgc_calibration">SGC calibration</option><option value="sgc_known">SGC known Δμ</option><option value="canonical">Canonical MC</option><option value="csro">CSRO</option><option value="neb">NEB</option></select></label><label>Evidence <select id="confidence"><option value="">All levels</option><option value="0">Archival</option><option value="1">Exploratory</option><option value="2">Screened</option><option value="3">Independently confirmed</option></select></label><label>Filter <input id="search" type="search" placeholder="Ni, Al, eam, bulk…"></label></div>
 <div class="library-tools"><button class="ra-button primary" id="export">Export library JSON</button><label class="ra-button" for="import">Import library JSON</label><input hidden type="file" id="import" accept=".json,application/json"></div>
@@ -23,3 +26,4 @@
 </section>
 <p class="ra-footnote">simsForge v0.19.3 · Exploratory records can guide discovery; screened or independently confirmed compatible records can seed calibration. No records are rewritten.</p>
 </main></body></html>
+

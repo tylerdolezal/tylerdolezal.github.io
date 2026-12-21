@@ -28,9 +28,10 @@ function render(){
   const b=make('button','Remove record');b.className='ra-button';b.onclick=async()=>{if(!confirm('Remove this local record?'))return;try{await K.remove(r.id);await load()}catch(e){$('status').textContent=e.message}};d.append(b);$('list').append(d);
  }
 }
-async function load(){try{rows=await K.all();$('status').textContent=rows.length+' local record'+(rows.length===1?'':'s');render()}catch(e){$('status').textContent='Library unavailable: '+e.message;}}
+async function load(){try{rows=await K.all();window.SFIsothermView.render(rows,$('isotherms'));$('status').textContent=rows.length+' local record'+(rows.length===1?'':'s');render()}catch(e){$('status').textContent='Library unavailable: '+e.message;}}
 $('kind').onchange=render;$('confidence').onchange=render;$('search').oninput=render;
 $('export').onclick=async()=>{try{const blob=new Blob([JSON.stringify({schema:K.librarySchema,records:await K.all()},null,2)+'\n'],{type:'application/json'}),a=make('a');a.href=URL.createObjectURL(blob);a.download='simsForge-knowledge.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}catch(e){$('status').textContent=e.message}};
 $('import').onchange=async()=>{const f=$('import').files[0];if(!f)return;try{if(f.size>50*1024*1024)throw Error('Library import exceeds 50 MiB.');const n=await K.importRecords(await f.text());await load();$('status').textContent='Imported '+n+' records (duplicates merged). '+rows.length+' local records.';}catch(e){$('status').textContent='Import failed: '+e.message}finally{$('import').value=''}};
 load();
 })();
+
