@@ -153,7 +153,13 @@ async function readKnown(set,c){
    const s=await json(r.source.get('summary.json')),f=r.source.get('moves.csv');
    if(!s||!f){r.status='Missing';continue;}
    check(f.size<=512*1024*1024,'Move log exceeds 512 MiB.');
-   if(c.discovery?.method==='dilute_energy_probe')r.discovery=validatedProbe(await json(index.get(c.base+'replicas/'+e.id+'/discovery.json')),c.discovery,s,study);
+   if(study?.energy_model?.initial_relaxation_policy){
+    const rr=await json(index.get(c.base+'replicas/'+e.id+'/initial-relaxation.json'));
+    check(rr?.policy===study.energy_model.initial_relaxation_policy&&rr.status==='converged'&&/^[a-f0-9]{64}$/.test(rr.relaxed_structure_sha256??''),'Missing or invalid shared relaxation provenance.');
+    check(Object.keys(study.energy_model.fingerprints??{}).every(k=>rr.input_fingerprints?.[k]===study.energy_model.fingerprints[k]),'Preparation input fingerprints differ.');
+    r.relaxation=rr;
+   }
+   if(c.discovery?.method==='dilute_energy_probe'){r.discovery=validatedProbe(await json(index.get(c.base+'replicas/'+e.id+'/discovery.json')),c.discovery,s,study);if(r.relaxation)check(r.discovery.initial_relaxation?.relaxed_structure_sha256===r.relaxation.relaxed_structure_sha256,'Probe and production relaxed geometries differ.');}
    check((stage==null||String(s.id)===String(stage))&&(c.temperature_K==null||near(s.temperature_K,c.temperature_K))&&(!c.delta_mu_eV||same(c.delta_mu_eV,s.delta_mu_eV)),'Stage differs from condition metadata.');
    if(plan)check(plan.kind===s.kind&&plan.attempts===s.attempts&&(!plan.referenceType||plan.referenceType===s.reference_type)&&(!plan.activeTypes||JSON.stringify([...plan.activeTypes].sort())===JSON.stringify([...s.active_types].sort())),'Stage differs from planned protocol.');
    if(system.atomCount!=null)check(system.atomCount===s.atom_count,'Atom count differs from manifest.');
@@ -165,11 +171,11 @@ async function readKnown(set,c){
   }catch(err){r.eligible=false;r.status='Invalid';r.note=err.message;}
  }
  const eligible=rows.filter(r=>r.eligible);
- if(eligible.some(r=>!compatible(r.result.summary,eligible[0].result.summary)))for(const r of eligible){r.eligible=false;r.status='Incompatible';r.note='Thermodynamic conditions or starting populations differ.';}
+ if(eligible.some(r=>!compatible(r.result.summary,eligible[0].result.summary)||r.relaxation?.relaxed_structure_sha256!==eligible[0].relaxation?.relaxed_structure_sha256))for(const r of eligible){r.eligible=false;r.status='Incompatible';r.note='Thermodynamic conditions or starting populations differ.';}
  const counts=new Map();for(const r of rows.filter(r=>r.eligible)){const s=r.result.summary.seed;counts.set(s,(counts.get(s)??0)+1);}
  for(const r of rows.filter(r=>r.eligible))if(counts.get(r.result.summary.seed)>1){r.eligible=false;r.status='Duplicate seed';r.note='Not an independent replica.';}
  const valid=rows.filter(r=>r.eligible),s=valid[0]?.result.summary??rows.find(r=>r.result)?.result.summary;
- return {mode:'known',c,rows,valid,s,system,stage,base:c.base,study,discovery:c.discovery?.method==='dilute_energy_probe'?valid[0]?.discovery??null:c.discovery??null,metadata:await json(index.get(c.base+'metadata.json'))};
+ return {mode:'known',c,rows,valid,s,system,stage,base:c.base,study,initial_relaxation:valid[0]?.relaxation??null,discovery:c.discovery?.method==='dilute_energy_probe'?valid[0]?.discovery??null:c.discovery??null,metadata:await json(index.get(c.base+'metadata.json'))};
 }
 async function readCalibration(set,c){
  const {index}=set,base=c.calDir??c.base+'calibration/';

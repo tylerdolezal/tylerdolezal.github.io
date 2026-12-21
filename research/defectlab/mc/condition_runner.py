@@ -10,7 +10,8 @@ import tempfile
 
 from .replica_runner import INPUT_DIRS, main as replica_main, read, write
 from .launcher import driver_command
-from .discovery_probe import verify_inputs
+from .discovery_probe import verify_inputs, range_from_costs
+from .study_prepare import ensure_prepared, copy_prepared
 
 
 def tasks(matrix):
@@ -29,7 +30,7 @@ def tasks(matrix):
                 yield row, replica
 
 
-def execute_task(root, matrix, condition, replica):
+def execute_task(root, matrix, condition, replica, prepared=None):
     dest=root/'results'/'conditions'/condition['id']
     dest.mkdir(parents=True,exist_ok=True)
     name=f'replica-R{replica:02}' if replica is not None else 'calibration'
@@ -44,6 +45,10 @@ def execute_task(root, matrix, condition, replica):
             for part in INPUT_DIRS:
                 shutil.copytree(root/part,sub/part,ignore=shutil.ignore_patterns('__pycache__'))
             cfg=read(root/'config.json')
+            relaxation=None
+            if prepared is not None:
+                folder,relaxation=prepared
+                copy_prepared(root,sub,folder,relaxation)
             stage=cfg['design']['protocol'][int(matrix['stageId'])-1]
             stage['temperature_K']=condition['temperature_K']
             plan_path=sub/'sims_file'/'mc_plan.json'
@@ -58,7 +63,16 @@ def execute_task(root, matrix, condition, replica):
                 mode=matrix.get('discovery_mode')
                 if mode in ('guided','probe'):
                     verify_inputs(sub,cfg['energy_model'])
-                if mode=='probe':
+                if mode=='probe' and prepared is not None:
+                    d=condition['discovery']; ref=d['reference_type']
+                    solute=next(t for t in d['active_types'] if t!=ref)
+                    probe=range_from_costs(read(folder/'probe-costs.json')['costs'],ref,solute,
+                                          condition['temperature_K'],d['index'],d['points'])
+                    probe['fingerprints']=cfg['energy_model']['fingerprints']
+                    probe['geometry']='Shared once-relaxed coordinates and volume; no trial relaxation.'
+                    probe['initial_relaxation']=relaxation
+                    mu=probe['delta_mu_eV']
+                elif mode=='probe':
                     request=sub/'probe-request.json'
                     output=sub/'probe-result.json'
                     write(request,condition)
@@ -85,6 +99,8 @@ def execute_task(root, matrix, condition, replica):
                 (dest/'replicas').mkdir(exist_ok=True)
                 source=result/'replicas'/f'R{replica:02}'
                 if source.exists():
+                    if relaxation is not None:
+                        write(source/'initial-relaxation.json',relaxation)
                     if probe is not None:
                         write(source/'discovery.json',probe)
                     source.rename(dest/'replicas'/source.name)
@@ -117,7 +133,7 @@ def execute_task(root, matrix, condition, replica):
         lock.rmdir()
 
 
-def main(root, index=None):
+def main(root, index=None, prepare_only=False):
     root=Path(root).resolve()
     if any(int(os.environ.get(k,'1'))>1 for k in ('OMPI_COMM_WORLD_SIZE','PMI_SIZE','PMIX_SIZE') if os.environ.get(k,'1').isdigit()):
         raise RuntimeError('Launch execute.py directly; it launches MPI internally.')
@@ -125,6 +141,12 @@ def main(root, index=None):
     if read(root/'results'/'sgc-study.json')!=matrix:
         raise RuntimeError('The results study manifest does not match the configured study.')
     work=list(tasks(matrix))
+    prepared=None
+    if matrix.get('initial_relaxation_policy'):
+        prepared=ensure_prepared(root,matrix,read(root/'config.json'),allow_create=index is None)
+    if prepare_only:
+        if prepared is None: raise ValueError('This study does not require shared preparation.')
+        return 0
     if index is not None:
         if not 1<=index<=len(work):
             raise ValueError('Study task index out of range.')
@@ -132,16 +154,17 @@ def main(root, index=None):
     codes=[]
     for condition,replica in work:
         print(f'Running {condition["id"]} at {condition["temperature_K"]} K, '+(f'replica {replica}' if replica else 'adaptive calibration'),flush=True)
-        codes.append(execute_task(root,matrix,condition,replica))
+        codes.append(execute_task(root,matrix,condition,replica,prepared))
     return 0 if all(c==0 for c in codes) else 1
 
 
 def cli():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--replica',type=int,help='One-based flat condition/task index (scheduler array).')
+    parser.add_argument('--prepare',action='store_true',help='Prepare the shared bulk geometry only.')
     args=parser.parse_args()
     try:
-        return main(Path(__file__).resolve().parents[1],args.replica)
+        return main(Path(__file__).resolve().parents[1],args.replica,args.prepare)
     except (OSError,ValueError,RuntimeError) as error:
         print('SGC condition runner: '+str(error),file=sys.stderr)
         return 1

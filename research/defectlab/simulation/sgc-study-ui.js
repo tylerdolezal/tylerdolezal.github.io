@@ -42,7 +42,7 @@ function render(card,s,{typeName,refresh,update,manualBulk,atomCount,replicas}){
   }else el('small','The compute system calculates forward and reverse dilute transmutation costs on your fixed bulk geometry. It pads the signed range by a temperature-dependent margin; no assumption about the sign of Δμ. All production replicas restart from the original structure.',body);
  }
  if(cal){
-  el('small','Recommended after a discovery sweep. One initial fixed-volume CG relaxation per condition; coordinates are frozen afterward. Calibration can be substantially more expensive than prescribed sweeps.',body);
+  el('small','Recommended after a discovery sweep. One shared zero-pressure isotropic CG relaxation before the study; coordinates and volume are frozen afterward. Calibration can be substantially more expensive than prescribed sweeps.',body);
   const budget=el('p','',body);budget.className='muted';budget.dataset.calibrationBudget='true';
   const advanced=el('details','',body);el('summary','Sampling and convergence settings',advanced);
   const controls=el('div','',advanced);controls.className='sgc-mu-grid';

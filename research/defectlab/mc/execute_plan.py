@@ -88,7 +88,12 @@ def main():
     try:
         if lmp.extract_setting('world_size') != expected:
             raise RuntimeError('Unexpected LAMMPS rank count.')
-        lmp.file('sims_file/initialize.in')
+        if Path('configuration/initial-relaxation.json').is_file():
+            from mc.study_prepare import verify_prepared_copy
+            verify_prepared_copy(root,config)
+            lmp.file('configuration/relaxed-initialize.in')
+        else:
+            lmp.file('sims_file/initialize.in')
         lmp.file('sims_file/potential.mod')
         for stage in stages:
             id_ = stage['id']; kind = stage.get('kind')

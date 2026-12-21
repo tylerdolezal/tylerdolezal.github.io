@@ -20,7 +20,7 @@ from .engine import LammpsState, SemiGrandCanonical, CombinedMoves, SharedRandom
 SCHEMA='simsforge.sgc-calibration-input.v1'
 # Match the standard Simulation Designer CG minimization defaults. These are
 # iteration/evaluation caps, not a fixed number of steps.
-INITIAL_RELAXATION={'algorithm':'cg','etol':1e-10,'ftol_eV_A':1e-8,'max_iterations':10000,'max_evaluations':100000,'fixed_volume':True}
+INITIAL_RELAXATION={'algorithm':'cg','etol':1e-10,'ftol_eV_A':1e-8,'max_iterations':10000,'max_evaluations':100000,'fixed_volume':False,'cell_relaxation':'isotropic','target_pressure_bar':0.0,'vmax':0.001}
 
 
 def require(ok, message):
@@ -55,7 +55,7 @@ def bind_config(p, design, metadata):
     require(p.get('schema')==SCHEMA,'Unsupported calibration input schema.')
     require(p.get('ensemble','fixed_volume')=='fixed_volume','This calibration runner supports fixed-volume frozen bulk only.')
     geometry=metadata.get('geometry')
-    require(geometry in (None,'bulk') and not metadata.get('defect_inserted') and not (metadata.get('mechanical') or {}).get('enabled'),
+    require(geometry in (None,'bulk') and not metadata.get('defect_inserted') and not metadata.get('defect') and not metadata.get('frozen_atom_ids') and not (metadata.get('mechanical') or {}).get('enabled'),
         'Use a bulk structure without defects or mechanical boundaries, not a bicrystal.')
     require(geometry=='bulk' or p.get('confirm_manual_bulk') is True,
         'For a manually imported bulk structure, explicitly set confirm_manual_bulk to true.')
@@ -118,7 +118,7 @@ def launch(comm=None,initialize='sims_file/initialize.in',log='none'):
 
 
 def prepare_relaxed_bulk(config, work, out, comm=None):
-    """Minimize the imported chemistry once, at fixed box, before any MC.
+    """Minimize the imported chemistry once, at zero pressure, before any MC.
 
     Every sampler then reads the same saved atomic coordinates. Reinitializing
     LAMMPS or randomizing the substitutional labels does not minimize again.
@@ -130,7 +130,7 @@ def prepare_relaxed_bulk(config, work, out, comm=None):
     initialize=work/'initialize.in'
     options=config['initial_relaxation']
     if rank==0:
-        print('Initial fixed-volume CG minimization (once per condition)',flush=True)
+        print('Initial isotropic zero-pressure CG minimization',flush=True)
     try:
         with launch(comm,log=log) as (lmp,state):
             ids,labels,_=state.arrays()
@@ -140,18 +140,23 @@ def prepare_relaxed_bulk(config, work, out, comm=None):
             require(all(t<=state.ntypes for t in config['active_types']),'At least one active species is not declared in the data file.')
             lo,hi,periodic=state.box
             initial_energy=state.score()
+            initial_pressure=float(lmp.get_thermo('press'))
             lmp.command('min_style cg')
+            lmp.command('fix sf_initial_relax all box/relax iso 0.0 vmax 0.001')
             lmp.command(f"minimize {options['etol']} {options['ftol_eV_A']} {options['max_iterations']} {options['max_evaluations']}")
+            lmp.command("unfix sf_initial_relax")
             final_energy=state.score()
+            final_pressure=float(lmp.get_thermo("press"))
             ids_after,labels_after,_=state.arrays()
             require(np.array_equal(ids_after,ids) and np.array_equal(labels_after,labels),'Initial relaxation changed atom IDs or species.')
             lo_after,hi_after,periodic_after=state.read_box()
-            require(np.array_equal(periodic,periodic_after) and np.allclose(lo,lo_after,atol=1e-10,rtol=0)
-                    and np.allclose(hi,hi_after,atol=1e-10,rtol=0),'Initial relaxation unexpectedly changed the simulation box.')
+            scale=(hi_after-lo_after)/(hi-lo)
+            require(np.array_equal(periodic,periodic_after) and np.allclose(scale,scale[0],rtol=1e-8,atol=1e-10),'Initial relaxation changed periodicity or cell shape.')
+            require(math.isfinite(initial_pressure) and math.isfinite(final_pressure),'Nonfinite relaxation pressure.')
             require(final_energy<=initial_energy+max(1e-8,abs(initial_energy)*1e-10),'CG relaxation increased the potential energy.')
             lmp.command(f'write_data {snapshot.as_posix()} nocoeff')
             cell={'atom_count':len(labels),'active_atom_count':active_count,'pbc':periodic.tolist(),
-                  'volume_A3':float(np.prod(hi-lo)),'box_lengths_A':(hi-lo).tolist(),
+                  'volume_A3':float(np.prod(hi_after-lo_after)),'box_lengths_A':(hi_after-lo_after).tolist(),
                   'lammps_version':lmp.version()}
     finally:
         if rank==0 and log.is_file():
@@ -168,9 +173,12 @@ def prepare_relaxed_bulk(config, work, out, comm=None):
         initialize.write_text(prepared,encoding='utf-8')
         match=re.search(r'Stopping criterion\s*=\s*([^\r\n]+)',log.read_text(encoding='utf-8',errors='replace')) if log.is_file() else None
         criterion=match[1].strip() if match else 'not reported'
-        converged=criterion.lower() in ('energy tolerance','force tolerance')
+        converged=criterion.lower() in ('energy tolerance','force tolerance') and abs(final_pressure)<=100.0
         report={**options,'minimization_count':1,'status':'converged' if converged else 'warning',
                 'stopping_criterion':criterion,'initial_energy_eV':initial_energy,'final_energy_eV':final_energy,
+                'initial_volume_A3':float(np.prod(hi-lo)),'initial_box_lengths_A':(hi-lo).tolist(),
+                'initial_pressure_bar':initial_pressure,'final_pressure_bar':final_pressure,
+                'cell':cell,'policy':'isotropic_zero_pressure_cg.v1',
                 'relaxed_structure':'relaxed.data','relaxed_structure_sha256':digest(out/'relaxed.data'),
                 'log':'relaxation.log','sampling_positions':'same fixed relaxed coordinates for every replica and iteration'}
         atomic_json(out/'relaxation.json',report)
@@ -225,7 +233,7 @@ def choose_initial_mu(config, initialize, fingerprints, comm=None):
     hint=config.get('knowledge_seed')
     if isinstance(hint,dict) and isinstance(hint.get('fingerprints'),dict):
         required={k:v for k,v in fingerprints.items() if k.startswith('potentials/') or k in ('configuration/structure.data','sims_file/potential.mod','sims_file/initialize.in')}
-        if hint['fingerprints']==required and hint.get('temperature_K')==config['temperature_K'] and hint.get('target_fractions')==config['target_fractions'] and hint.get('reference_type')==config['reference_type']:
+        if hint.get('initial_relaxation_policy')=='isotropic_zero_pressure_cg.v1' and hint['fingerprints']==required and hint.get('temperature_K')==config['temperature_K'] and hint.get('target_fractions')==config['target_fractions'] and hint.get('reference_type')==config['reference_type']:
             values=hint.get('delta_mu_eV')
             if isinstance(values,dict) and set(values)==set(map(str,config['active_types'])) and values.get(str(config['reference_type']))==0 and all(type(v) in (int,float) and math.isfinite(v) for v in values.values()):
                 return values,{'method':'knowledge_library','record_id':hint.get('record_id'),'source_kind':hint.get('source_kind'),'source_fractions':hint.get('source_fractions'),'ideal_mixing_adjustment':hint.get('ideal_mixing_adjustment',False)}
@@ -334,7 +342,18 @@ def execute(job, config_path, out):
             work=None
         if comm is not None:
             work=comm.bcast(work,root=0)
-        initialize,active_count,cell,relaxation=prepare_relaxed_bulk(config,work,out,comm)
+        if (job/'configuration/initial-relaxation.json').is_file():
+            from .study_prepare import verify_prepared_copy
+            relaxation=verify_prepared_copy(job,compiled)
+            cell=relaxation['cell'];active_count=cell['active_atom_count']
+            initialize=Path('configuration/relaxed-initialize.in')
+            if rank==0:
+                for name in ('relaxed.data','relaxation.log'):
+                    shutil.copyfile(job/'configuration'/name,out/name)
+                atomic_json(out/'relaxation.json',relaxation)
+            if comm is not None: comm.Barrier()
+        else:
+            initialize,active_count,cell,relaxation=prepare_relaxed_bulk(config,work,out,comm)
         config['active_atom_count']=active_count
         config['initial_delta_mu_eV'],initial_guess=choose_initial_mu(config,initialize,fingerprints,comm)
         config['initial_guess']=initial_guess
@@ -366,7 +385,7 @@ def execute(job, config_path, out):
         require(all(digest(f)==fingerprints[str(f.relative_to(job))] for f in refs),'A bulk input changed during calibration.')
         result['calibration_type']='fixed_volume_frozen_bulk_SGC'
         result['initial_guess']=initial_guess
-        result['energy_model']=compiled.get('energy_model')
+        result['energy_model']={**(compiled.get('energy_model') or {}),'initial_relaxation_policy':'isotropic_zero_pressure_cg.v1'}
         result['configuration']={k:metadata.get(k) for k in ('geometry','parent','lattice_parameter')}
         result['cell']=cell
         result['initial_relaxation']=relaxation
