@@ -63,7 +63,7 @@ class SiteCanonical:
         self.state.audits+=1
     def move(self,i,loc):
         p=self.position(loc)
-        self.state.lmp.command('set atom %d x %.17g y %.17g z %.17g'%(self.ids[i],*p))
+        self.state.move_atom(int(self.ids[i]),p)
     def trial(self,attempt,energy,ln_u,rng,temperature):
         inter=self.int_enabled and (not self.host_enabled or rng.random()<self.fraction)
         family='interstitial' if inter else 'substitutional';tally=self.tallies[family];tally['attempts']+=1
