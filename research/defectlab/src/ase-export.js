@@ -7,7 +7,11 @@ function createSpec(options){
  const registry=root.SFBackend??(typeof module!=='undefined'?require('./backend-registry.js'):null);
  const {potential,method,mapping,boundary,frozenIds=[],threads,runtime='local',device='cpu'}=options;
  requireThat(registry,'Backend registry missing. Reload.');
- requireThat(potential==='emt'&&device==='cpu','Only CPU EMT is enabled in this milestone.');
+ requireThat(['emt','mace','chgnet'].includes(potential)&&['cpu','cuda'].includes(device)&&(potential!=='emt'||device==='cpu'),'Invalid calculator/device selection.');
+ if(potential==='mace')requireThat(typeof options.modelSha256==='string'&&/^[0-9a-f]{64}$/.test(options.modelSha256)&&safeName(options.modelName),'Upload a trusted MACE checkpoint.');
+ if(potential==='chgnet')requireThat(['0.3.0','0.2.0','r2scan'].includes(options.chgnetModel),'Choose a CHGNet pretrained model.');
+ if(potential==='chgnet')requireThat(Array.isArray(boundary)&&boundary.join(' ')==='p p p','CHGNet requires fully periodic cells in this milestone.');
+ if(options.head)requireThat(typeof options.head==='string'&&options.head.length<=100,'Invalid MACE model head.');
  requireThat(method&&['energy','minimize'].includes(method.kind),'Choose energy or fixed-cell minimization.');
  const decision=registry.resolveBackend({engine:'ase',potential,runtime,requestedMethods:[method.kind],mpiRanks:1});
  requireThat(decision.ok,decision.errors.join(' '));
@@ -16,7 +20,10 @@ function createSpec(options){
  requireThat(Array.isArray(frozenIds)&&new Set(frozenIds).size===frozenIds.length&&frozenIds.every(x=>Number.isSafeInteger(x)&&x>0),'Invalid frozen atom IDs.');
  requireThat(Number.isSafeInteger(threads)&&threads>=1&&threads<=1024,'Set a positive integer CPU thread count.');
  if(method.kind==='minimize')requireThat(['BFGS','FIRE'].includes(method.algorithm)&&Number.isFinite(method.fmax_eV_A)&&method.fmax_eV_A>0&&Number.isSafeInteger(method.steps)&&method.steps>=1&&method.steps<=100000,'Invalid ASE minimization settings.');
- return {schema:'simsforge.ase-job.v1',backend:{schema:registry.schema,engine:'ase',potential,device},type_mapping:[...mapping],boundary:[...boundary],frozen_atom_ids:[...frozenIds],threads,method:{...method}};
+ const backend={schema:registry.schema,engine:'ase',potential,device};
+ if(potential==='mace')Object.assign(backend,{model_file:'potentials/mace.model',model_sha256:options.modelSha256,original_model_name:options.modelName,...(options.head?{head:options.head}:{})});
+ if(potential==='chgnet')backend.model_name=options.chgnetModel;
+ return {schema:'simsforge.ase-job.v1',backend,type_mapping:[...mapping],boundary:[...boundary],frozen_atom_ids:[...frozenIds],threads,method:{...method}};
 }
 function schedulerScript(name,spec,runtime,wall,memory){
  requireThat(['slurm','pbs'].includes(runtime),'Unknown scheduler.');
@@ -29,6 +36,14 @@ function schedulerScript(name,spec,runtime,wall,memory){
 }
 async function build(options,source,runner){
  const pack=root.DLPackage??(typeof module!=='undefined'?require('./package.js'):null);
+ let model=options.model;
+ if(options.potential==='mace'){
+  requireThat(model?.size>0&&typeof model.arrayBuffer==='function'&&safeName(model.name)&&/\.(model|pt)$/i.test(model.name),'Upload a trusted native MACE .model or .pt checkpoint, not a converted LAMMPS model.');
+  const crypto=root.crypto??(typeof module!=='undefined'?require('node:crypto').webcrypto:null);
+  requireThat(crypto?.subtle,'Secure fingerprint computation unavailable.');
+  const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',await model.arrayBuffer()));
+  options={...options,modelName:model.name,modelSha256:Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('')};
+ }
  const spec=createSpec(options);
  requireThat(safeName(options.name),'Choose a safe job name (letters, digits, dots, underscores, hyphens).');
  requireThat(source?.size>0&&typeof source.text==='function','Import an atomic LAMMPS data file.');
@@ -41,6 +56,7 @@ async function build(options,source,runner){
  add('configuration/structure.data',source);
  add('ase-job.json',JSON.stringify(spec,null,2)+'\n');
  add('execute.py',runner);
+ if(spec.backend.potential==='mace')add('potentials/mace.model',model);
  if(options.runtime&&options.runtime!=='local')add('submit.sh',schedulerScript(options.name,spec,options.runtime,options.walltime,options.memory));
  return pack.zip(entries);
 }

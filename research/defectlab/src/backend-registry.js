@@ -12,8 +12,8 @@ const engines=Object.freeze({
 const potentials=Object.freeze(Object.fromEntries([
  ...legacyStyles.map(id=>[id,{engines:['lammps'],status:'legacy'}]),
  ['emt',{engines:['ase'],status:'experimental'}],
- ['mace',{engines:['lammps','ase'],status:'planned'}],
- ['chgnet',{engines:['ase'],status:'planned'}],
+ ['mace',{engines:['lammps','ase'],status:'experimental',interfaces:{ase:'native model',lammps:'converted model; validation required'}}],
+ ['chgnet',{engines:['ase'],status:'experimental'}],
  ['pfp',{engines:['ase','lammps'],status:'deferred'}]
 ]));
 const methods=Object.freeze({

@@ -174,8 +174,18 @@ def validate_spec(spec):
     backend = spec.get('backend')
     require(isinstance(backend, dict) and backend.get('schema') == BACKEND and backend.get('engine') == 'ase',
             'Invalid ASE backend descriptor')
-    require(backend.get('potential') == 'emt', 'Calculator not enabled')
-    require(backend.get('device') == 'cpu', 'EMT is CPU-only')
+    potential, device = backend.get('potential'), backend.get('device')
+    require(potential in ('emt','mace','chgnet'), 'Calculator not enabled')
+    require(device in ('cpu','cuda') and (potential != 'emt' or device == 'cpu'), 'Unsupported calculator/device')
+    if potential == 'mace':
+        require(backend.get('model_file') == 'potentials/mace.model' and
+                isinstance(backend.get('model_sha256'), str) and re.fullmatch(r'[0-9a-f]{64}', backend['model_sha256']),
+                'Missing or invalid MACE model fingerprint')
+        head = backend.get('head')
+        require(head is None or (isinstance(head, str) and 0 < len(head) <= 100), 'Invalid MACE model head')
+    if potential == 'chgnet':
+        require(backend.get('model_name') in ('0.3.0','0.2.0','r2scan'), 'Unsupported CHGNet model')
+        require(spec.get('boundary') == ['p','p','p'], 'CHGNet is limited to fully periodic cells pending mixed-boundary validation')
     require(type(spec.get('threads')) is int and 1 <= spec['threads'] <= 1024, 'Invalid CPU thread count')
     method = spec.get('method')
     require(isinstance(method, dict) and method.get('kind') in ('energy', 'minimize'), 'Only energy/minimization are enabled')
@@ -185,9 +195,51 @@ def validate_spec(spec):
         require(type(method.get('steps')) is int and 1 <= method['steps'] <= 100000, 'Invalid maximum optimizer steps')
 
 
-def make_calculator(backend, root):
-    from ase.calculators.emt import EMT
-    return EMT(), {'potential': 'emt', 'ase_version': metadata.version('ase'), 'device': 'cpu'}
+def make_calculator(backend, root, threads):
+    potential, device = backend['potential'], backend['device']
+    provenance = {'potential': potential, 'ase_version': metadata.version('ase'), 'device': device}
+    if potential == 'emt':
+        from ase.calculators.emt import EMT
+        return EMT(), provenance
+    import torch
+    require(device != 'cuda' or torch.cuda.is_available(), 'CUDA requested but unavailable; no fallback')
+    torch.set_num_threads(threads)
+    provenance['torch_version'] = str(torch.__version__)
+    if potential == 'mace':
+        from mace.calculators import MACECalculator
+        model = root/backend['model_file']
+        require(model.is_file(), 'Missing uploaded MACE checkpoint')
+        fingerprint = sha256(model)
+        require(fingerprint == backend['model_sha256'], 'MACE checkpoint fingerprint mismatch')
+        # Trusted local model only; do not fetch remote checkpoints. MACE/torch
+        # may deserialize Python objects. Never load a model from an unknown source.
+        options = {'model_paths': [str(model)], 'device': device}
+        if backend.get('head'):
+            options['head'] = backend['head']
+        calc = MACECalculator(**options)
+        resolved_head = getattr(calc, 'head', None)
+        if backend.get('head'):
+            require(resolved_head == backend['head'] and resolved_head in calc.available_heads, 'Requested MACE model head was not selected')
+        provenance.update(mace_version=metadata.version('mace-torch'), model_sha256=fingerprint,
+                          model_filename=backend.get('original_model_name'),
+                          head=None if resolved_head is None else str(resolved_head),
+                          dtype=str(next(calc.models[0].parameters()).dtype))
+        return calc, provenance
+    from chgnet.model.model import CHGNet
+    from chgnet.model.dynamics import CHGNetCalculator
+    model = CHGNet.load(model_name=backend['model_name'], use_device=device)
+    calc = CHGNetCalculator(model=model, use_device=device, on_isolated_atoms='error')
+    # Bind the effective installed weights, not just a friendly model name.
+    digest = hashlib.sha256()
+    for name, tensor in sorted(model.state_dict().items()):
+        t = tensor.detach().cpu().contiguous()
+        digest.update(name.encode('utf-8')+b'\0')
+        digest.update(str(t.dtype).encode('ascii')+b'\0')
+        digest.update(str(tuple(t.shape)).encode('ascii')+b'\0')
+        digest.update(t.reshape(-1).view(torch.uint8).numpy().tobytes())
+    provenance.update(chgnet_version=metadata.version('chgnet'), model_name=backend['model_name'],
+                      model_weights_sha256=digest.hexdigest())
+    return calc, provenance
 
 
 def setup(root, spec):
@@ -197,7 +249,7 @@ def setup(root, spec):
     path = root/'configuration/structure.data'
     require(path.is_file(), 'Missing configuration/structure.data')
     atoms = load_structure(path, spec.get('type_mapping'), spec.get('boundary'), spec.get('frozen_atom_ids', []))
-    calculator, provenance = make_calculator(spec['backend'], root)
+    calculator, provenance = make_calculator(spec['backend'], root, spec['threads'])
     return ASEAdapter(atoms, calculator), {**provenance, 'structure_sha256': sha256(path)}
 
 
@@ -228,7 +280,9 @@ def run(root, check=False):
         energy, forces, stress = adapter.evaluate()
     result = {'schema': 'simsforge.ase-result.v1', 'backend': provenance, 'method': method,
               'status': 'complete' if relaxation is None or relaxation['converged'] else 'not_converged',
-              'atom_count': len(adapter.atoms), 'initial_energy_eV': initial, 'final_energy_eV': energy,
+              'atom_count': len(adapter.atoms), 'type_mapping': spec['type_mapping'], 'boundary': spec['boundary'],
+              'frozen_atom_ids': spec.get('frozen_atom_ids', []),
+              'initial_energy_eV': initial, 'final_energy_eV': energy,
               'energy_per_atom_eV': energy/len(adapter.atoms),
               'stress_eV_A3': None if stress is None else stress.tolist(),
               'stress_convention': 'ASE tensile-positive Cartesian tensor',

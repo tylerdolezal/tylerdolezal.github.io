@@ -17,6 +17,15 @@ const source=new File(['Ni\n\n1 atoms\n1 atom types\n\n0 4 xlo xhi\n0 4 ylo yhi\
  const zip=await mod.build(options,source,runner);
  assert(zip.size>runner.length);
  await assert.rejects(()=>mod.build({...options,mapping:['Ni','Al']},source,runner),/Map every declared/);
+ const buf=Uint8Array.from([0,255,13,10,128,42]);
+ const model=new File([buf],'trusted.model');
+ const mace=await mod.build({...options,potential:'mace',device:'cuda',model},source,runner);
+ const maceBytes=Buffer.from(await mace.arrayBuffer());
+ assert(maceBytes.includes(Buffer.from(buf)));
+ assert(maceBytes.includes(Buffer.from(require('node:crypto').createHash('sha256').update(buf).digest('hex'))));
+ assert(maceBytes.includes(Buffer.from('#SBATCH --gpus-per-node=1')));
+ await assert.rejects(()=>mod.build({...options,potential:'mace'},source,runner),/trusted native MACE/);
+ assert.throws(()=>mod.createSpec({...options,potential:'chgnet',chgnetModel:'0.3.0',boundary:['p','p','f']}));
  const bytes=Buffer.from(await zip.arrayBuffer());
  if(process.argv[2])fs.writeFileSync(process.argv[2],bytes);
  console.log('ASE export contract passed.');
