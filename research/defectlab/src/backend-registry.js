@@ -7,10 +7,11 @@ const schema='simsforge.backend.v1';
 const legacyStyles=['eam','eam/alloy','eam/fs','adp','meam','pace'];
 const engines=Object.freeze({
  lammps:Object.freeze({status:'legacy',adapter:'lammps',parallelism:'native MPI',capabilities:['energy','forces','stress','mutation','rollback','md','neb']}),
- ase:Object.freeze({status:'planned',adapter:'ase',parallelism:'calculator-specific; one driver per job',capabilities:['energy','forces','stress']})
+ ase:Object.freeze({status:'experimental',adapter:'ase',parallelism:'calculator-specific; one driver per job',capabilities:['energy','forces','stress']})
 });
 const potentials=Object.freeze(Object.fromEntries([
  ...legacyStyles.map(id=>[id,{engines:['lammps'],status:'legacy'}]),
+ ['emt',{engines:['ase'],status:'experimental'}],
  ['mace',{engines:['lammps','ase'],status:'planned'}],
  ['chgnet',{engines:['ase'],status:'planned'}],
  ['pfp',{engines:['ase','lammps'],status:'deferred'}]
@@ -33,7 +34,8 @@ function resolveBackend({engine='lammps',potential,runtime='local',requestedMeth
  if(!Array.isArray(requestedMethods)||requestedMethods.some(x=>!Object.hasOwn(methods,x)))errors.push('Unknown simulation method.');
  if(!errors.length){
   if(!potentials[potential].engines.includes(engine))errors.push('Incompatible engine and potential.');
-  if(engines[engine].status!=='legacy'||potentials[potential].status!=='legacy')errors.push('Backend not yet enabled.');
+  const enabled=engine==='lammps'?potentials[potential].status==='legacy':potentials[potential].status==='experimental';
+  if(!enabled)errors.push('Backend not yet enabled.');
   for(const method of requestedMethods)for(const capability of methods[method].requires)
    if(!engines[engine].capabilities.includes(capability))errors.push(method+' requires '+capability+'.');
   if(engine==='ase'&&mpiRanks!==1)errors.push('ASE requires one driver process for this backend.');
