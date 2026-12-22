@@ -4,7 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>simsForge | Projects</title><link rel="icon" type="image/svg+xml" href="../brand-mark.svg" sizes="any">
 <link rel="stylesheet" href="../quickstart/view.css"><link rel="stylesheet" href="../brand.css?v=1"><link rel="stylesheet" href="projects.css?v=1">
-<script defer src="projects.js?v=1"></script>
+<script defer src="../project-stage.js?v=0211"></script><script defer src="../project-store.js?v=0211"></script><script defer src="projects.js?v=2"></script>
 </head>
 <body>
 <header class="sf-header"><div class="wrap top"><a class="sf-brand" href="../index.html">simsForge</a><nav aria-label="Main navigation"><a href="../custom/index.html">Build</a><a href="../analyze/index.html">Analyze</a><a href="../knowledge/index.html">Knowledge Library</a></nav></div></header>
@@ -17,7 +17,7 @@
     <section id="project-editor" class="card editor" hidden aria-labelledby="project-editor-title">
       <h2 id="project-editor-title">Project details</h2>
       <form id="project-form">
-        <div class="form-grid"><label class="wide">Project name<input name="title" required maxlength="160" placeholder="Co–Fe–O interstitial thermodynamics"></label><label class="wide">Research objective<textarea name="objective" rows="3" maxlength="2000" placeholder="What scientific question are you investigating?"></textarea></label><label>Chemistry<input name="chemistry" maxlength="120" placeholder="Co–Fe–O"></label><label>Interatomic potential<input name="potential" maxlength="180" placeholder="ACE · potential.yace"></label><label>Reference temperatures (K)<input name="temperatures" maxlength="200" placeholder="300, 600, 900, 1200"></label><label>Reference compositions<input name="compositions" maxlength="200" placeholder="Co: 10, 20 at.%"></label></div>
+        <div class="form-grid"><label class="wide">Project name<input name="title" required maxlength="160" placeholder="Co–Fe–O interstitial thermodynamics"></label><label class="wide">Research objective<textarea name="objective" rows="3" maxlength="2000" placeholder="What scientific question are you investigating?"></textarea></label></div>
         <div class="actions"><button class="primary" type="submit">Save project</button><button class="secondary" type="button" id="cancel-project">Cancel</button></div>
       </form>
     </section>
@@ -28,14 +28,9 @@
       <form id="stage-form">
         <div class="form-grid">
           <label class="wide">Stage name<input name="title" required maxlength="160" placeholder="Bulk oxygen solution energies"></label>
-          <label>Simulation or analysis method<select name="method"><option>Canonical MC</option><option>SGC-MC</option><option>GC-MC</option><option>C + SGC-MC</option><option>C + GC-MC</option><option>SGC + GC-MC</option><option>C + SGC + GC-MC</option><option>Molecular dynamics</option><option>MC / MD</option><option>Energy minimization</option><option>NEB</option><option>Data analysis</option><option>Other</option></select></label>
-          <label>Starting configuration<input name="configuration" maxlength="180" placeholder="BCC Fe–Co bulk"></label>
-          <label>Conditions<input name="conditions" maxlength="240" placeholder="600 K · 5–20 at.% Co"></label>
-          <label>Independent replicas per condition<input name="replicas" type="number" min="1" max="100000" step="1" value="1" required></label>
-          <label class="wide">Expected output / acceptance criteria<textarea name="criteria" rows="3" maxlength="2000" placeholder="What must be available or demonstrated before downstream stages can begin?"></textarea></label>
-          <label class="wide">Notes<textarea name="notes" rows="2" maxlength="2000" placeholder="Protocol details or links to related work"></textarea></label>
+          
         </div>
-        <fieldset><legend>Prerequisites</legend><p>Choose the earlier stages that must be accepted before this one can start.</p><div id="dependencies" class="dependency-options"></div></fieldset>
+        <fieldset><legend>Prerequisites</legend><p>Choose the earlier stages that must be accepted before this one can be downloaded for execution.</p><div id="dependencies" class="dependency-options"></div></fieldset>
         <div class="actions"><button type="submit" class="primary">Save stage</button><button type="button" class="secondary" id="cancel-stage">Cancel</button><button type="button" class="danger-link" id="delete-stage" hidden>Remove stage</button></div>
       </form>
     </section>
@@ -45,7 +40,7 @@
       <form id="review-form"><label>Review notes and evidence<textarea name="evidence" required maxlength="4000" rows="4" placeholder="Results folder, conditions checked, diagnostics, and conclusion"></textarea></label><div class="actions"><button class="primary" type="submit">Accept stage</button><button class="secondary" id="needs-work" type="button">Needs more work</button><button class="secondary" id="cancel-review" type="button">Cancel</button></div></form>
     </section>
   </section>
-  <p class="storage-note">Stage actions open the standalone tools; automatic result linking and input handoff are not yet connected. Projects are saved in this browser. Export a project JSON to back up your plan and review notes. Simulation files and results are not included yet.</p>
+  <p class="storage-note">Projects and saved simulation packages stay in this browser. Export project JSON to back up the plan and review notes; download each simulation ZIP separately. Result review and upstream input transfer are currently manual.</p>
 </main>
 <footer class="wrap footer">simsForge · Project Designer</footer>
 </body>

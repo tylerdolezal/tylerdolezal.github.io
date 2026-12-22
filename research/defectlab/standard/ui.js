@@ -340,6 +340,6 @@ if(!SF.guided&&!slabLab){
  b.onclick=async()=>{try{
   if(!model)throw Error('Generate a crystal before opening diffusionLab.');
   await DLStore.putDiffusion({data:new File([model.data()],'structure.data',{type:'text/plain'}),metadata:model.metadata,configuration_origin:'crystalLab configuration'});
-  location.href=SF.href('diffusion')+'?handoff=1';
+  location.href=SF.href('diffusion')+(SFStage.valid?'&':'?')+'handoff=1';
  }catch(e){alert(e.message);}};
 }

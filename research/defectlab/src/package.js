@@ -27,7 +27,7 @@ function studyError(p){
  return rs?.validate?.(p)?.join(' ')??'';
 }
 async function build(p,c,submit,execute,exportId,nebRunner,configureSource,bootstrapSource){if(!p?.data||!p.design||!p.compiled?.files?.['main.in']||!p.compiled?.files?.['postprocess.in']||p.compiled.schema_version!==5)throw Error('Return to Simulation Designer and regenerate inputs for this version.');const files=p.compiled.files, names=p.design.potential.manual.files, usesMC=typeof files['mc_plan.json']==='string'; if(!names.every(n=>p.potentialFiles.some(f=>f.name===n&&f.size)))throw Error('Missing potential files');const entries=[],add=(n,v)=>entries.push([c.job_name+'/'+n,v]),json=v=>JSON.stringify(v,null,2)+'\n';
- const studyProblem=studyError(p);
+ if(p.projectStage){add('configuration/project-stage.json',json(p.projectStage));add('results/project-stage.json',json(p.projectStage));}const studyProblem=studyError(p);
  if(studyProblem)throw Error(studyProblem);
  const plannedReplicas=!!p.studySettings&&replicaEligible(p);
  const sgc=root.SFSGCStudy??(typeof module!=='undefined'?require('./sgc-study.js'):null);
@@ -58,7 +58,7 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource,boots
    add('results/conditions/'+cond.id+'/condition.json',json({schema:'simsforge.sgc-condition.v1',mode:matrix.mode,id:cond.id,temperature_K:cond.temperature_K,delta_mu_eV:cond.delta_mu_eV,target_fractions:cond.target_fractions,calibration:cond.calibration,discovery:cond.discovery,initialization:cond.initialization}));
    if(matrix.mode==='known'){
     add('results/conditions/'+cond.id+'/research-study.json',json(cond.researchStudy));
-    add('results/conditions/'+cond.id+'/metadata.json',json({schema:'simsforge.results.v1',exportId:cond.researchStudy.exportId,design:conditionDesign,configuration:p.metadata??{},energy_model,replicas:matrix.replicas}));
+    add('results/conditions/'+cond.id+'/metadata.json',json({schema:'simsforge.results.v1',...(p.projectStage?{projectStage:p.projectStage}:{}),exportId:cond.researchStudy.exportId,design:conditionDesign,configuration:p.metadata??{},energy_model,replicas:matrix.replicas}));
    }
   }
   const presets=root.SFWorkflowPresets??(typeof module!=='undefined'?require('./workflow-presets.js'):null);
@@ -73,7 +73,7 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource,boots
   add('configuration/research-study.json',metadata);
   add('results/research-study.json',metadata);
  }
- if(!matrix)add('results/metadata.json',json({schema:'simsforge.results.v1',exportId:exportId??null,design:p.design,configuration:p.metadata??{},energy_model,neb_plan:files['neb_plan.json']?JSON.parse(files['neb_plan.json']):undefined,replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.20.0",job:c,design:p.design,energy_model}));if(usesMC){
+ if(!matrix)add('results/metadata.json',json({schema:'simsforge.results.v1',...(p.projectStage?{projectStage:p.projectStage}:{}),exportId:exportId??null,design:p.design,configuration:p.metadata??{},energy_model,neb_plan:files['neb_plan.json']?JSON.parse(files['neb_plan.json']):undefined,replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.20.0",job:c,design:p.design,energy_model}));if(usesMC){
  if(p.quickStart)throw Error('Python Monte Carlo export is available in Custom Build only.');
 
  const pure=root.SimsForgeMCPython??(typeof module!=='undefined'?require('./mc-python-assets.js'):null);

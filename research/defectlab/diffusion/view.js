@@ -303,7 +303,7 @@ $('send-neb').onclick=async()=>{
   const id=globalThis.crypto?.randomUUID?.()??('neb-'+Date.now()+'-'+Math.random().toString(36).slice(2));
   const project=io.makeNEBProject(model,routes,{element:$('probe').value,images:$('images').valueAsNumber},id);
   await DLStore.putNEB(project);
-  if(revision===job)location.href='../simulation/index.html?neb='+encodeURIComponent(id);
+  if(revision===job)location.href=window.SFStage?.valid?SFStage.href('simulation/index.html',{neb:true}):'../simulation/index.html?neb='+encodeURIComponent(id);
  }catch(err){if(revision===job)result.textContent=err.message;}
  finally{if(revision===job){saving=false;resetExport();}}
 };

@@ -534,7 +534,7 @@ async function submit(kind){
       setOutputs(false);
       const out=exporter.serialize(model,builtElement,options);
       await window.DLStore.putDiffusion({data:new File([out.data],out.name+'.data',{type:'text/plain'}),metadata:out.metadata,configuration_origin:'polyLab bicrystal'});
-      location.href=new URL('../diffusion/index.html?handoff=1',location.href).href;
+      location.href=window.SFStage?.valid?SFStage.href('diffusion/index.html?handoff=1'):new URL('../diffusion/index.html?handoff=1',location.href).href;
     }else await exporter.download(kind,model,builtElement,options);
   }catch(error){if(stage===latestStage)say(error.message||'Could not export the prepared structure.');}
   finally{if(stage===latestStage)setOutputs(!!model&&!changed);}

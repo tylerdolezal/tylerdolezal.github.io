@@ -128,8 +128,8 @@ async function continueToDesigner(model,element,options){
   }
   const latest=await root.DLStore.get();
   if(current?.id!==latest?.id)throw Error('The active Custom Build project changed. Review it before trying again.');
-  const destination=new URL('../simulation/index.html',location.href);
-  const key='SimsForge:'+new URL('../',location.href).pathname;
+  const context=root.SFStage;context?.assert();context?.setNEB(null);context?.invalidate();const destination=new URL(context?.valid?context.href('simulation/index.html'):'../simulation/index.html',location.href);
+  const key=context?.valid?context.draftKey():'SimsForge:'+new URL('../',location.href).pathname;
   const newId=root.crypto?.randomUUID?.()??('polylab-'+Date.now()+'-'+Math.random().toString(36).slice(2));
   await root.DLStore.put({schema_version:1,id:newId,
     data:new File([out.data],out.name+'.data',{type:'text/plain'}),metadata:out.metadata,
