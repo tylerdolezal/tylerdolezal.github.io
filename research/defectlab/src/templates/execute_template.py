@@ -6,13 +6,23 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import shlex
 import sys
 
 
 BATCH_SCHEMA = 'simsforge.neb-batch.v1'
 
 
-def launch(root, job, env, rel, extra=''):
+def launch(root, job, env, rel, extra='', input_file='sims_file/main.in'):
+    if job.get('execution_interface') == 'python':
+        if extra:
+            raise ValueError('Partition flags require native execution.')
+        n = int(job.get('nodes', 1)) * int(job.get('mpi_processes_per_node', 1))
+        prefix = shlex.split(job['mc_mpi_launcher'].replace('{ranks}', str(n))) if job.get('environment') == 'hpc' or n > 1 else []
+        command = prefix + [sys.executable, str(root/'_execute_impl.py'), '--lammps-worker', str(n), input_file, rel+'/initialize.log']
+        print(shlex.join(command), flush=True)
+        with (root / rel / 'execution.log').open('w', encoding='utf-8') as transcript:
+            return subprocess.call(command, cwd=root, env=env, stdout=transcript, stderr=subprocess.STDOUT)
     command = job['launch_command'] + f' -log {rel}/initialize.log' + extra
     print(command, flush=True)
     with (root / rel / 'execution.log').open('w', encoding='utf-8') as transcript:
@@ -84,7 +94,7 @@ def energy_comparison(root, job, env, manifest, selected=None, aggregate=False):
     settings = manifest['settings']
     command = job['launch_command']
     suffix = ' -in sims_file/main.in'
-    if not command.endswith(suffix):
+    if job.get('execution_interface') != 'python' and not command.endswith(suffix):
         raise ValueError('Unexpected native LAMMPS command.')
     rows = []
     for i, case in enumerate(cases, 1):
@@ -135,8 +145,9 @@ def energy_comparison(root, job, env, manifest, selected=None, aggregate=False):
         print('Energy comparison: '+cid+' '+row['label'], flush=True)
         try:
             out.mkdir(parents=True)
-            case_job = dict(job, launch_command=command[:-len(suffix)]+' -in sims_file/comparison_'+cid+'.in')
-            code = launch(root, case_job, env, rel)
+            case_input = 'sims_file/comparison_'+cid+'.in'
+            case_job = job if job.get('execution_interface') == 'python' else dict(job, launch_command=command[:-len(suffix)]+' -in '+case_input)
+            code = launch(root, case_job, env, rel, input_file=case_input)
             row['returnCode'] = code
             if code:
                 raise ValueError(f'LAMMPS exited with status {code}; inspect execution.log.')
@@ -206,7 +217,33 @@ def energy_comparison(root, job, env, manifest, selected=None, aggregate=False):
     return 0 if count == len(rows) else 2
 
 
+def lammps_worker(args):
+    n, input_file, log_file = args
+    n = int(n)
+    comm = None
+    if n > 1:
+        from mpi4py import MPI
+        comm = MPI.COMM_WORLD
+        if comm.size != n:
+            raise RuntimeError('MPI rank count differs from requested allocation.')
+    from lammps import lammps
+    lmp = None
+    try:
+        lmp = lammps(cmdargs=['-log', log_file], **({'comm': comm} if comm is not None else {}))
+        lmp.file(input_file)
+        lmp.close()
+        lmp = None
+    except BaseException:
+        import traceback
+        traceback.print_exc()
+        if comm is not None:
+            comm.Abort(1)
+        raise
+    return 0
+
 def main():
+    if sys.argv[1:2] == ['--lammps-worker']:
+        return lammps_worker(sys.argv[2:])
     root = Path(__file__).resolve().parent
     job = json.loads((root / 'config.json').read_text(encoding='utf-8'))['job']
     results = root / 'results'

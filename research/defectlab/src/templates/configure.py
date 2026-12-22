@@ -16,6 +16,9 @@ BASE = Path.home() / '.simsforge'
 def job_config():
     return json.loads((ROOT / 'config.json').read_text())['job']
 
+def uses_python():
+    return (ROOT/'sims_file/mc_plan.json').is_file() or job_config().get('execution_interface') == 'python'
+
 def profile_path(name):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', name):
         raise ValueError('Invalid profile name')
@@ -49,7 +52,7 @@ finally:
 
 def check(compute=False):
     job = job_config()
-    mc = (ROOT / 'sims_file/mc_plan.json').is_file()
+    mc = uses_python()
     n = ranks(job)
     errors, notes = [], []
     for rel in ['configuration/structure.data', 'sims_file/main.in']:
@@ -212,7 +215,7 @@ def actual_probe():
                 raise ValueError('Invalid comparison boundary.')
             probe.extend('boundary '+' '.join(bc) if c.startswith('boundary ') else c.replace('configuration/structure.data','configuration/comparison/'+cid+'.data') for c in cmds)
         cmds = probe
-    if mc:
+    if uses_python():
         prefix = shlex.split((job.get('mc_mpi_launcher') or 'mpirun -np {ranks}').replace('{ranks}',str(n))) if job.get('environment')=='hpc' or n>1 else []
         code = '''import json, math, sys, numpy
 n=int(sys.argv[1])
@@ -247,7 +250,7 @@ finally:
             raise ValueError('Unrecognized native command; configure a normal LAMMPS launcher.')
         command=command[:-len(' -in sims_file/main.in')]
         # Require the REPLICA package for NEB via a separate command check.
-        guards=['if "$(is_available(pair_style,'+style+')) == 0" then "quit 2"']
+        guards=['if "$(is_available(pair,'+style+')) == 0" then "quit 2"']
         if 'REPLICA' in required: guards.append('if "$(is_available(command,neb)) == 0" then "quit 2"')
         cmds=guards+['print SIMSFORGE_CAPABILITIES_OK']+cmds
         with tempfile.NamedTemporaryFile(mode='w',dir=ROOT,suffix='.in') as f:
@@ -320,7 +323,7 @@ def verify_managed_install(dest, packages=BUILD_PACKAGES, source_commit=None, re
     if not ((prefix/'bin/lmp').is_file() and (dest/'python/lammps/__init__.py').is_file() and env.is_file()):
         return False
     job=job_config()
-    if (ROOT/'sims_file/mc_plan.json').is_file():
+    if uses_python():
         launcher=(job.get('mc_mpi_launcher') or 'mpirun -np {ranks}').replace('{ranks}','1')
         help_command=shlex.join(shlex.split(launcher)+[str(prefix/'bin/lmp'),'-h'])
     else:
@@ -371,11 +374,11 @@ def build_runtime(policy, setup):
         if not shutil.which(tool): raise ValueError('Build needs '+tool+'; load site compiler/CMake/MPI modules in Job Builder.')
     # Native commands with an absolute executable bypass PATH and cannot use a managed build.
     job=job_config()
-    if (ROOT/'sims_file/mc_plan.json').is_file():
+    if uses_python():
         launcher=shlex.split(job.get('mc_mpi_launcher') or 'mpirun -np {ranks}')[0]
         if not shutil.which(launcher):
             raise ValueError('Selected MPI build environment cannot locate '+launcher+'; refusing to begin compilation.')
-    if not (ROOT/'sims_file/mc_plan.json').is_file():
+    if not uses_python():
         if not any(t=='lmp' for t in shlex.split(job['launch_command'])):
             raise ValueError('Managed native builds require a PATH-resolved lmp command.')
     builds=BASE/'runtimes'
@@ -450,14 +453,14 @@ def module_variants(setup, family, limit=2):
 def python_dependencies(setup):
     job=job_config()
     cmd='sf_python_ready'
-    if (ROOT/'sims_file/mc_plan.json').is_file():
+    if uses_python():
         imports='import numpy'+('; import mpi4py' if ranks(job)>1 else '')
         cmd+=' && python3 -c '+shlex.quote(imports)
     return shell_setup(setup,cmd).returncode==0
 
 def launcher_ready(setup):
     job=job_config()
-    if (ROOT/'sims_file/mc_plan.json').is_file():
+    if uses_python():
         token=shlex.split(job.get('mc_mpi_launcher') or 'mpirun -np {ranks}')[0]
     else:
         token=shlex.split(job['launch_command'])[0]
@@ -494,7 +497,7 @@ def discover_site_runtime(setup, candidate):
                     if lmp in seen or lmp==setup: continue
                     seen.add(lmp)
                     # Importing the wrapper is safe here; initializing LAMMPS occurs only in the MPI probe.
-                    if (ROOT/'sims_file/mc_plan.json').is_file():
+                    if uses_python():
                         if shell_setup(lmp,'python3 -c "import numpy, lammps"').returncode: continue
                     elif not launcher_ready(lmp): continue
                     if probe_count>=12: return build_setup
