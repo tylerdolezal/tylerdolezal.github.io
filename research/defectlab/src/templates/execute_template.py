@@ -1,4 +1,6 @@
 """Run the compiled DefectLab simulation from its package root."""
+import csv
+import math
 import json
 import os
 from pathlib import Path
@@ -75,14 +77,92 @@ def batch(root, job, env, manifest):
     return 0 if accepted == len(paths) else 2
 
 
+def energy_comparison(root, job, env, manifest):
+    cases = manifest['cases']
+    if not 2 <= len(cases) <= 80 or manifest['reference'] != 'C001':
+        raise ValueError('Invalid energy comparison selection.')
+    settings = manifest['settings']
+    command = job['launch_command']
+    suffix = ' -in sims_file/main.in'
+    if not command.endswith(suffix):
+        raise ValueError('Unexpected native LAMMPS command.')
+    rows = []
+    for i, case in enumerate(cases, 1):
+        cid = f'C{i:03}'
+        if case['id'] != cid:
+            raise ValueError('Invalid comparison case ID.')
+        rows.append(dict(id=cid, label=case['label'], counts=case['counts'],
+                         atom_count=case['atom_count'], status='pending'))
+    dest = root / 'results' / 'energy-comparison.json'
+    metadata = json.loads((root / 'results' / 'metadata.json').read_text())
+    doc = dict(schema='simsforge.energy-comparison-results.v1',
+               reference='C001', settings=settings, boundary=manifest['boundary'],
+               energy_model=metadata.get('energy_model'), exportId=metadata.get('exportId'),
+               projectStage=metadata.get('projectStage'), cases=rows)
+
+    def record():
+        ref = rows[0]
+        for row in rows:
+            row['delta_energy_eV'] = (row['energy_eV'] - ref['energy_eV']
+                                      if ref['status'] == row['status'] == 'converged' else None)
+        tmp = dest.with_suffix('.tmp')
+        tmp.write_text(json.dumps(doc, indent=2, allow_nan=False)+'\n', encoding='utf-8')
+        tmp.replace(dest)
+
+    record()
+    for row in rows:
+        cid = row['id']
+        rel = 'results/comparisons/' + cid
+        out = root / rel
+        row['status'] = 'running'
+        record()
+        print('Energy comparison: '+cid+' '+row['label'], flush=True)
+        try:
+            out.mkdir(parents=True)
+            case_job = dict(job, launch_command=command[:-len(suffix)]+' -in sims_file/comparison_'+cid+'.in')
+            code = launch(root, case_job, env, rel)
+            row['returnCode'] = code
+            if code:
+                raise ValueError(f'LAMMPS exited with status {code}; inspect execution.log.')
+            with (out/'energy.csv').open(newline='', encoding='utf-8') as f:
+                measurements = list(csv.DictReader(f))
+            if len(measurements) != 1 or not (out/'final.data').is_file():
+                raise ValueError('Missing or incomplete minimization outputs.')
+            values = {k: float(measurements[0][k]) for k in
+                      ('energy_eV','atoms','force_norm_eV_A','max_force_eV_A','pressure_bar','volume_A3')}
+            if not all(math.isfinite(x) for x in values.values()) or values['atoms'] != row['atom_count'] or values['volume_A3'] <= 0 or min(values['force_norm_eV_A'], values['max_force_eV_A']) < 0:
+                raise ValueError('Invalid energy, forces, volume or atom count.')
+            row.update(values)
+            log = (out/'initialize.log').read_text(errors='replace')
+            stop = re.findall(r'Stopping criterion\s*=\s*([^\r\n]+)', log)
+            row['stopping_criterion'] = stop[-1].strip() if stop else 'not reported'
+            force_ok = values['force_norm_eV_A'] <= settings['ftol']
+            pressure_ok = settings['relax'] != 'iso' or abs(values['pressure_bar']) <= settings['ptol']
+            row['status'] = 'converged' if force_ok and pressure_ok and bool(stop) else 'nonconverged'
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            row['status'] = 'failed'
+            row['error'] = str(e).replace(str(root)+os.sep, '')
+            print(cid+': '+row['error'], file=sys.stderr, flush=True)
+        record()
+    with (root/'results'/'energy-comparison.csv').open('w', newline='', encoding='utf-8') as f:
+        fields = ['id','label','status','atom_count','energy_eV','delta_energy_eV','force_norm_eV_A','max_force_eV_A','pressure_bar','volume_A3','stopping_criterion']
+        writer = csv.DictWriter(f,fieldnames=fields,extrasaction='ignore')
+        writer.writeheader()
+        writer.writerows(rows)
+    count = sum(r['status']=='converged' for r in rows)
+    print(f'{count}/{len(rows)} relaxations passed tolerances. Import results/ in Data Analyzer.')
+    return 0 if count == len(rows) else 2
+
+
 def main():
     root = Path(__file__).resolve().parent
     job = json.loads((root / 'config.json').read_text(encoding='utf-8'))['job']
     results = root / 'results'
     plan_file = root / 'sims_file' / 'neb_plan.json'
     neb = plan_file.is_file()
-    if neb and results.exists() and any(p.name not in {'metadata.json','runtime.json'} for p in results.iterdir()):
-        print('Archive or empty results/ before rerunning NEB.', file=sys.stderr)
+    comparison = root / 'configuration' / 'energy-comparison.json'
+    if (neb or comparison.is_file()) and results.exists() and any(p.name not in {'metadata.json','runtime.json','project-stage.json'} for p in results.iterdir()):
+        print('Archive or empty results/ before rerunning this comparison or NEB batch.', file=sys.stderr)
         return 2
     results.mkdir(exist_ok=True)
     manifest = root / 'configuration' / 'simsforge-project.json'
@@ -90,6 +170,8 @@ def main():
         (results / manifest.name).write_bytes(manifest.read_bytes())
     env = os.environ.copy()
     env['OMP_NUM_THREADS'] = str(job['threads_per_process'])
+    if comparison.is_file():
+        return energy_comparison(root, job, env, json.loads(comparison.read_text(encoding='utf-8')))
     plan = json.loads(plan_file.read_text(encoding='utf-8')) if neb else None
     if plan and plan.get('schema') == BATCH_SCHEMA:
         return batch(root, job, env, plan)

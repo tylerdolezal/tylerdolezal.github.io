@@ -54,6 +54,18 @@ def check(compute=False):
     errors, notes = [], []
     for rel in ['configuration/structure.data', 'sims_file/main.in']:
         if not (ROOT / rel).is_file(): errors.append('Missing '+rel)
+    comparison = ROOT/'configuration/energy-comparison.json'
+    if comparison.is_file():
+        try:
+            cases = json.loads(comparison.read_text())['cases']
+            if not 2 <= len(cases) <= 80: raise ValueError('Invalid comparison case count')
+            for i, case in enumerate(cases, 1):
+                cid = f'C{i:03}'
+                if case['id'] != cid: raise ValueError('Invalid comparison ID')
+                for rel in ['configuration/comparison/'+cid+'.data','sims_file/comparison_'+cid+'.in']:
+                    if not (ROOT/rel).is_file(): errors.append('Missing '+rel)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            errors.append('Invalid energy comparison manifest: '+str(e))
     config = json.loads((ROOT / 'config.json').read_text())
     for name in config.get('design', {}).get('potential', {}).get('manual', {}).get('files', []):
         if not (ROOT / 'potentials' / name).is_file(): errors.append('Missing potential '+name)
@@ -184,6 +196,19 @@ def actual_probe():
     cmds = ['units metal','dimension 3','boundary '+' '.join(boundary),
             'atom_style atomic','read_data configuration/structure.data',
             'include sims_file/potential.mod','run 0']
+    comparison = ROOT/'configuration/energy-comparison.json'
+    if comparison.is_file():
+        cases = json.loads(comparison.read_text())['cases']
+        if mc or not 2 <= len(cases) <= 80:
+            raise ValueError('Invalid comparison preflight.')
+        probe = []
+        for i, case in enumerate(cases, 1):
+            cid = f'C{i:03}'
+            if case['id'] != cid:
+                raise ValueError('Invalid comparison case ID.')
+            if i > 1: probe.append('clear')
+            probe.extend(c.replace('configuration/structure.data','configuration/comparison/'+cid+'.data') for c in cmds)
+        cmds = probe
     if mc:
         prefix = shlex.split((job.get('mc_mpi_launcher') or 'mpirun -np {ranks}').replace('{ranks}',str(n))) if job.get('environment')=='hpc' or n>1 else []
         code = '''import json, math, sys, numpy

@@ -8,9 +8,13 @@ async function importFiles(files) {
   const request = ++turn;
   $('output').hidden = true;
   SFCustomView.clear();
+  SFEnergyView.clear();
   $('status').className = '';
   $('status').textContent = 'Reading results…';
   try {
+    const comparison = await SFEnergyView.discover(files);
+    if(request !== turn)return;
+    if(comparison.length){SFEnergyView.display(comparison);$('status').textContent='Found '+comparison.length+' energy comparison result set(s).';return;}
     const sgc = await SFSGCResults.discover(files);
     const legacy = await SFCustomResults.discoverWithBatches(sgc.remaining);
     const sets = [...sgc.sets, ...await SFReplicaResults.discover(sgc.remaining, legacy)];
@@ -151,6 +155,7 @@ drop.addEventListener('drop', async e => {
     if (request !== turn) return;
     $('output').hidden=true;
     SFCustomView.clear();
+  SFEnergyView.clear();
     $('status').className='error';
     $('status').textContent=error.message || 'Folder drop is unavailable; use Choose results folder.';
   }
