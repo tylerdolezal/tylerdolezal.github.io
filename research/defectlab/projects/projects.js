@@ -1,0 +1,92 @@
+(() => {
+'use strict';
+const SCHEMA='simsforge.project-plan.v1', KEY='simsforge:research-projects:v1';
+const METHODS=['Canonical MC','SGC-MC','GC-MC','C + SGC-MC','C + GC-MC','SGC + GC-MC','C + SGC + GC-MC','Molecular dynamics','MC / MD','Energy minimization','NEB','Data analysis','Other'];
+const STATES=['planned','running','review','rework','accepted'];
+const $=id=>document.getElementById(id), now=()=>new Date().toISOString();
+const uid=()=>globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
+const clone=x=>JSON.parse(JSON.stringify(x));
+function validate(p){
+ if(!p||p.schema!==SCHEMA||typeof p.id!=='string'||!p.id||p.id.length>100||!Array.isArray(p.stages)||p.stages.length>500)throw Error('Invalid project manifest.');
+ const str=(v,n=2000)=>typeof v==='string'&&v.length<=n;
+ const date=v=>str(v,40)&&!Number.isNaN(Date.parse(v));
+ if(!str(p.title,160)||!p.title.trim()||!str(p.objective)||!str(p.chemistry,120)||!str(p.potential,180)||!str(p.temperatures,200)||!str(p.compositions,200)||!date(p.created)||!date(p.updated))throw Error('Invalid project details.');
+ const seen=new Map();
+ for(const s of p.stages){
+  if(!s||!str(s.id,100)||!s.id||seen.has(s.id)||!str(s.title,160)||!s.title.trim()||!METHODS.includes(s.method)||!str(s.configuration,180)||!str(s.conditions,240)||!Number.isInteger(s.replicas)||s.replicas<1||s.replicas>100000||!str(s.criteria)||!str(s.notes)||!STATES.includes(s.status)||!Array.isArray(s.dependencies)||new Set(s.dependencies).size!==s.dependencies.length||s.dependencies.some(d=>!seen.has(d)))throw Error('Invalid stage or dependency order.');
+  const validReview=r=>r&&['accepted','rework'].includes(r.decision)&&str(r.evidence,4000)&&r.evidence.trim()&&date(r.date);if(s.review!==null&&!validReview(s.review))throw Error('Invalid scientific review.');if(!Array.isArray(s.reviewHistory)||s.reviewHistory.some(r=>!validReview(r)))throw Error('Invalid review history.');
+  if(['accepted','rework'].includes(s.status)&&s.review?.decision!==s.status)throw Error('A reviewed stage requires a recorded decision.');
+  if(s.status!=='planned'&&s.dependencies.some(d=>seen.get(d).status!=='accepted'))throw Error('A started stage has an unaccepted prerequisite.');
+  seen.set(s.id,s);
+ }
+ return p;
+}
+function blocked(p,s){return s.dependencies.filter(id=>p.stages.find(x=>x.id===id)?.status!=='accepted')}
+function status(p,s){return blocked(p,s).length?'locked':s.status==='planned'?'ready':s.status}
+function affected(p,id){const ids=new Set([id]);for(const s of p.stages)if(s.dependencies.some(d=>ids.has(d)))ids.add(s.id);return ids}
+function resetStages(p,ids){for(const s of p.stages)if(ids.has(s.id)){s.status='planned';s.review=null}}
+let projects=[],activeId=null,editingProject=null,editingStage=null,reviewing=null,selectedDeps=new Set(),storageError=null,savedRaw=null;
+function read(){try{savedRaw=localStorage.getItem(KEY);const data=JSON.parse(savedRaw||'[]');if(!Array.isArray(data))throw Error('Invalid saved projects.');const ids=new Set();for(const p of data){validate(p);if(ids.has(p.id))throw Error('Duplicate saved project ID.');ids.add(p.id)}projects=data}catch(e){storageError=e.message;projects=[]}}
+function tell(msg,error=false){const el=$('message');el.textContent=msg;el.className=error?'error':'';el.hidden=!msg}
+function save(next){if(storageError)throw Error('Saved projects could not be read. Changes are disabled to protect your existing data.');if(localStorage.getItem(KEY)!==savedRaw)throw Error('Projects changed in another tab. Reload before saving.');next.forEach(validate);const raw=JSON.stringify(next);localStorage.setItem(KEY,raw);savedRaw=raw;projects=next}
+function current(){return projects.find(p=>p.id===activeId)}
+function change(fn,msg){try{const next=clone(projects),p=next.find(p=>p.id===activeId);if(!p)throw Error('No project selected.');fn(p);p.updated=now();save(next);render();if(msg)tell(msg);return true}catch(e){tell(e.message,true);return false}}
+function node(tag,cls,content){const el=document.createElement(tag);if(cls)el.className=cls;if(content!==undefined)el.textContent=content;return el}
+function button(text,cls,fn){const b=node('button',cls,text);b.type='button';b.addEventListener('click',fn);return b}
+function link(text,href){const a=node('a','secondary',text);a.href=href;a.target='_blank';a.rel='noopener';return a}
+function hideEditors(){for(const id of ['project-editor','stage-editor','review-editor'])$(id).hidden=true;editingProject=null;editingStage=null;reviewing=null}
+function openEditor(id){$(id).hidden=false;$(id).scrollIntoView({behavior:'smooth',block:'nearest'})}
+function activeCount(p){return p.stages.filter(s=>s.status==='accepted').length}
+function openProject(id){activeId=id;hideEditors();history.replaceState(null,'',location.pathname+'?project='+encodeURIComponent(id));render();tell('')}
+function goList(){activeId=null;hideEditors();history.replaceState(null,'',location.pathname);render();tell('')}
+function renderList(){
+ const host=$('project-list');host.replaceChildren();host.className='project-list-grid';
+ if(!projects.length){const box=node('article','card empty');box.append(node('h2','','Create your first research project'),node('p','','Define the study, then add research stages and their prerequisites.'),button('+ Create project','primary',()=>editProject(true)));host.append(box);return}
+ for(const p of projects){const box=node('article','card project-tile');box.append(node('h2','',p.title),node('p','',p.chemistry||'Chemistry not specified'));if(p.objective)box.append(node('p','',p.objective.length>160?p.objective.slice(0,157)+'…':p.objective));
+ const bar=progress(p);box.append(bar.label,bar.track);const actions=node('div','actions');actions.append(button('Open project →','primary',()=>openProject(p.id)),button('Export','secondary',()=>download(p)));box.append(actions);host.append(box)}
+}
+function progress(p){const n=activeCount(p),total=p.stages.length,label=node('div','progress-line');label.append(node('span','',n+' of '+total+' stages accepted'),node('strong','',total?Math.round(n/total*100)+'%':'0%'));const track=node('div','progress-track'),fill=node('div','progress-fill');fill.style.width=(total?n/total*100:0)+'%';track.setAttribute('role','progressbar');track.setAttribute('aria-label','Accepted stages');track.setAttribute('aria-valuemin','0');track.setAttribute('aria-valuemax',String(total||1));track.setAttribute('aria-valuenow',String(n));track.append(fill);return{label,track}}
+function renderOverview(p){const host=$('overview');host.replaceChildren();const top=node('div','overview-head'),left=node('div');left.append(node('p','eyebrow','Project overview'),node('h2','',p.title));if(p.objective)left.append(node('p','',p.objective));const actions=node('div','actions');actions.append(button('Edit details','secondary',()=>editProject(false)),button('Export project','secondary',()=>download(p)));top.append(left,actions);host.append(top);const metrics=node('div','metrics');for(const [label,value] of [['Chemistry',p.chemistry],['Potential',p.potential],['Temperatures (K)',p.temperatures],['Compositions',p.compositions]]){const m=node('div','metric');m.append(node('span','',label),node('strong','',value||'Not specified'));metrics.append(m)}host.append(metrics);const bar=progress(p);host.append(bar.label,bar.track)}
+const statusNames={ready:'Ready',locked:'Locked',running:'In progress',review:'Awaiting review',rework:'Needs more work',accepted:'Accepted'};
+const statusIcons={ready:'○',locked:'🔒',running:'◔',review:'◷',rework:'!',accepted:'✓'};
+function renderStages(p){const host=$('stages');host.replaceChildren();
+ if(!p.stages.length){const empty=node('article','card empty');empty.append(node('h3','','No research stages yet'),node('p','','Add your first simulation or analysis task.'),button('+ Add first stage','primary',()=>editStage(null)));host.append(empty);return}
+ p.stages.forEach((s,i)=>{const state=status(p,s),box=node('article','card stage '+state),head=node('div','stage-head');head.append(node('span','stage-index','STAGE '+String(i+1).padStart(2,'0')),node('span','status-chip '+state,statusIcons[state]+' '+statusNames[state]));box.append(head,node('h3','',s.title));const meta=node('ul','stage-meta');meta.append(node('li','stage-type',s.method));if(s.configuration)meta.append(node('li','',s.configuration));if(s.conditions)meta.append(node('li','',s.conditions));meta.append(node('li','',s.replicas+' replica'+(s.replicas===1?'':'s')+' / condition'));box.append(meta);
+ if(s.criteria)box.append(node('p','',s.criteria.length>160?s.criteria.slice(0,157)+'…':s.criteria));
+ if(s.reviewHistory.length){const d=node('details','evidence');d.append(node('summary','','Manual review history ('+s.reviewHistory.length+')'));for(const r of [...s.reviewHistory].reverse()){d.append(node('p','',new Date(r.date).toLocaleString()+' · '+(r.decision==='accepted'?'Accepted':'Needs more work')),node('p','',r.evidence))}box.append(d)}
+ const dep=node('div','dependency-line'),ids=state==='locked'?blocked(p,s):s.dependencies;
+ dep.textContent=ids.length?(state==='locked'?'Waiting for: ':'Prerequisites: ')+ids.map(id=>String(p.stages.findIndex(x=>x.id===id)+1).padStart(2,'0')+' · '+p.stages.find(x=>x.id===id).title).join('; '):'No prerequisites';box.append(dep);
+ const actions=node('div','stage-actions');
+ if(state==='locked'){const b=button('Locked','secondary',()=>{});b.disabled=true;actions.append(b)}
+ if(state==='ready'||state==='rework')actions.append(button(state==='ready'?'Start stage':'Resume stage','primary',()=>transition(s.id,'running')));
+ if(state==='running'){actions.append(link(s.method==='Data analysis'?'Open Data Analyzer ↗':'Open Build ↗',s.method==='Data analysis'?'../analyze/index.html':'../custom/index.html'),button('Results ready','primary',()=>transition(s.id,'review')))}
+ if(state==='review')actions.append(link('Analyze ↗','../analyze/index.html'),button('Review results','primary',()=>openReview(s.id)));
+ if(state==='accepted')actions.append(button('Reopen','secondary',()=>reopen(s.id)));
+ actions.append(button('Edit','text-link',()=>editStage(s.id)));box.append(actions);host.append(box)
+ });
+}
+function render(){const p=current();$('project-list').hidden=!!p;$('project-view').hidden=!p;$('page-title').textContent=p?'Projects / Workspace':'Projects';$('new-project').textContent=p?'All projects':'+ New project';$('new-project').className=p?'secondary':'primary';if(p){renderOverview(p);renderStages(p)}else renderList()}
+function editProject(isNew){hideEditors();editingProject=isNew?'new':activeId;const p=isNew?{}:current(),form=$('project-form');for(const name of ['title','objective','chemistry','potential','temperatures','compositions'])form.elements[name].value=p[name]||'';$('project-editor-title').textContent=isNew?'New project':'Project details';
+ if(isNew&&!current()){$('project-view').hidden=false;$('overview').hidden=true;$('stages').hidden=true;document.querySelector('.section-head').hidden=true}
+ else{$('overview').hidden=false;$('stages').hidden=false;document.querySelector('.section-head').hidden=false}
+ openEditor('project-editor');form.elements.title.focus()}
+function restoreView(){for(const e of [$('overview'),$('stages'),document.querySelector('.section-head')])e.hidden=false}
+$('project-form').addEventListener('submit',e=>{e.preventDefault();const data={};for(const k of ['title','objective','chemistry','potential','temperatures','compositions'])data[k]=e.target.elements[k].value.trim();if(!data.title){tell('Enter a project name.',true);return}
+ if(editingProject==='new'){try{const p={schema:SCHEMA,id:uid(),...data,created:now(),updated:now(),stages:[]};save([...projects,p]);restoreView();openProject(p.id);tell('Project created.')}catch(err){tell(err.message,true)}}else{const p=current(),scientific=['chemistry','potential','temperatures','compositions'].some(k=>p[k]!==data[k]);if(scientific&&p.stages.some(s=>s.status!=='planned')&&!confirm('Changing project-wide scientific settings will reset all stage approvals and progress (review history is retained). Continue?'))return;if(change(p=>{Object.assign(p,data);if(scientific)resetStages(p,new Set(p.stages.map(s=>s.id)))},'Project details saved.'))hideEditors()}
+});
+function editStage(id){hideEditors();const p=current(),s=p.stages.find(x=>x.id===id),form=$('stage-form');editingStage=id||'new';$('stage-editor-title').textContent=s?'Edit research stage':'New research stage';$('delete-stage').hidden=!s;for(const k of ['title','configuration','conditions','criteria','notes'])form.elements[k].value=s?.[k]||'';form.elements.method.value=s?.method||METHODS[0];form.elements.replicas.value=s?.replicas||1;
+ const prior=s?p.stages.slice(0,p.stages.indexOf(s)):p.stages;selectedDeps=new Set(s?.dependencies||[]);const host=$('dependencies');host.replaceChildren();if(!prior.length)host.append(node('span','subtle','No earlier stages.'));for(const [i,d] of prior.entries()){const b=button(String(i+1).padStart(2,'0')+' · '+d.title,'',()=>{if(selectedDeps.has(d.id))selectedDeps.delete(d.id);else selectedDeps.add(d.id);b.setAttribute('aria-pressed',String(selectedDeps.has(d.id)))});b.setAttribute('aria-pressed',String(selectedDeps.has(d.id)));host.append(b)}openEditor('stage-editor');form.elements.title.focus()}
+$('stage-form').addEventListener('submit',e=>{e.preventDefault();const p=current(),form=e.target,old=p.stages.find(x=>x.id===editingStage),data={};for(const k of ['title','method','configuration','conditions','criteria','notes'])data[k]=form.elements[k].value.trim();data.replicas=Number(form.elements.replicas.value);data.dependencies=p.stages.filter(s=>selectedDeps.has(s.id)).map(s=>s.id);if(!data.title){tell('Enter a stage name.',true);return}
+ const changed=old&&Object.keys(data).some(k=>!['title','notes'].includes(k)&&JSON.stringify(old[k])!==JSON.stringify(data[k]));const ids=old?affected(p,old.id):new Set();if(changed&&p.stages.some(s=>ids.has(s.id)&&s.status!=='planned')&&!confirm('Changing this stage will reset its progress and all dependent stage approvals (review history is retained). Continue?'))return;
+ if(change(p=>{if(old){Object.assign(p.stages.find(s=>s.id===old.id),data);if(changed)resetStages(p,ids)}else p.stages.push({id:uid(),...data,status:'planned',review:null,reviewHistory:[]})},old?'Stage updated.':'Stage added.'))hideEditors()
+});
+$('delete-stage').addEventListener('click',()=>{const p=current(),s=p.stages.find(x=>x.id===editingStage);if(!s)return;if(p.stages.some(x=>x.dependencies.includes(s.id))){tell('Remove this stage from its dependent stages before deleting it.',true);return}if(confirm('Remove this stage and its review notes?')&&change(p=>{p.stages=p.stages.filter(x=>x.id!==s.id)},'Stage removed.'))hideEditors()});
+function transition(id,to){const p=current(),s=p.stages.find(x=>x.id===id);if(!s||blocked(p,s).length){tell('Complete prerequisites first.',true);return}if((to==='running'&&!['planned','rework'].includes(s.status))||(to==='review'&&s.status!=='running'))return;hideEditors();change(p=>{const x=p.stages.find(s=>s.id===id);x.status=to;x.review=null},to==='running'?'Stage started. Use the standalone builder or analyzer to work on it.':'Stage ready for manual scientific review.')}
+function openReview(id){const p=current(),s=p.stages.find(x=>x.id===id);if(!s||s.status!=='review'||blocked(p,s).length)return;hideEditors();reviewing=id;$('review-title').textContent='Review · '+s.title;$('review-criteria').textContent=s.criteria?'Acceptance criteria: '+s.criteria:'No explicit acceptance criteria recorded.';$('review-form').elements.evidence.value='';openEditor('review-editor');$('review-form').elements.evidence.focus()}
+function review(decision){const p=current(),s=p.stages.find(x=>x.id===reviewing),evidence=$('review-form').elements.evidence.value.trim();if(!s||s.status!=='review'||blocked(p,s).length)return;if(!evidence){tell('Record the scientific evidence for your decision.',true);$('review-form').elements.evidence.focus();return}if(change(p=>{const x=p.stages.find(s=>s.id===reviewing);x.review={decision,evidence,date:now()};x.reviewHistory.push(x.review);x.status=decision},decision==='accepted'?'Manual review accepted. Dependent stages are now checked for readiness.':'Review recorded. Stage needs more work.'))hideEditors()}
+function reopen(id){const p=current(),ids=affected(p,id),n=p.stages.filter(s=>ids.has(s.id)&&s.id!==id&&s.status!=='planned').length;if(!confirm('Reopen this stage? '+(n?'This will also reset '+n+' downstream stage(s), retaining their review history.':'Dependent stages will be locked until it is accepted again.')))return;hideEditors();change(p=>resetStages(p,ids),'Stage reopened; dependent stages locked.')}
+function download(p){const blob=new Blob([JSON.stringify(p,null,2)+'\n'],{type:'application/json'}),url=URL.createObjectURL(blob),a=node('a');a.href=url;a.download=(p.title.replace(/[^a-z0-9]+/gi,'_').replace(/^_|_$/g,'').slice(0,70)||'simsForge_project')+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+$('import-file').addEventListener('change',async e=>{const file=e.target.files[0];if(!file)return;try{if(file.size>8*1024*1024)throw Error('Project manifest exceeds 8 MB.');const p=validate(JSON.parse(await file.text()));if(projects.some(x=>x.id===p.id))throw Error('This project ID is already saved. Existing work was not overwritten.');save([...projects,p]);restoreView();openProject(p.id);tell('Project imported.')}catch(err){tell(err.message,true)}finally{e.target.value=''}});
+$('import-btn').addEventListener('click',()=>$('import-file').click());$('new-project').addEventListener('click',()=>current()?goList():editProject(true));$('add-stage').addEventListener('click',()=>editStage(null));$('cancel-project').addEventListener('click',()=>{hideEditors();restoreView();render()});$('cancel-stage').addEventListener('click',hideEditors);$('cancel-review').addEventListener('click',hideEditors);$('review-form').addEventListener('submit',e=>{e.preventDefault();review('accepted')});$('needs-work').addEventListener('click',()=>review('rework'));
+read();const requested=new URLSearchParams(location.search).get('project');if(projects.some(p=>p.id===requested))activeId=requested;render();if(storageError)tell('Projects could not be loaded: '+storageError,true);else if(requested&&!current())tell('Project not found in this browser. Import its saved manifest to continue.',true);
+})();
