@@ -3,7 +3,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>simsForge | polyLab</title><link rel="icon" type="image/svg+xml" href="../brand-mark.svg" sizes="any">
 <link rel="stylesheet" href="../quickstart/view.css">
-<link rel="stylesheet" href="view.css?v=lab1">
+<link rel="stylesheet" href="view.css?v=poly-hotfix1">
 <link rel="stylesheet" href="../periodic-table.css?v=lab1">
 <script src="../project-stage.js?v=0212" defer></script><script src="../project-store.js?v=0212" defer></script>
 <script src="core.js" defer></script>
@@ -15,14 +15,14 @@
 <script src="../periodic-table.js?v=lab1" defer></script>
 <script src="../energy/handoff.js?v=0216" defer></script><script src="export.js?v=0216" defer></script>
 <script src="interstitial.js?v=poly-pbc-gb1&amp;brand=1" defer></script>
-<script src="view.js?v=0215-alloy1" defer></script>
+<script src="view.js?v=poly-hotfix1" defer></script>
 <link rel="stylesheet" href="../brand.css?v=1"></head><body>
 <header class="sf-header"><div class="wrap top"><a class="sf-brand" href="../index.html">simsForge</a><a href="../custom/index.html">Custom Build</a></div></header>
 <main class="wrap">
 <section class="hero compact"><p class="eyebrow">Crystal interfaces</p><h1>polyLab</h1><p>Build an FCC, BCC, or HCP bicrystal from a periodic CSL preset or define your own grain boundary.</p></section>
-<div class="poly-modes" role="group" aria-label="Bicrystal builder mode">
+<div class="poly-modes" role="group" aria-label="Bicrystal builder mode"><label for="geometry-mode">Geometry</label><select id="geometry-mode"><option value="catalog">CSL catalog</option><option value="custom">Custom grain boundary</option></select><div hidden>
   <button type="button" class="secondary" data-mode="catalog" aria-pressed="true">CSL catalog</button>
-  <button type="button" class="secondary" data-mode="custom" aria-pressed="false">Custom grain boundary</button>
+  <button type="button" class="secondary" data-mode="custom" aria-pressed="false">Custom grain boundary</button></div>
 </div>
 <p class="notice" id="status" role="status" hidden></p>
 <div class="poly-layout">
@@ -70,11 +70,12 @@
       <form id="cell-form">
         <div class="poly-fields">
           <div class="wide poly-elements">
-            <span id="element-label">Select element</span>
-            <div id="element-table"></div>
-            <label class="element-custom-control"><input type="checkbox" id="allow-custom-element"> Allow custom element–lattice combinations</label>
-            <p id="element-hint" aria-live="polite"></p><label>Periodic table selection role <select id="chem-role"><option value="host">Parent element</option><option value="alloy">Substitutional alloy</option><option value="interstitial">Interstitial species (initially empty)</option></select></label><div id="chem-list"></div><label>Alloy random seed <input id="chem-seed" type="number" step="1" value="42"></label><p>Interstitial species are declared for subsequent GC-MC; use the void search to generate candidate sites.</p>
-            <div id="alternate-lattices" aria-label="Other lattices for this element"></div><select id="element" name="element" hidden aria-hidden="true" tabindex="-1"></select>
+            <h3>Parent element</h3><p class="chem-help">Sets the lattice reference and balances the substitutional composition.</p>
+            <div id="element-table"></div><details class="advanced-material"><summary>Advanced lattice options</summary><label class="element-custom-control"><input type="checkbox" id="allow-custom-element"> Allow custom element–lattice combinations</label></details>
+            <p id="element-hint" aria-live="polite"></p><div id="alternate-lattices"></div><select id="element" name="element" hidden aria-hidden="true" tabindex="-1"></select>
+            <div class="chem-divider"></div><h3>Substitutional alloy</h3><p class="chem-help">Select additional elements. The parent fills the remaining host sites.</p><div id="alloy-table"></div><div id="chem-list"></div>
+            <label>Alloy random seed <input id="chem-seed" type="number" step="1" value="42"></label>
+            <div class="chem-divider"></div><h3>Interstitial species</h3><p class="chem-help">Optional empty atom types for GC-MC. No atoms are inserted by this selection.</p><div id="interstitial-picker"></div><details><summary>Choose any interstitial species</summary><div id="interstitial-table"></div></details>
           </div>
           <label><span id="a-label">Lattice parameter (Å)</span><input id="a" name="a" type="number" step="any" min="2" max="8" required inputmode="decimal"></label>
           <label class="wide" id="axial-field" hidden>Axial ratio, c/a<input id="c-over-a" name="cOverA" type="number" step="any" min="1.4" max="2.0" inputmode="decimal" disabled></label>
@@ -90,6 +91,32 @@
         </div>
         <div class="poly-actions"><button type="submit" class="primary">Update preview</button><button id="reset-cell" type="button" class="secondary">Reset cell</button></div>
       </form>
+    </section>
+    <section class="card poly-sites" aria-labelledby="site-title">
+      <h2 id="site-title">Interstitial sites</h2>
+      <p>Find empty pockets near the nominal grain boundary along y. Compare them with sites inside the grains and with ideal bulk reference cavities. Clearance is the distance to the nearest host atom, not a binding energy or a guaranteed stable position.</p>
+      <form id="site-form">
+        <div class="size-grid site-controls">
+          <label>GB half-width (Å)<input id="site-width" type="number" min="0.1" step="any" required></label>
+          <label>Grid spacing (Å)<input id="site-spacing" type="number" min="0.1" step="any" required></label>
+        </div>
+        <div class="site-controls site-toggles" role="group" aria-label="Site search options">
+          <label><input id="site-ignore-pbc-gb" type="checkbox" aria-describedby="site-scope-help" disabled> Ignore PBC GB</label>
+          <label><input id="site-bulk" type="checkbox" checked> Include grain-interior candidates</label>
+          <label><input id="site-overlay" type="checkbox" checked> Show candidates in the atomic preview</label>
+        </div>
+        <p id="site-scope-help" class="site-source">Limit voids and diffusion paths to the central grain boundary. The cell stays periodic.</p>
+        <label class="site-file">Optional relaxed host snapshot (single LAMMPS dump frame)
+          <input type="file" id="site-dump" accept=".lammpstrj,.dump,.txt"></label>
+        <p id="site-source" class="site-source">Using the current starting geometry. A snapshot is used only for site finding; it does not replace the structure export.</p>
+        <div class="poly-actions">
+          <button type="submit" class="primary" id="site-find">Find interstitial sites</button>
+          <button type="button" class="secondary" id="site-download" disabled>Download site manifest</button>
+          <button type="button" class="secondary" id="site-clear" hidden>Use starting geometry</button>
+        </div>
+      </form>
+      <p id="site-status" role="status" aria-live="polite"></p>
+      <div id="site-results" hidden></div>
     </section>
   </div>
   <div class="preview">
@@ -117,32 +144,6 @@
       <dl id="details"></dl><p id="description"></p>
       <p class="poly-caveat" id="preset-caveat">Periodic boundaries in x, y, and z give two interfaces: one inside the cell and a second across the paired normal faces. <strong>Minimize with your own potential</strong> and check the structure before measuring grain boundary properties.</p>
       <p class="poly-caveat" id="custom-caveat" hidden>This is an <strong>unrelaxed</strong> starting geometry. Free surfaces, box size, and initial overlap cleanup can affect the structure and energy. Do not analyze it as a two-interface periodic grain boundary benchmark.</p>
-    </section>
-    <section class="card poly-info" aria-labelledby="site-title">
-      <h2 id="site-title">Interstitial sites</h2>
-      <p>Find empty pockets near the nominal grain boundary along y. Compare them with sites inside the grains and with ideal bulk reference cavities. Clearance is the distance to the nearest host atom, not a binding energy or a guaranteed stable position.</p>
-      <form id="site-form">
-        <div class="size-grid site-controls">
-          <label>GB half-width (Å)<input id="site-width" type="number" min="0.1" step="any" required></label>
-          <label>Grid spacing (Å)<input id="site-spacing" type="number" min="0.1" step="any" required></label>
-        </div>
-        <div class="site-controls">
-          <label><input id="site-ignore-pbc-gb" type="checkbox" aria-describedby="site-scope-help" disabled> Ignore PBC GB</label>
-          <label><input id="site-bulk" type="checkbox" checked> Include grain-interior candidates</label>
-          <label><input id="site-overlay" type="checkbox" checked> Show candidates in the atomic preview</label>
-        </div>
-        <p id="site-scope-help" class="site-source">Limit voids and diffusion paths to the central grain boundary. The cell stays periodic.</p>
-        <label class="site-file">Optional relaxed host snapshot (single LAMMPS dump frame)
-          <input type="file" id="site-dump" accept=".lammpstrj,.dump,.txt"></label>
-        <p id="site-source" class="site-source">Using the current starting geometry. A snapshot is used only for site finding; it does not replace the structure export.</p>
-        <div class="poly-actions">
-          <button type="submit" class="primary" id="site-find">Find interstitial sites</button>
-          <button type="button" class="secondary" id="site-download" disabled>Download site manifest</button>
-          <button type="button" class="secondary" id="site-clear" hidden>Use starting geometry</button>
-        </div>
-      </form>
-      <p id="site-status" role="status" aria-live="polite"></p>
-      <div id="site-results" hidden></div>
     </section>
     <section class="card poly-export" aria-labelledby="export-title">
       <h2 id="export-title">Export or continue</h2><p>Keep the JSON metadata alongside the LAMMPS data file to retain the boundary definition.</p>

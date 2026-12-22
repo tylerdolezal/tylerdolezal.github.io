@@ -73,3 +73,22 @@
 #element-hint{margin-top:4px;font-size:11px}
 .site-controls label:has(input[type="checkbox"]){display:inline-flex;align-items:center;gap:.4rem}
 .site-controls input[type="checkbox"]{width:1rem;height:1rem;min-height:0;margin:0;padding:0;flex:0 0 1rem;accent-color:#487ba8}
+
+/* polyLab hotfix: match the crystalLab design / preview split. */
+.poly-layout{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+.poly-layout .preview{position:sticky;top:12px;align-self:start}
+.poly-modes{align-items:center}.poly-modes select{width:auto;min-width:200px}
+.poly-elements h3{font-size:15px;margin:10px 0 5px}.chem-help{font-size:12px;color:var(--muted);margin:4px 0 8px}
+.chem-divider{border-top:1px solid var(--line);margin:16px 0}
+.poly-elements .sf-ptable{min-width:0;grid-template-columns:repeat(18,minmax(0,1fr));gap:2px}
+.poly-elements .sf-ptable button{font-size:clamp(8px,1vw,11px);padding:3px 0;min-height:23px}
+.poly-elements details{margin:8px 0;font-size:12px}.poly-elements summary{cursor:pointer;color:var(--muted)}
+.element-custom-control{display:flex;align-items:center;gap:6px}.element-custom-control input{width:16px;height:16px;min-height:0;margin:0}
+.chemrow{display:grid;grid-template-columns:34px minmax(0,1fr) 76px;align-items:center;gap:8px;margin:8px 0}
+.chemrow input[type=range]{padding:0;min-width:0;accent-color:#487ba8}.chemrow input[type=number]{min-width:0;width:100%}
+.chem-actions,#interstitial-picker{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.chem-actions button,#interstitial-picker button{font-size:12px;min-height:30px;padding:4px 9px}
+#interstitial-picker button[aria-pressed=true]{background:var(--accent);border-color:var(--blue)}
+.site-toggles{display:grid;gap:6px}.site-toggles label:has(input){position:relative;display:flex;border:1px solid var(--line);border-radius:7px;padding:9px;cursor:pointer}.site-toggles label:has(input:checked){background:var(--accent);border-color:var(--blue)}.site-toggles label:has(input:disabled){opacity:.55;cursor:default}.site-toggles input[type=checkbox]{position:absolute;opacity:0;width:1px;height:1px}.site-toggles label:has(input:focus-visible){outline:2px solid var(--blue)}
+@media(max-width:850px){.poly-layout{grid-template-columns:1fr}.poly-layout .preview{position:static;display:contents}.controls{display:contents}.poly-catalog{order:0}.poly-dof{order:1}.poly-cell{order:2}.poly-view{order:3}.poly-sites{order:4}.poly-info{order:5}.poly-export{order:6}}
+@media(max-width:480px){.poly-elements .sf-ptable{min-width:420px}}

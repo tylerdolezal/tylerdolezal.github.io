@@ -88,7 +88,7 @@ function setMode(next){
   if(next==='custom'&&!custom){say('The custom grain boundary generator is unavailable. Reload to try again.');return;}
   const parent=activeParent;
   saveDraft();
-  mode=next;
+  mode=next;$('geometry-mode').value=next;
   activeParent=undefined;
   for(const b of modeButtons)b.setAttribute('aria-pressed',String(b.dataset.mode===next));
   $('catalog-title').textContent=inCustom()?'Parent crystal':'Boundary catalog';
@@ -112,25 +112,38 @@ const symbolsByNumber=materials.symbolsByNumber;
 let chemistry={alloy:{},interstitial:[]};
 function renderChem(){
  const list=$('chem-list');list.replaceChildren();
- for(const [symbol,fraction] of Object.entries(chemistry.alloy)){
- const row=E('div'),input=E('input');input.type='number';input.min=0;input.max=100;input.step=.1;input.value=fraction;input.setAttribute('aria-label',symbol+' substitutional at.%');input.onchange=()=>{chemistry.alloy[symbol]=input.valueAsNumber;build();};row.append(E('span',symbol+' at.% '),input);list.append(row);}
- if(chemistry.interstitial.length)list.append(E('p','Empty interstitial types: '+chemistry.interstitial.join(', ')));
+ const controls=new Map(), total=E('p');
+ const sum=()=>Object.values(chemistry.alloy).reduce((a,b)=>a+b,0);
+ const refresh=()=>{for(const [symbol,[slider,num]] of controls){const max=symbol===el.value?100:Math.max(0,Math.round((100-sum()+chemistry.alloy[symbol])*100)/100);slider.max=num.max=max;slider.value=num.value=symbol===el.value?Math.max(0,100-sum()).toFixed(2):chemistry.alloy[symbol];}total.textContent='Substitutional occupancy: '+(100-sum()+sum()).toFixed(2)+'% · '+el.value+' balances the host sites';};
+ for(const symbol of [el.value,...Object.keys(chemistry.alloy)]){
+  const row=E('div');row.className='chemrow';const slider=E('input'),num=E('input');slider.type='range';num.type='number';
+  for(const input of [slider,num]){input.min=0;input.max=100;input.step=.01;input.disabled=symbol===el.value;input.setAttribute('aria-label',symbol+' substitutional at.%');}
+  const adjust=value=>{if(!Number.isFinite(value))return;chemistry.alloy[symbol]=Math.round(Math.max(0,Math.min(Number(slider.max),value))*100)/100;refresh();queueBuild();};
+  slider.oninput=()=>adjust(slider.valueAsNumber);num.onchange=()=>{adjust(num.valueAsNumber);refresh();};
+  controls.set(symbol,[slider,num]);row.append(E('span',symbol+(symbol===el.value?'*':'')),slider,num);list.append(row);
+ }
+ const actions=E('div');actions.className='chem-actions';for(const [label,fn] of [['Reset alloy',()=>{chemistry.alloy={};}],['Equiatomic',()=>{const keys=Object.keys(chemistry.alloy);for(const key of keys)chemistry.alloy[key]=Math.floor(10000/(keys.length+1))/100;}]]){const b=E('button',label);b.type='button';b.className='secondary';b.onclick=()=>{fn();renderChem();refreshElementTable();build();};actions.append(b);}list.append(total,actions);refresh();
+ const quick=$('interstitial-picker');quick.replaceChildren();for(const symbol of [...new Set(['H','He','B','C','N','O',...chemistry.interstitial])]){const b=E('button',symbol);b.type='button';b.className='secondary';b.disabled=symbol===el.value||Object.hasOwn(chemistry.alloy,symbol);b.setAttribute('aria-pressed',String(chemistry.interstitial.includes(symbol)));b.onclick=()=>pickInterstitial(symbol);quick.append(b);}
 }
-function pickChem(symbol){
- const role=$('chem-role').value;
- if(role==='host'){if(symbol!==el.value){delete chemistry.alloy[symbol];chemistry.interstitial=chemistry.interstitial.filter(s=>s!==symbol);el.value=symbol;el.onchange();}return;}
+function pickHost(symbol){
+ if(symbol===el.value)return;delete chemistry.alloy[symbol];chemistry.interstitial=chemistry.interstitial.filter(s=>s!==symbol);el.value=symbol;renderChem();el.onchange();
+}
+function pickAlloy(symbol){
  if(symbol===el.value)return;
- if(role==='alloy'){if(Object.hasOwn(chemistry.alloy,symbol))delete chemistry.alloy[symbol];else{chemistry.alloy[symbol]=10;chemistry.interstitial=chemistry.interstitial.filter(s=>s!==symbol);}}
- else{if(chemistry.interstitial.includes(symbol))chemistry.interstitial=chemistry.interstitial.filter(s=>s!==symbol);else{chemistry.interstitial.push(symbol);delete chemistry.alloy[symbol];}}
+ if(Object.hasOwn(chemistry.alloy,symbol))delete chemistry.alloy[symbol];else{chemistry.alloy[symbol]=Math.max(0,Math.min(10,100-Object.values(chemistry.alloy).reduce((a,b)=>a+b,0)));chemistry.interstitial=chemistry.interstitial.filter(s=>s!==symbol);}
  renderChem();refreshElementTable();build();
 }
-$('chem-role').onchange=()=>refreshElementTable();
+function pickInterstitial(symbol){
+ if(symbol===el.value||Object.hasOwn(chemistry.alloy,symbol))return;
+ if(chemistry.interstitial.includes(symbol))chemistry.interstitial=chemistry.interstitial.filter(s=>s!==symbol);else chemistry.interstitial.push(symbol);
+ renderChem();refreshElementTable();build();
+}
 $('chem-seed').onchange=()=>build();
-const picker=SFPeriodicTable.mount($('element-table'),{id:'periodic-elements',
-  label:'Select element',describedBy:'element-hint',
-  onPick:pickChem
-});
+const picker=SFPeriodicTable.mount($('element-table'),{id:'periodic-elements',label:'Select parent element',describedBy:'element-hint',onPick:pickHost});
 SFPeriodicTable.legend($('element-table'));
+const alloyPicker=SFPeriodicTable.mount($('alloy-table'),{id:'alloy-elements',label:'Select substitutional elements',onPick:pickAlloy});
+SFPeriodicTable.legend($('alloy-table'));
+const interstitialPicker=SFPeriodicTable.mount($('interstitial-table'),{id:'interstitial-elements',label:'Select empty interstitial species',onPick:pickInterstitial});
 function setElementOptions(parent,value){
   const symbols=allowCustom.checked?symbolsByNumber:Object.keys(materials.forParent(parent));
   el.replaceChildren(...symbols.map(symbol=>new Option(symbol,symbol)));
@@ -139,9 +152,11 @@ function setElementOptions(parent,value){
 function refreshElementTable(center=false){
   picker.refresh(symbol=>{
     const info=materials.option(activeParent,symbol,allowCustom.checked);
-    return {selected:symbol===el.value||Object.hasOwn(chemistry.alloy,symbol)||chemistry.interstitial.includes(symbol),disabled:$('chem-role').value==='host'?!info:!materials.option(activeParent,symbol,true),phase:info?.kind,
+    return {selected:symbol===el.value,disabled:!info,phase:info?.kind,
       title:info?.note??'Not a listed '+activeParent+' phase. Enable custom prototypes to use this element.'};
   },{centerOn:center?el.value:null});
+  alloyPicker.refresh(symbol=>({selected:Object.hasOwn(chemistry.alloy,symbol),disabled:symbol===el.value,phase:materials.option(activeParent,symbol)?.kind}));
+  interstitialPicker.refresh(symbol=>({selected:chemistry.interstitial.includes(symbol),disabled:symbol===el.value||Object.hasOwn(chemistry.alloy,symbol)}));
   seed.options[0].textContent=el.value==='Fe'?'Fe reference starter (shifted)':'Shifted interface';
   seed.options[1].textContent=el.value==='Fe'?'Fe mirror starter (unshifted)':'Mirror interface (unshifted)';
   const info=selectedMaterial();
@@ -273,7 +288,10 @@ function describe(){
   note.textContent=inCustom()?'Vectors are unit vectors in each grain’s orthonormal crystal frame, not Miller indices.':preset.description??'';
   canvas.setAttribute('aria-label',`${activeParent} ${preset.title}: ${count} atoms across two grains. ${axes}. Boundary normal +y; z is in-plane depth. ${sampled?'The preview renders a subset; exports contain every atom.':''}`);
 }
+let buildTimer;
+function queueBuild(){markDraft();clearTimeout(buildTimer);buildTimer=setTimeout(()=>{if(form.checkValidity())build();},300);}
 function build(){
+  clearTimeout(buildTimer);
   if(!form.reportValidity())return;
   setOutputs(false);
   try{
@@ -491,14 +509,15 @@ $('site-download').onclick=()=>{
 for(const button of parentButtons)button.onclick=()=>setParent(button.dataset.parent);
 for(const button of modeButtons)button.onclick=()=>setMode(button.dataset.mode);
 for(const name of orientationKeys)form.elements.namedItem(name).disabled=true;
-$('custom-controls').addEventListener('input',markDraft);
-form.addEventListener('input',e=>{if(e.target!==allowCustom)markDraft();});
+$('geometry-mode').onchange=e=>setMode(e.target.value);
+$('custom-controls').addEventListener('input',queueBuild);
+form.addEventListener('input',e=>{if(e.target!==allowCustom&&!e.target.closest('.poly-elements'))queueBuild();});
 form.onsubmit=e=>{e.preventDefault();build();};
 el.onchange=()=>{
   const reference=referenceDefaults(preset?.id);
   setNumber('a',reference?.a??defaultA());
   if(activeParent==='HCP')setNumber('cOverA',reference?.cOverA??defaultAxial());
-  refreshElementTable();
+  renderChem();refreshElementTable();
   if(selectedMaterial()?.kind==='custom'){
     markDraft();
     say('Enter a lattice parameter for this custom prototype, then update the preview.');
@@ -510,7 +529,7 @@ el.onchange=()=>{
 allowCustom.onchange=()=>{
   const previous=el.value;
   setElementOptions(activeParent,previous);
-  if(el.value!==previous)el.onchange();else refreshElementTable();
+  if(el.value!==previous){delete chemistry.alloy[el.value];chemistry.interstitial=chemistry.interstitial.filter(s=>s!==el.value);el.onchange();}else refreshElementTable();
 };
 seed.onchange=()=>build();
 $('reset-cell').onclick=()=>{seed.value='benchmark';setDimensions();build();};
