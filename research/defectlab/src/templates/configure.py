@@ -225,7 +225,8 @@ if n>1:
     comm=MPI.COMM_WORLD
     assert comm.size==n
 from lammps import lammps
-lmp=lammps(cmdargs=['-log','none','-screen','none'], **({'comm':comm} if comm is not None else {}))
+flags=json.loads(sys.argv[4])
+lmp=lammps(cmdargs=['-log','none','-screen','none',*flags], **({'comm':comm} if comm is not None else {}))
 try:
     for p in json.loads(sys.argv[2]):
         assert lmp.has_package(p), 'Missing LAMMPS package '+p
@@ -237,7 +238,7 @@ try:
 finally:
     lmp.close()
 '''
-        cmd=prefix+[sys.executable,'-c',code,str(n),json.dumps(sorted(required)),json.dumps(cmds)]
+        cmd=prefix+[sys.executable,'-c',code,str(n),json.dumps(sorted(required)),json.dumps(cmds),json.dumps(['-partition',f'{n}x1','-plog','none','-pscreen','none'] if 'REPLICA' in required else [])]
         if prefix and not shutil.which(prefix[0]):
             raise ValueError('MPI launcher '+prefix[0]+' is not on PATH in this candidate environment; continuing runtime discovery.')
         print('Runtime probe: '+str(shutil.which(prefix[0]) if prefix else sys.executable)+'; Python: '+sys.executable,flush=True)

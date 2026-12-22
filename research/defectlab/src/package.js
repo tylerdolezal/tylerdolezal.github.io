@@ -83,7 +83,7 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource,boots
   add('configuration/research-study.json',metadata);
   add('results/research-study.json',metadata);
  }
- if(!matrix)add('results/metadata.json',json({schema:'simsforge.results.v1',...(p.projectStage?{projectStage:p.projectStage}:{}),exportId:exportId??null,design:p.design,configuration:p.metadata??{},energy_model,neb_plan:files['neb_plan.json']?JSON.parse(files['neb_plan.json']):undefined,replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.21.7",job:c,design:p.design,energy_model}));if(usesMC){
+ if(!matrix)add('results/metadata.json',json({schema:'simsforge.results.v1',...(p.projectStage?{projectStage:p.projectStage}:{}),exportId:exportId??null,design:p.design,configuration:p.metadata??{},energy_model,neb_plan:files['neb_plan.json']?JSON.parse(files['neb_plan.json']):undefined,replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.21.8",job:c,design:p.design,energy_model}));if(usesMC){
  if(p.quickStart)throw Error('Python Monte Carlo export is available in Custom Build only.');
 
  const pure=root.SimsForgeMCPython??(typeof module!=='undefined'?require('./mc-python-assets.js'):null);
@@ -149,7 +149,7 @@ if __name__ == '__main__':
 
 This archive contains ${nebPlan.paths.length} trial paths from one host. Each path uses the same potential, box and NEB settings, including ${n} images (one MPI rank per image). Paths run sequentially and reuse those MPI ranks. Size scheduler wall time and disk space for the entire batch.
 
-Extract the archive and run \`python3 execute.py\` locally (\`python execute.py\` on Windows), or submit \`submit.sh\` on your cluster. Requires Python 3 and MPI-enabled LAMMPS with REPLICA. Do not launch main.in directly; the runner selects each path and keeps its outputs separate.
+Extract the archive and run \`python3 execute.py\` locally (\`python execute.py\` on Windows), or submit \`submit.sh\` on your cluster. Requires Python 3 and MPI-enabled LAMMPS Python wrapper with REPLICA and compatible mpi4py. Do not launch main.in directly; the runner selects each path and keeps its outputs separate.
 
 Open **one** results/ folder in simsForge → Analyze Results. The manifest results/neb-batch.json tracks all requested paths, including failed or unfinished paths, and each path's directory contains its logs, available image snapshots and energy profile. Force-nonconverged profiles are not verified barriers. The runner continues after individual failures and exits nonzero unless all paths pass the NEB checks. Archive or empty results/ before launching again. Check endpoints and the final mechanism before interpreting potential-energy barriers.
 `);
@@ -157,7 +157,7 @@ Open **one** results/ folder in simsForge → Analyze Results. The manifest resu
  }
  add('README.md',`# ${c.job_name}: climbing-image NEB
 
-Extract the archive and run \`python3 execute.py\` locally (\`python execute.py\` on Windows), or submit \`submit.sh\` on your cluster. Requires Python 3 and MPI-enabled LAMMPS with REPLICA. The job uses ${n} MPI ranks and one rank per image, including endpoints.
+Extract the archive and run \`python3 execute.py\` locally (\`python execute.py\` on Windows), or submit \`submit.sh\` on your cluster. Requires Python 3 and MPI-enabled LAMMPS Python wrapper with REPLICA and compatible mpi4py. The job uses ${n} MPI ranks and one rank per image, including endpoints.
 
 The endpoint replicas first relax independently. LAMMPS then runs an elastic band and a climbing-image phase. The box is fixed, and free axes are padded by 5 Å on both sides. All atoms can relax; no mechanical grips or external fields are applied.
 

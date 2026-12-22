@@ -15,11 +15,11 @@ BATCH_SCHEMA = 'simsforge.neb-batch.v1'
 
 def launch(root, job, env, rel, extra='', input_file='sims_file/main.in'):
     if job.get('execution_interface') == 'python':
-        if extra:
-            raise ValueError('Partition flags require native execution.')
         n = int(job.get('nodes', 1)) * int(job.get('mpi_processes_per_node', 1))
         prefix = shlex.split(job['mc_mpi_launcher'].replace('{ranks}', str(n))) if job.get('environment') == 'hpc' or n > 1 else []
-        command = prefix + [sys.executable, str(root/'_execute_impl.py'), '--lammps-worker', str(n), input_file, rel+'/initialize.log']
+        flags = ['-partition', f'{n}x1'] if (root/'sims_file/neb_plan.json').is_file() else []
+        flags += shlex.split(extra)
+        command = prefix + [sys.executable, str(root/'_execute_impl.py'), '--lammps-worker', str(n), input_file, rel+'/initialize.log', *flags]
         print(shlex.join(command), flush=True)
         with (root / rel / 'execution.log').open('w', encoding='utf-8') as transcript:
             return subprocess.call(command, cwd=root, env=env, stdout=transcript, stderr=subprocess.STDOUT)
@@ -218,10 +218,10 @@ def energy_comparison(root, job, env, manifest, selected=None, aggregate=False):
 
 
 def lammps_worker(args):
-    n, input_file, log_file = args
+    n, input_file, log_file, *flags = args
     n = int(n)
     comm = None
-    if n > 1:
+    if n > 1 or '-partition' in flags:
         from mpi4py import MPI
         comm = MPI.COMM_WORLD
         if comm.size != n:
@@ -229,7 +229,7 @@ def lammps_worker(args):
     from lammps import lammps
     lmp = None
     try:
-        lmp = lammps(cmdargs=['-log', log_file], **({'comm': comm} if comm is not None else {}))
+        lmp = lammps(cmdargs=['-log', log_file, *flags], **({'comm': comm} if comm is not None else {}))
         lmp.file(input_file)
         lmp.close()
         lmp = None
