@@ -17,7 +17,7 @@ function choices(){const m=material();for(const [id,opts] of [['stackPlane',DLGe
 function same(a,b){return JSON.stringify(a.structure)===JSON.stringify(b.structure)&&JSON.stringify(a.boundary)===JSON.stringify(b.boundary)&&a.relax===b.relax&&JSON.stringify(a.metadata?.frozen_atom_ids||[])===JSON.stringify(b.metadata?.frozen_atom_ids||[])&&a.freeze===b.freeze}
 function generateStack(kind){
  const m=material(),G=DLGeometry, mass=G.masses[m.host],sm=G.masses[m.solute];if(!mass||!sm||m.host===m.solute||!(m.a>0&&m.ratio>0))throw Error('Choose distinct elements and positive lattice parameters.');
- const pending=[],get=c=>{const old=[...cases,...pending].find(x=>same(x,c));if(old)return old;c.stackOwned=true;pending.push(c);return c};
+ const pending=[],get=c=>{const old=[...cases,...pending].find(x=>same(x,c));if(old){if(c.presetRepeats&&!old.presetRepeats)old.presetRepeats=c.presetRepeats;if(c.gbModel&&!old.gbModel)old.gbModel=c.gbModel;return old}c.stackOwned=true;pending.push(c);return c};
  const make=(mode,n=5)=>{const g=G.generate({mode,parent:m.parent,a:m.a,ratio:m.ratio,nx:n,ny:n,nz:n,plane:$('stackPlane').value,layers:20,frozen:0,vacuum:15,composition:{[m.host]:100},seed:42});return defaults({presetRepeats:n,label:m.host+' '+(mode==='bulk'?'bulk':$('stackPlane').value+' slab'),structure:E.parse(g.data(),g.metadata),metadata:g.metadata})};
  const bulk=()=>get(make('bulk')),slab=()=>get(make('slab',8));
  const gb=()=>{const g=PolyLabFrame.preset({...PolyLabFrame.presetDefaults(m.parent),presetId:$('stackGB').value,a:m.a,cOverA:m.ratio});return get(defaults({gbModel:g,label:m.host+' '+$('stackGB').value,metadata:g.metadata,structure:{b:Object.fromEntries(['x','y','z'].map((k,i)=>[k,[g.bounds.lo[i],g.bounds.hi[i]]])),types:{1:{element:m.host,mass}},atoms:g.atoms.map((a,i)=>({id:i+1,type:1,p:[a.x,a.y,a.z],image:[0,0,0]}))}}))};
@@ -32,15 +32,16 @@ function generateStack(kind){
  cases.push(...pending);relationships.push(r);stacks.push({id:uid(),name:r.name,ids:used.map(c=>c.uid),kind,relationshipName:r.name,relationship:structuredClone(r),solute:m.solute});render();
 }
 
-function siteOptions(c,kind){
+const siteCache=new WeakMap();
+function siteOptions(c,kind){if(!c)throw Error('Missing clean configuration.');const cached=siteCache.get(c);if(cached&&cached.kind===kind)return cached.options;const save=options=>{siteCache.set(c,{kind,options});return options};
  if(kind==='surface'){
  const n=c.presetRepeats;if(!n)throw Error('Site selection requires the original generated slab.');
  const model={metadata:c.metadata,dims:['x','y','z'].map(k=>c.structure.b[k][1]-c.structure.b[k][0]),atoms:c.structure.atoms.map(a=>({p:a.p,element:c.structure.types[a.type].element,fixed:false}))};
- const sites=SFAdsorption.scan(model,{repeats:[n,n],height_A:1.8,surface:'upper'}).sites,unique=new Map();for(const v of sites)if(!unique.has(v.kind))unique.set(v.kind,{key:v.kind,label:SFAdsorption.labels[v.kind]||v.kind,p:v.position_A});return [...unique.values()];
+ const sites=SFAdsorption.scan(model,{repeats:[n,n],height_A:1.8,surface:'upper'}).sites,unique=new Map();for(const v of sites)if(!unique.has(v.kind))unique.set(v.kind,{key:v.kind,label:SFAdsorption.labels[v.kind]||v.kind,p:v.position_A});return save([...unique.values()]);
  }
- if(!c.gbModel)throw Error('Site selection requires the original generated bicrystal.');
+ if(!c.gbModel)throw Error('Site selection requires the original generated bicrystal. Add a new matching preset to restore its geometry.');
  const sites=PolyLabInterstitial.scan(c.gbModel,{ignorePbcGb:true,bulk:false}).sites,unique=new Map();
- for(const v of sites.sort((a,b)=>b.clearance_A-a.clearance_A)){const key=v.clearance_A.toFixed(2);if(!unique.has(key))unique.set(key,{key,label:'Clearance '+key+' Å',p:v.position_A})}return [...unique.values()];
+ for(const v of sites.sort((a,b)=>b.clearance_A-a.clearance_A)){const key=v.clearance_A.toFixed(2);if(!unique.has(key))unique.set(key,{key,label:'Clearance '+key+' Å',p:v.position_A})}return save([...unique.values()]);
 }
 function referenced(id){return stacks.some(st=>st.ids.includes(id))||relationships.some(r=>['a','b','c','d'].some(k=>r[k]===id)||r.weights?.[id]);}
 function prune(ids){for(const id of ids){const i=cases.findIndex(c=>c.uid===id);if(i>=0&&cases[i].stackOwned&&!referenced(id))cases.splice(i,1)}}
@@ -56,7 +57,7 @@ function changeSite(st,key){
 function drawStacks(){const p=$('stackList');p.replaceChildren();for(const st of stacks){const ids=st.ids.filter(id=>cases.some(c=>c.uid===id));if(!ids.length)continue;const d=node('div',null,p);d.className='case';node('h3',st.name,d);button(d,'Delete stack',()=>deleteStack(st));if(st.relationship&&['adsorption','segregation'].includes(st.kind)){try{const clean=cases.find(c=>c.uid===st.relationship.b),decorated=cases.find(c=>c.uid===st.relationship.a);const opts=siteOptions(clean,st.kind==='adsorption'?'surface':'gb');select(d,'Initial site',opts.map(v=>[v.key,v.label]),decorated?.stackSite||opts[0]?.key,v=>{try{changeSite(st,v)}catch(e){status(e.message,true)}})}catch(e){node('p',e.message,d)}}for(const id of ids){const c=cases.find(x=>x.uid===id);node('p',c.label+' · '+c.structure.atoms.length+' atoms'+(stacks.filter(x=>x.ids.includes(id)).length>1?' · shared reference':''),d)}button(d,'Duplicate configurations',()=>{if(cases.length+ids.length>80)return status('At most 80 structures.',true);const copies=ids.map(id=>({...structuredClone(cases.find(c=>c.uid===id)),uid:uid(),stackOwned:true,label:cases.find(c=>c.uid===id).label+' copy'}));cases.push(...copies);const map=Object.fromEntries(ids.map((id,i)=>[id,copies[i].uid]));const r=st.relationship?structuredClone(st.relationship):null;if(r){r.name+=' copy';for(const k of ['a','b','c','d'])if(r[k])r[k]=map[r[k]];relationships.push(r)}stacks.push({id:uid(),name:st.name+' copy',ids:copies.map(c=>c.uid),kind:st.kind,solute:st.solute,relationship:r?structuredClone(r):null});render()})}}
 for(const [id,def] of [['stackHost','Fe'],['stackSolute','O']]){for(const e of Object.keys(DLGeometry.masses)){const o=node('option',e,$(id));o.value=e}$(id).value=def;$(id).onchange=persist}
 $('stackParent').onchange=()=>{choices();persist()};for(const id of ['stackA','stackRatio','stackPlane','stackGB','stackSite'])$(id).onchange=persist;
-for(const b of document.querySelectorAll('[data-stack]'))b.onclick=()=>{try{generateStack(b.dataset.stack)}catch(e){status(e.message,true)}};choices();
+for(const b of document.querySelectorAll('[data-stack]'))b.onclick=()=>{const msg=$('stackStatus');msg.className='muted';msg.textContent='Generating '+b.textContent.replace('＋','').trim()+'…';b.disabled=true;setTimeout(()=>{try{generateStack(b.dataset.stack);msg.textContent='Stack added successfully.'}catch(e){msg.className='error';msg.textContent=e.message;status(e.message,true)}finally{b.disabled=false}},20)};choices();
 
 function render(){
  drawStacks();
