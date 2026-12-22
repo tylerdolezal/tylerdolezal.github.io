@@ -45,7 +45,7 @@ function stationarity(rows){
  });
  return {method:'Heuristic: last three fifths energy block mean range ≤1 meV/atom; last two fifths acceptance difference ≤2 percentage points and nonzero acceptance',energyTolerance_eV_per_atom:tolerance,records,pass:records.length>0&&records.every(r=>r.pass)};
 }
-function lineChart(title,units,lines,mean,{bounded=null,xBounds=null,zero=false,xLabel='Attempted MC moves',yLabel=null,exportName='plot',note='',groups=[]}={}){
+function lineChart(title,units,lines,mean,{bounded=null,xBounds=null,zero=false,xLabel='Attempted MC moves',yLabel=null,exportName='plot',note='',groups=[],breakMissing=false}={}){
  const fig=make('figure',null,'ra-chart'),head=make('div',null,'ra-chart-head');
  head.append(make('figcaption',title));fig.append(head);
  const all=lines.flatMap(l=>l.points).concat(groups.flatMap(g=>g.points.flatMap(p=>p.n>1?[{x:p.x,y:p.mean-p.sd},{x:p.x,y:p.mean+p.sd}]:[{x:p.x,y:p.mean}]))).concat(mean.flatMap(p=>p.n>1?[{x:p.x,y:p.mean-p.sd},{x:p.x,y:p.mean+p.sd}]:[{x:p.x,y:p.mean}])).filter(p=>Number.isFinite(p.y)&&Number.isFinite(p.x));
@@ -66,6 +66,7 @@ function lineChart(title,units,lines,mean,{bounded=null,xBounds=null,zero=false,
  if(clipped)s.append(A.text((left+right)/2,H+9,'Uncertainty clipped to physical bounds','middle',{style:'font-family:system-ui,sans-serif;font-size:12px;fill:#536575'}));
  const xy=(x,y)=>px(x).toFixed(2)+','+py(y).toFixed(2);
  const poly=(p,color,width)=>svgNode('polyline',{points:p.map(t=>xy(t.x,t.y)).join(' '),fill:'none',stroke:color,'stroke-width':width,'stroke-linecap':'round','stroke-linejoin':'round'});
+ const split=(points,pred)=>{const parts=[];let block=[];for(const p of points){if(pred(p))block.push(p);else if(block.length){parts.push(block);block=[];}}if(block.length)parts.push(block);return parts;};
  const subsets=[];let block=[];
  // Do not connect a standard deviation band across points with n<2.
  for(const p of mean){if(p.n>1)block.push(p);else{if(block.length)subsets.push(block);block=[];}}if(block.length)subsets.push(block);
@@ -74,16 +75,18 @@ function lineChart(title,units,lines,mean,{bounded=null,xBounds=null,zero=false,
   else s.append(svgNode('line',{x1:px(b[0].x),x2:px(b[0].x),y1:py(b[0].mean-b[0].sd),y2:py(b[0].mean+b[0].sd),stroke:'#267d83','stroke-opacity':.5,'stroke-width':3}));
  }
  for(const [i,l] of lines.entries()){
-  const p=l.points.filter(p=>Number.isFinite(p.y)),color=l.color||(lines.length===1&&mean.length===0?'#267d83':palette[i%palette.length]);
-  if(p.length>1){const line=poly(p,color,1.15);line.setAttribute('opacity',l.opacity??1);line.append(svgNode('title',{},l.label));s.append(line);}
-  if(p.length===1)s.append(svgNode('circle',{cx:px(p[0].x),cy:py(p[0].y),r:3.2,fill:color}));
+  const color=l.color||(lines.length===1&&mean.length===0?'#267d83':palette[i%palette.length]);
+  for(const p of breakMissing?split(l.points,p=>Number.isFinite(p.y)):[l.points.filter(p=>Number.isFinite(p.y))]){
+   if(p.length>1){const line=poly(p,color,1.15);line.setAttribute('opacity',l.opacity??1);line.append(svgNode('title',{},l.label));s.append(line);}
+   if(p.length===1)s.append(svgNode('circle',{cx:px(p[0].x),cy:py(p[0].y),r:3.2,fill:color}));
+  }
  }
  for(const g of groups){
   const p=g.points.filter(p=>p.n),bands=[];let b=[];
-  for(const q of p){if(q.n>1)b.push(q);else if(b.length){bands.push(b);b=[];}}if(b.length)bands.push(b);
+  for(const q of breakMissing?g.points:p){if(q.n>1)b.push(q);else if(b.length){bands.push(b);b=[];}}if(b.length)bands.push(b);
   for(const a of bands)if(!g.scatter&&a.length>1)s.append(svgNode('polygon',{points:a.map(q=>xy(q.x,q.mean+q.sd)).concat([...a].reverse().map(q=>xy(q.x,q.mean-q.sd))).join(' '),fill:g.color,'fill-opacity':.12}));
   if(g.scatter){for(const q of p){if(q.n>1&&q.sd!==null){s.append(svgNode('line',{x1:px(q.x),x2:px(q.x),y1:py(q.mean-q.sd),y2:py(q.mean+q.sd),stroke:g.color,'stroke-width':2}));for(const v of [q.mean-q.sd,q.mean+q.sd])s.append(svgNode('line',{x1:px(q.x)-4,x2:px(q.x)+4,y1:py(v),y2:py(v),stroke:g.color,'stroke-width':2}));}const dot=svgNode('circle',{cx:px(q.x),cy:py(q.mean),r:4.5,fill:g.color});dot.append(svgNode('title',{},g.label+' · '+plus(q)+' · N='+q.n));s.append(dot);}}
-  else if(p.length>1)s.append(poly(p.map(q=>({x:q.x,y:q.mean})),g.color,2.8));else if(p.length)s.append(svgNode('circle',{cx:px(p[0].x),cy:py(p[0].mean),r:4,fill:g.color}));
+  else for(const seg of breakMissing?split(g.points,q=>q.n>0):[p]){if(seg.length>1)s.append(poly(seg.map(q=>({x:q.x,y:q.mean})),g.color,2.8));else if(seg.length)s.append(svgNode('circle',{cx:px(seg[0].x),cy:py(seg[0].mean),r:4,fill:g.color}));}
  }
  if(mean.length){
   const p=mean.filter(p=>p.n).map(p=>({x:p.x,y:p.mean}));
@@ -161,11 +164,17 @@ function csroPanel(data,selection,into){
  const tileCSRO=tile('Chemical Short-Range Order','Warren–Cowley parameters · evolution and final states','◇','#527f9b');
  const panel=tileCSRO.body;panel.className='ra-csro';into.append(tileCSRO.d);
  panel.append(make('p','Negative unlike-pair α indicates preferential unlike neighbors; zero is the random-mixing reference.'));
- if(verified.some(r=>Object.keys(r.result.summary?.interstitial_site_counts??{}).length)){panel.append(make('p','Host-shell CSRO is not valid for mixed host and interstitial site families. Sublattice-resolved CSRO will be added separately.','ra-muted'));return;}
+ const info=g.ctx?.meta?.configuration?.interstitials??null;
+ const mixed=!!info&&Number.isSafeInteger(info.host_atom_count)&&info.host_atom_count<Math.max(0,...verified.map(r=>r.result.summary?.atom_count??0));
+ const reportsMixed=verified.some(r=>Object.keys(r.result.summary?.interstitial_site_counts??{}).length||r.result.summary?.interstitial_type!=null);
+ if(verified.some(r=>r.result.summary?.interstitial_type!=null)||(reportsMixed||mixed||info)&&(!info||info.schema!=='simsforge.crystal-interstitials.v1'||!info.grid||!Number.isSafeInteger(info.host_atom_count)||info.host_atom_count<=0||verified.some(r=>info.host_atom_count>r.result.summary.atom_count))){panel.append(make('p','Sublattice-resolved CSRO needs the original crystalLab site-grid metadata. Import the complete results folder, including metadata.json. Arbitrary insertion-site catalogs are not supported.','ra-muted'));return;}
+ const families=mixed?['host','oct','tet']:['host'];
+ const names={host:'Substitutional → substitutional',oct:'Octahedral → substitutional',tet:'Tetrahedral → substitutional'};
+ if(mixed)panel.append(make('p','Each interstitial is the central atom; neighbors and random-mixing concentrations are counted only on the host lattice. Occupied octahedral and tetrahedral sites are resolved independently in each snapshot. These sublattice-specific results are included in the analysis ZIP, not the legacy CSRO Knowledge Library records.','ra-muted'));
  if(!available.length){panel.append(make('p','No verified stage structures or snapshots are available. Import the complete results folder, including mc_'+g.stage+'/end.data or snapshot_*.dump.','ra-muted'));return;}
  if(system.geometry&&system.geometry!=='bulk'){panel.append(make('p','Bulk shell CSRO is not enabled for this geometry. A grain boundary, surface, defect or multiphase structure needs a spatially resolved method.','ra-muted'));return;}
  if(Array.isArray(system.boundary)&&system.boundary.join(' ')!=='p p p'){panel.append(make('p','Bulk shell CSRO requires periodic boundaries in all three directions.','ra-muted'));return;}
- const tools=make('div',null,'ra-controls'), shell=select('Neighbor shell',[[1,'1st shell'],[2,'2nd shell'],[3,'3rd shell']],1);
+ const tools=make('div',null,'ra-controls'), shell=select('Neighbor shell',[[1,'1st shell'],[2,'2nd shell'],[3,'3rd shell'],['all','All three shells']],1);
  const parent=select('Parent lattice',[['','Choose lattice'],['FCC','FCC'],['BCC','BCC']],system.parent||'');
  const alatLabel=make('label','Lattice parameter override (Å)','ra-field'),alat=make('input');alat.type='number';alat.min='0.01';alat.step='any';alat.placeholder='Auto from snapshot';alatLabel.append(alat);
  const mode=select('Structures',[['final','Final states'],['all','Final + evolution']],'all');
@@ -173,7 +182,7 @@ function csroPanel(data,selection,into){
  stop.hidden=true;const status=make('p','','ra-muted'),output=make('div');
  tools.append(shell.l,parent.l,alatLabel,mode.l,run,stop);panel.append(tools,status,output);
  let calculatedSettings=null;
- const files=byRow.flatMap(({row,frames})=>frames.map(f=>({...f,id:row.id,periodic:Array.isArray(system.boundary)&&system.boundary.join(' ')==='p p p',expected:row.result.populationAt?row.result.populationAt(f.attempt):row.result.summary.type_populations_final})));
+ const files=byRow.flatMap(({row,frames})=>frames.map(f=>({...f,id:row.id,periodic:Array.isArray(system.boundary)&&system.boundary.join(' ')==='p p p',expected:row.result.populationAt?row.result.populationAt(f.attempt):row.result.summary.type_populations_final,expectedFamilies:f.final?row.result.summary.interstitial_occupancy_final??null:null})));
  const finalNum=files.filter(f=>f.final).length;
  status.textContent=finalNum+' verified stage-end structure'+(finalNum===1?'':'s')+' · '+files.filter(f=>!f.final).length+' earlier snapshot'+(files.filter(f=>!f.final).length===1?'':'s')+' available. Shell distances must match the selected parent within ±5%.';
  let activeToken=0;
@@ -181,41 +190,55 @@ function csroPanel(data,selection,into){
   if(!['FCC','BCC'].includes(parent.s.value)||(alat.value!==''&&!((alat.value===''?null:Number(alat.value))>0))){status.textContent='Choose the parent lattice and leave the override blank for automatic inference, or enter a positive value.';return;}
   const tasks=files.filter(f=>mode.s.value==='all'||f.final);
   if(!tasks.length){status.textContent='No stage-end structure was saved. Choose Final + evolution for the available snapshots.';return;}
-  calculatedSettings={parent:parent.s.value,latticeParameterA:(alat.value===''?null:Number(alat.value)),nominalLatticeParameterA:system.latticeParameterA??null,latticeParameterMode:alat.value===''?'snapshot_volume':'manual',shell:Number(shell.s.value),mode:mode.s.value};
+  const shells=shell.s.value==='all'?[1,2,3]:[Number(shell.s.value)];
+  calculatedSettings={parent:parent.s.value,latticeParameterA:(alat.value===''?null:Number(alat.value)),nominalLatticeParameterA:system.latticeParameterA??null,latticeParameterMode:alat.value===''?(mixed?'snapshot_host_volume':'snapshot_volume'):'manual',shell:shells.length===1?shells[0]:null,shells,centralFamilies:families,neighborFamily:'host',normalization:'host_site_fraction',hostAtomCount:info?.host_atom_count??null,mode:mode.s.value};
   const key=JSON.stringify([g.base,g.stage,selection.map(r=>r.id),parent.s.value,(alat.value===''?null:Number(alat.value)),shell.s.value,mode.s.value]);
-  if(cache.has(key)){renderFrames(cache.get(key),Number(shell.s.value),output);status.textContent='Loaded cached CSRO calculations for these structures.';return;}
+  if(cache.has(key)){renderAll(cache.get(key),output);status.textContent='Loaded cached CSRO calculations for these structures.';return;}
   worker?.terminate();worker=null;output.replaceChildren();delete output.analysisProvenance;run.disabled=true;stop.hidden=false;
   const token=++activeToken,gen=generation,results=[];
-  const currentShell=Number(shell.s.value);
-  try{worker=new Worker('csro-worker.js?v=0194-csro');}catch(e){status.textContent='Browser worker could not start: '+e.message;run.disabled=false;stop.hidden=true;return;}
+  try{worker=new Worker('csro-worker.js?v=0215');}catch(e){status.textContent='Browser worker could not start: '+e.message;run.disabled=false;stop.hidden=true;return;}
   status.textContent='Calculating '+tasks.length+' structures…';
   worker.onmessage=e=>{
    if(token!==activeToken||gen!==generation||!panel.isConnected)return;
    const m=e.data;
-   if(m.type==='frame'){results.push(m);status.textContent='Analyzed '+m.done+' of '+m.total+' structures.';}
-   if(m.type==='done'){worker?.terminate();worker=null;run.disabled=false;stop.hidden=true;cache.set(key,results);status.textContent=results.filter(x=>x.result).length+' of '+results.length+' structures validated.';renderFrames(results,currentShell,output);}
+   if(m.type==='frame'){results.push(m);status.textContent='Analyzed '+m.done+' of '+m.total+' structure / shell / sublattice combinations.';}
+   if(m.type==='done'){worker?.terminate();worker=null;run.disabled=false;stop.hidden=true;cache.set(key,results);status.textContent=results.filter(x=>x.result&&!x.result.empty).length+' validated calculations · '+results.filter(x=>x.result?.empty).length+' empty central sublattices · '+results.filter(x=>x.error).length+' rejected.';renderAll(results,output);}
   };
   worker.onerror=e=>{if(gen!==generation||token!==activeToken)return;worker?.terminate();worker=null;run.disabled=false;stop.hidden=true;status.textContent='CSRO worker failed: '+(e.message||'Could not process snapshots.');};
-  worker.postMessage({tasks,parent:parent.s.value,a:(alat.value===''?null:Number(alat.value)),shell:currentShell});
+  worker.postMessage({tasks,parent:parent.s.value,a:(alat.value===''?null:Number(alat.value)),shells,families,info:mixed?info:null});
  }
- function renderFrames(frames,sh,output){
-  output.replaceChildren();
-  output.analysisProvenance={...calculatedSettings,frames:frames.map(f=>({replica:f.id,attempt:f.attempt,final:f.final,latticeParameterA:f.result?.latticeParameterA??null,inferredLatticeParameterA:f.result?.inferredLatticeParameterA??null,error:f.error??null}))};output.classList.add('ra-csro-output');
-  const good=frames.filter(f=>f.result),errors=frames.filter(f=>f.error),finals=good.filter(f=>f.final);
+ function renderAll(frames,output){
+  output.replaceChildren();output.classList.add('ra-csro-output');
+  output.analysisProvenance={...calculatedSettings,frames:frames.map(f=>({replica:f.id,attempt:f.attempt,final:f.final,shell:f.shell,centralFamily:f.family,neighborFamily:'host',empty:f.result?.empty??false,hostAtomCount:f.result?.hostCount??null,coordination:f.result?.coordination??null,radiusA:f.result?.radius??null,latticeParameterA:f.result?.latticeParameterA??null,inferredLatticeParameterA:f.result?.inferredLatticeParameterA??null,error:f.error??null}))};
+  for(const sh of calculatedSettings.shells)for(const family of families){
+   const set=frames.filter(f=>f.shell===sh&&f.family===family);
+   if(set.every(f=>f.result?.empty)){output.append(make('p',names[family]+' · shell '+sh+': no occupied central sites in these snapshots; α is undefined.','ra-muted'));continue;}
+   const section=make('div',null,'ra-panel');
+   section.append(heading(names[family]+' · shell '+sh,'Host-neighbor coordination and composition are evaluated separately for this central-site family.'));
+   output.append(section);renderFrames(set,sh,family,section);
+  }
+ }
+ function renderFrames(frames,sh,family,output){
+  const tag='csro_'+(mixed?family+'_':'')+'shell_'+sh;
+  const good=frames.filter(f=>f.result&&!f.result.empty),errors=frames.filter(f=>f.error),finals=good.filter(f=>f.final),empty=frames.filter(f=>f.result?.empty);
+  if(empty.length)output.append(make('p',empty.length+' snapshots have no occupied central sites in this family; α is undefined there.','ra-muted'));
   if(!good.length)output.append(make('p','No saved structure passed the shell validation.','warn'));
   if(good.length){
    const parameters=good.map(f=>f.result.latticeParameterA),min=Math.min(...parameters),max=Math.max(...parameters);
-   output.append(make('p','Lattice parameter used: '+min.toFixed(5)+(max-min>1e-8?'–'+max.toFixed(5):'')+' Å · '+(calculatedSettings.latticeParameterMode==='manual'?'manual override':'inferred independently from each snapshot volume')+'.','ra-muted'));
+   output.append(make('p','Lattice parameter used: '+min.toFixed(5)+(max-min>1e-8?'–'+max.toFixed(5):'')+' Å · '+(calculatedSettings.latticeParameterMode==='manual'?'manual override':'inferred independently from each snapshot volume and host atom count')+' · '+good[0].result.coordination+' host neighbors per center.','ra-muted'));
    const species=[...new Set(good.flatMap(f=>f.result.species))].sort((a,b)=>a-b),labels=species.map(t=>label(system,t)),pair=(f,i,j)=>{
-    const a=f.result.species.indexOf(species[i]),b=f.result.species.indexOf(species[j]);return a>=0&&b>=0?f.result.alpha[a][b]:NaN;
+    if(!f.result||f.result.empty)return NaN;
+    const a=f.result.species.indexOf(species[i]),b=f.result.species.indexOf(species[j]);const v=a>=0&&b>=0?f.result.alpha[a]?.[b]:null;return Number.isFinite(v)?v:NaN;
    };
+   const centers=new Set(good.flatMap(f=>f.result.centralSpecies)),neighbors=new Set(good.flatMap(f=>f.result.neighborSpecies));
+   const pairList=species.flatMap((t,i)=>centers.has(t)?species.flatMap((u,j)=>neighbors.has(u)&&(family!=='host'||i<=j)?[{i,j,name:labels[i]+(family==='host'?' – ':' → ')+labels[j]}]:[]):[]);
    if(finals.length){
     const finalWrap=make('div',null,'ra-csro-final');
-    finalWrap.append(heading('Final-state CSRO · shell '+sh,'Mean ± sample standard deviation across '+finals.length+' verified final '+(finals.length===1?'structure':'structures')+'. Each unique pair is shown once.'));
-    const pairs=species.flatMap((_,i)=>species.slice(i).map((_,k)=>({i,j:i+k,name:labels[i]+' – '+labels[i+k]})));
+    finalWrap.append(heading('Final-state CSRO · shell '+sh,'Mean ± sample standard deviation across '+finals.length+' verified final '+(finals.length===1?'structure':'structures')+'. '+(family==='host'?'Each reciprocal pair is shown once.':'The interstitial is always the central species.')));
+    const pairs=pairList;
     const records=pairs.map(p=>({...p,values:finals.map(f=>({id:f.id,y:pair(f,p.i,p.j)})).filter(v=>Number.isFinite(v.y))}));
     const K=window.SFKnowledge;
-    if(K)K.saveQuiet(K.csro({...data,rows:verified},{...calculatedSettings,finalLatticeParameters:finals.map(f=>({replica:f.id,latticeParameterA:f.result.latticeParameterA,inferredLatticeParameterA:f.result.inferredLatticeParameterA}))},records.map(p=>({pair:[species[p.i],species[p.j]],values:p.values,statistics:R.stats(p.values.map(v=>v.y))}))));
+    if(K&&!mixed)K.saveQuiet(K.csro({...data,rows:verified},{...calculatedSettings,shell:sh,finalLatticeParameters:finals.map(f=>({replica:f.id,latticeParameterA:f.result.latticeParameterA,inferredLatticeParameterA:f.result.inferredLatticeParameterA}))},records.map(p=>({pair:[species[p.i],species[p.j]],values:p.values,statistics:R.stats(p.values.map(v=>v.y))}))));
     const values=records.flatMap(p=>{const st=R.stats(p.values.map(v=>v.y));return p.values.map(v=>v.y).concat(st.n?[st.mean-(st.sd??0),st.mean+(st.sd??0)]:[]);});
     const axis=A.axis(Math.min(0,...values),Math.max(0,...values),{includeZero:true,target:10}),lo=axis.min,hi=axis.max;
     const L=Math.ceil(48+Math.max(...axis.ticks.map(v=>A.widthOf(A.tick(v,axis))))),pairWidth=Math.ceil(Math.max(76,...records.map(p=>A.widthOf(p.name)+16)));
@@ -230,11 +253,11 @@ function csroPanel(data,selection,into){
      svg.append(A.text(x(i),B+23,p.name));
     });
     svg.append(A.text(18,(T+B)/2,'Warren–Cowley α','middle',{transform:'rotate(-90 18 '+((T+B)/2)+')'}),A.text((L+W-24)/2,H-12,'Species pair'));
-    const fig=make('figure',null,'ra-chart');fig.style.overflowX='auto';fig.append(svg,make('p','Mean ± sample SD. Individual replica values are retained in the CSV.','ra-muted'),button('SVG',()=>save('csro_shell_'+sh+'_final.svg',new XMLSerializer().serializeToString(svg),'image/svg+xml')));
+    const fig=make('figure',null,'ra-chart');fig.style.overflowX='auto';fig.append(svg,make('p','Mean ± sample SD. Individual replica values are retained in the CSV.','ra-muted'),button('SVG',()=>save(tag+'_final.svg',new XMLSerializer().serializeToString(svg),'image/svg+xml')));
     finalWrap.append(fig);
     output.append(finalWrap);
    }else output.append(make('p','No verified stage-end structure passed validation; final-state statistics are withheld.','warn'));
-   const pairs=species.flatMap((_,i)=>species.slice(i).map((_,k)=>[i+':'+(i+k),labels[i]+' – '+labels[i+k]]));
+   const pairs=pairList.map(p=>[p.i+':'+p.j,p.name]);
    const active=new Set(pairs.map(p=>p[0])),legend=make('div',null,'ra-controls');
    const colors=pairs.map((_,i)=>'hsl('+((i*137.508+195)%360)+' 42% 43%)');
    pairs.forEach(([key,name],i)=>{const b=button(name,()=>{if(active.has(key))active.delete(key);else active.add(key);b.setAttribute('aria-pressed',String(active.has(key)));b.style.opacity=active.has(key)?'1':'.45';draw();});b.style.borderBottom='3px solid '+colors[i];b.setAttribute('aria-pressed','true');legend.append(b);});
@@ -243,26 +266,26 @@ function csroPanel(data,selection,into){
     for(const [k,[key,name]] of pairs.entries()){
      if(!active.has(key))continue;
      const [i,j]=key.split(':').map(Number),by=new Map();
-     for(const f of good){if(!by.has(f.id))by.set(f.id,[]);by.get(f.id).push({x:f.attempt,y:pair(f,i,j)});}
+     for(const f of frames){if(!by.has(f.id))by.set(f.id,[]);by.get(f.id).push({x:f.attempt,y:pair(f,i,j)});}
      for(const [id,points] of by)lines.push({label:name+' · '+id,color:colors[k],opacity:.25,points:points.sort((a,b)=>a.x-b.x)});
-     const xs=[...new Set(good.map(f=>f.attempt))].sort((a,b)=>a-b);
+     const xs=[...new Set(frames.map(f=>f.attempt))].sort((a,b)=>a-b);
      means.push({label:name,color:colors[k],points:xs.map(x=>({x,...R.stats(good.filter(f=>f.attempt===x).map(f=>pair(f,i,j)))}))});
     }
-    plot.replaceChildren(lineChart('CSRO evolution','α',lines,[],{zero:true,yLabel:'Warren–Cowley α',exportName:'csro_shell_'+sh,groups:means,note:'Saved attempts only. Bold lines are pair means; shading is ±1 sample SD.'}));
+    plot.replaceChildren(lineChart('CSRO evolution','α',lines,[],{zero:true,yLabel:'Warren–Cowley α',exportName:tag,groups:means,breakMissing:true,note:'Saved attempts only. Bold lines are pair means; shading is ±1 sample SD.'}));
    };
    draw();
    const actions=make('div',null,'ra-controls');
    actions.append(button('Export CSRO CSV',()=>{
-    const arr=good.flatMap(f=>species.flatMap((t,i)=>species.slice(i).map((u,k)=>[f.id,f.attempt,f.final,sh,t,u,pair(f,i,i+k)])));
-    csv('mc_'+g.stage+'_csro_shell_'+sh+'.csv',['replica','attempt','is_final','shell','central_type','neighbor_type','alpha'],arr);
+    const arr=good.flatMap(f=>pairList.map(({i,j})=>[f.id,f.attempt,f.final,sh,family,'host',species[i],species[j],pair(f,i,j),f.result.coordination,f.result.radius,f.result.latticeParameterA,f.result.hostCount,f.result.centralCounts[species[i]]??0,f.result.hostCounts[species[j]]??0]));
+    csv('mc_'+g.stage+'_'+tag+'.csv',['replica','attempt','is_final','shell','central_sublattice','neighbor_sublattice','central_type','neighbor_type','alpha','coordination','shell_radius_A','lattice_parameter_A','host_atom_count','central_species_count','neighbor_species_count'],arr);
    }),button('Export CSRO statistics CSV',()=>{
     const times=[...new Set(good.map(f=>f.attempt))].sort((a,b)=>a-b),values=[];
-    const add=(scope,x,frames)=>species.forEach((t,i)=>species.slice(i).forEach((u,k)=>{
-     const j=i+k,st=R.stats(frames.map(f=>pair(f,i,j)));values.push([scope,x,sh,t,u,st.mean,st.sd,st.n]);
-    }));
+    const add=(scope,x,frames)=>pairList.forEach(({i,j})=>{
+     const st=R.stats(frames.map(f=>pair(f,i,j)));values.push([scope,x,sh,family,'host',species[i],species[j],st.mean,st.sd,st.n]);
+    });
     for(const x of times)add('attempt',x,good.filter(f=>f.attempt===x));
     if(finals.length)add('final','',finals);
-    csv('mc_'+g.stage+'_csro_shell_'+sh+'_statistics.csv',['scope','attempt','shell','central_type','neighbor_type','mean_alpha','sample_sd','N'],values);
+    csv('mc_'+g.stage+'_'+tag+'_statistics.csv',['scope','attempt','shell','central_sublattice','neighbor_sublattice','central_type','neighbor_type','mean_alpha','sample_sd','N'],values);
    }));
    output.append(legend,plot,actions);legend.style.cssText='justify-content:center;margin:12px 0 4px;gap:6px';
   }
@@ -366,7 +389,7 @@ function render(data,into){
     const json=(name,value)=>files.set(name,new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));
     json('metadata.json',{system,study:g.ctx.study??null,stage:g.stage,replicas:selected.map(r=>({id:r.id,status:r.status,eligible:r.eligible,note:r.note,summary:r.result?.summary??null}))});
     json('health_report.json',{execution:failed?'failed':healthy?'verified':'unverified',equilibrium:'not established',stationarity:eq,replicas:selected.map(r=>({id:r.id,status:r.status,note:r.note,eligible:r.eligible}))});
-    json('analysis_manifest.json',{csroSettings:out.querySelector('.ra-csro-output')?.analysisProvenance??null,version:'0.16.6',scope:scope.s.value,energyMode,acceptanceWindowAttempts:windowSize,statistics:'Sample standard deviation across eligible independent replicas',csro:'Unique reciprocal pairs; periodic FCC/BCC shell analysis; only already calculated results included',files:[...files.keys(),'analysis_manifest.json'],created:new Date().toISOString()});
+    json('analysis_manifest.json',{csroSettings:out.querySelector('.ra-csro-output')?.analysisProvenance??null,version:'0.21.5',scope:scope.s.value,energyMode,acceptanceWindowAttempts:windowSize,statistics:'Sample standard deviation across eligible independent replicas',csro:'Unique reciprocal host pairs and directional interstitial-to-host pairs; periodic FCC/BCC shell analysis; only calculated results included',files:[...files.keys(),'analysis_manifest.json'],created:new Date().toISOString()});
     const blob=await zipFiles(files),url=URL.createObjectURL(blob),a=make('a');a.href=url;a.download='simsForge_analysis.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);status.textContent='Archive prepared.';
    }catch(e){status.textContent='Export failed: '+e.message;}finally{archiveCapture=null;download.disabled=false;}
   },true);archive.append(download,status);out.append(archive);
