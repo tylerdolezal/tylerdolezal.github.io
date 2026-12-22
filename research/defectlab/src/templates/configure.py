@@ -67,6 +67,12 @@ def check(compute=False):
         except (OSError, ValueError, KeyError, TypeError) as e:
             errors.append('Invalid energy comparison manifest: '+str(e))
     config = json.loads((ROOT / 'config.json').read_text())
+    design = config.get('design', {})
+    backend = design.get('backend')
+    if backend is not None and (not isinstance(backend, dict) or
+            backend.get('schema') != 'simsforge.backend.v1' or backend.get('engine') != 'lammps' or
+            backend.get('potential') != design.get('potential', {}).get('manual', {}).get('pair_style')):
+        errors.append('Native runtime requires a matching LAMMPS backend descriptor')
     for name in config.get('design', {}).get('potential', {}).get('manual', {}).get('files', []):
         if not (ROOT / 'potentials' / name).is_file(): errors.append('Missing potential '+name)
     if shutil.disk_usage(ROOT).free < 100 * 1024**2: errors.append('Less than 100 MiB free on package filesystem')

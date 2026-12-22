@@ -26,7 +26,10 @@ function studyError(p){
  const rs=root.SFResearchStudy??(typeof module!=='undefined'?require('./research-study.js'):null);
  return rs?.validate?.(p)?.join(' ')??'';
 }
-async function build(p,c,submit,execute,exportId,nebRunner,configureSource,bootstrapSource){if(!p?.data||!p.design||!p.compiled?.files?.['main.in']||!p.compiled?.files?.['postprocess.in']||p.compiled.schema_version!==5)throw Error('Return to Simulation Designer and regenerate inputs for this version.');const files=p.compiled.files, names=p.design.potential.manual.files, usesMC=typeof files['mc_plan.json']==='string'; if(!names.every(n=>p.potentialFiles.some(f=>f.name===n&&f.size)))throw Error('Missing potential files');const entries=[],add=(n,v)=>entries.push([c.job_name+'/'+n,v]),json=v=>JSON.stringify(v,null,2)+'\n';
+async function build(p,c,submit,execute,exportId,nebRunner,configureSource,bootstrapSource){if(!p?.data||!p.design||!p.compiled?.files?.['main.in']||!p.compiled?.files?.['postprocess.in']||p.compiled.schema_version!==5)throw Error('Return to Simulation Designer and regenerate inputs for this version.');const registry=root.SFBackend??(typeof module!=='undefined'?require('./backend-registry.js'):null);
+ if(registry&&(!p.energyComparison||p.design.backend))registry.legacySpec(p.design,c);
+ else if(p.design.backend)throw Error('Reload Job Builder to load the backend registry.');
+ const files=p.compiled.files, names=p.design.potential.manual.files, usesMC=typeof files['mc_plan.json']==='string'; if(!names.every(n=>p.potentialFiles.some(f=>f.name===n&&f.size)))throw Error('Missing potential files');const entries=[],add=(n,v)=>entries.push([c.job_name+'/'+n,v]),json=v=>JSON.stringify(v,null,2)+'\n';
  if(p.energyComparison){
   const e=p.energyComparison, cs=e.cases;
   if(e.manifest?.schema!=='simsforge.energy-comparison.v1'||!Array.isArray(cs)||cs.length<2||cs.length>80||cs.length!==e.manifest.cases?.length||p.studySettings||usesMC)throw Error('Invalid energy comparison. Return to the designer.');
