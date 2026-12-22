@@ -50,9 +50,64 @@ function progress(p){const n=activeCount(p),total=p.stages.length,label=node('di
 function renderOverview(p){const host=$('overview');host.replaceChildren();const top=node('div','overview-head'),left=node('div');left.append(node('p','eyebrow','Project overview'),node('h2','',p.title));if(p.objective)left.append(node('p','',p.objective));const actions=node('div','actions');actions.append(button('Edit details','secondary',()=>editProject(false)),button('Export project','secondary',()=>download(p)));top.append(left,actions);host.append(top);const saved=p.stages.map(s=>summary(p,s)).filter(Boolean);const values=[['Chemistry',[...new Set(saved.map(s=>s.chemistry).filter(Boolean))].join(' · ')],['Potential',[...new Set(saved.map(s=>s.potential).filter(Boolean))].join(' · ')],['Temperatures (K)',[...new Set(saved.flatMap(s=>s.temperatures||[]))].sort((a,b)=>a-b).join(', ')],['Saved simulations',saved.length?String(saved.length)+' / '+p.stages.length:'']].filter(x=>x[1]);if(values.length){const metrics=node('div','metrics');for(const [label,value] of values){const m=node('div','metric');m.append(node('span','',label),node('strong','',value));metrics.append(m)}host.append(metrics)}const bar=progress(p);host.append(bar.label,bar.track)}
 const statusNames={draft:'Not designed',ready:'Ready',locked:'Locked',running:'In progress',review:'Awaiting review',rework:'Needs more work',accepted:'Accepted'};
 const statusIcons={draft:'○',ready:'○',locked:'🔒',running:'◔',review:'◷',rework:'!',accepted:'✓'};
+// Reordering changes presentation order only; all scientific artifacts use stable stage IDs.
+let dragging=null;
+function reorderCandidate(p,source,target){
+ const list=p?.stages||[],from=list.findIndex(s=>s.id===source),to=list.findIndex(s=>s.id===target);
+ if(from<0||to<0)return {error:'Stage not found.'};
+ if(from===to)return {order:list,unchanged:true};
+ const order=list.slice();order.splice(to,0,order.splice(from,1)[0]);
+ const positions=new Map(order.map((s,i)=>[s.id,i]));
+ for(const step of order)for(const dep of step.dependencies)if(!positions.has(dep)||positions.get(dep)>=positions.get(step.id)){
+  const prerequisite=list.find(s=>s.id===dep);
+  return {error:'“'+step.title+'” must remain after its prerequisite “'+(prerequisite?.title||'Unknown stage')+'”.'};
+ }
+ return {order};
+}
+function clearDragMarkers(){for(const box of $('stages').children)box.classList.remove('drop-target','drop-invalid','dragging')}
+function moveStage(source,target,{focus=false}={}){
+ const p=current(),candidate=reorderCandidate(p,source,target);
+ if(candidate.error){tell(candidate.error,true);return false}
+ if(candidate.unchanged)return false;
+ if(editingProject||editingStage||reviewing){tell('Save or cancel the open editor before reordering stages.',true);return false}
+ const success=change(plan=>{const result=reorderCandidate(plan,source,target);if(result.error)throw Error(result.error);plan.stages=result.order;},'Stage order updated. Saved designs, packages and dependencies are unchanged.');
+ if(success&&focus)for(const box of $('stages').children)if(box.dataset.stageId===source){box.querySelector('.stage-grip')?.focus();break}
+ return success;
+}
+function attachReorder(box,head,p,s,i){
+ box.dataset.stageId=s.id;
+ const label=node('div','stage-order'),grip=node('button','stage-grip','⠿');
+ grip.type='button';grip.draggable=true;grip.title='Drag to reorder; arrow keys also move the stage';
+ grip.setAttribute('aria-label','Reorder '+s.title+' (arrow keys move earlier or later)');
+ grip.setAttribute('aria-keyshortcuts','ArrowLeft ArrowRight ArrowUp ArrowDown');
+ grip.addEventListener('keydown',e=>{
+  const delta=['ArrowLeft','ArrowUp'].includes(e.key)?-1:['ArrowRight','ArrowDown'].includes(e.key)?1:0;
+  if(!delta)return;e.preventDefault();const target=p.stages[i+delta];if(target)moveStage(s.id,target.id,{focus:true});
+ });
+ grip.addEventListener('dragstart',e=>{
+  if(editingProject||editingStage||reviewing){e.preventDefault();tell('Save or cancel the open editor before reordering stages.',true);return}
+  dragging={project:p.id,stage:s.id};e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',s.id);
+  if(e.dataTransfer.setDragImage)e.dataTransfer.setDragImage(box,Math.min(30,box.offsetWidth),Math.min(24,box.offsetHeight));
+  box.classList.add('dragging');
+ });
+ grip.addEventListener('dragend',()=>{dragging=null;clearDragMarkers()});
+ const direction=(delta,text,description)=>{const b=button(text,'stage-nudge',()=>{const target=p.stages[i+delta];if(target)moveStage(s.id,target.id,{focus:true})});b.title=description;b.setAttribute('aria-label',description+' '+s.title);b.disabled=!p.stages[i+delta];return b};
+ const nudge=node('span','stage-nudges');nudge.append(direction(-1,'←','Move earlier'),direction(1,'→','Move later'));
+ label.append(grip,node('span','stage-index','STAGE '+String(i+1).padStart(2,'0')),nudge);head.append(label);
+ box.addEventListener('dragover',e=>{
+  if(!dragging||dragging.project!==p.id||dragging.stage===s.id)return;
+  e.preventDefault();const result=reorderCandidate(current(),dragging.stage,s.id);
+  box.classList.toggle('drop-target',!result.error);box.classList.toggle('drop-invalid',!!result.error);e.dataTransfer.dropEffect='move';
+ });
+ box.addEventListener('dragleave',e=>{if(!box.contains(e.relatedTarget)){box.classList.remove('drop-target','drop-invalid')}});
+ box.addEventListener('drop',e=>{
+  if(!dragging||dragging.project!==p.id)return;
+  e.preventDefault();const source=dragging.stage;dragging=null;clearDragMarkers();moveStage(source,s.id);
+ });
+}
 function renderStages(p){const host=$('stages');host.replaceChildren();
  if(!p.stages.length){const empty=node('article','card empty');empty.append(node('h3','','No research stages yet'),node('p','','Add your first simulation or analysis task.'),button('+ Add first stage','primary',()=>editStage(null)));host.append(empty);return}
- p.stages.forEach((s,i)=>{const state=status(p,s),box=node('article','card stage '+state),head=node('div','stage-head');head.append(node('span','stage-index','STAGE '+String(i+1).padStart(2,'0')),node('span','status-chip '+state,statusIcons[state]+' '+statusNames[state]));box.append(head,node('h3','',s.title));const info=summary(p,s),meta=node('ul','stage-meta');if(info){meta.append(node('li','stage-type',(info.methods||[]).join(' · ')||'Simulation'));if(info.chemistry||info.configuration)meta.append(node('li','',[info.chemistry,info.configuration].filter(Boolean).join(' · ')));meta.append(node('li','',[info.potential,info.atoms?Number(info.atoms).toLocaleString()+' atoms':null].filter(Boolean).join(' · ')));if(info.composition)meta.append(node('li','','Initial: '+info.composition));if(info.temperatures?.length)meta.append(node('li','',info.temperatures.join(', ')+' K'));meta.append(node('li','',info.replicas+' replica'+(info.replicas===1?'':'s')+' / condition'+(info.conditions?' · '+info.conditions+' conditions':'')));box.append(meta)}else box.append(node('p','','Design this stage using any simsForge laboratory or import a configuration directly.'));
+ p.stages.forEach((s,i)=>{const state=status(p,s),box=node('article','card stage '+state),head=node('div','stage-head');attachReorder(box,head,p,s,i);head.append(node('span','status-chip '+state,statusIcons[state]+' '+statusNames[state]));box.append(head,node('h3','',s.title));const info=summary(p,s),meta=node('ul','stage-meta');if(info){meta.append(node('li','stage-type',(info.methods||[]).join(' · ')||'Simulation'));if(info.chemistry||info.configuration)meta.append(node('li','',[info.chemistry,info.configuration].filter(Boolean).join(' · ')));meta.append(node('li','',[info.potential,info.atoms?Number(info.atoms).toLocaleString()+' atoms':null].filter(Boolean).join(' · ')));if(info.composition)meta.append(node('li','','Initial: '+info.composition));if(info.temperatures?.length)meta.append(node('li','',info.temperatures.join(', ')+' K'));meta.append(node('li','',info.replicas+' replica'+(info.replicas===1?'':'s')+' / condition'+(info.conditions?' · '+info.conditions+' conditions':'')));box.append(meta)}else box.append(node('p','','Design this stage using any simsForge laboratory or import a configuration directly.'));
  if(s.reviewHistory.length){const d=node('details','evidence');d.append(node('summary','','Manual review history ('+s.reviewHistory.length+')'));for(const r of [...s.reviewHistory].reverse()){d.append(node('p','',new Date(r.date).toLocaleString()+' · '+(r.decision==='accepted'?'Accepted':'Needs more work')),node('p','',r.evidence))}box.append(d)}
  const dep=node('div','dependency-line'),ids=state==='locked'?blocked(p,s):s.dependencies;
  dep.textContent=ids.length?(state==='locked'?'Waiting for: ':'Prerequisites: ')+ids.map(id=>String(p.stages.findIndex(x=>x.id===id)+1).padStart(2,'0')+' · '+p.stages.find(x=>x.id===id).title).join('; '):'No prerequisites';box.append(dep);
