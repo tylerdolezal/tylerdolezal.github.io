@@ -43,33 +43,50 @@ function confidence(r){
  if(['canonical','csro'].includes(r.kind)&&r.quality==='execution_verified_only'&&completeReplicas(o))return result(1,'Execution verified; no independent physical convergence confirmation recorded.');
  return result(0,'Incomplete or unsupported evidence.');
 }
-// Compatibility is deliberately independent of confidence. Exact structure and
-// setup hashes prevent conflating different lattice parameters, cells or models.
+// A reproducibility fingerprint is not a thermodynamic system key. Keep the
+// exact potential recipe, initialization commands, mapping and preparation
+// policy; a different starting structure is only transferable as guidance.
+const STRUCTURE='configuration/structure.data';
+const POLICY='isotropic_zero_pressure_cg.v1';
+const withoutStructure=m=>{const normalized=model(m);delete normalized.fingerprints[STRUCTURE];return normalized;};
+const parentOf=s=>typeof s?.parent==='string'?s.parent.trim().toUpperCase():'';
 function compatibility(r,identity,condition){
  const no=reason=>({compatible:false,reason});
  if(!valid(r)||!['sgc_known','sgc_calibration'].includes(r.kind))return no('Not an SGC chemical-potential record.');
  if(!fullModel(r.model)||!fullModel(identity))return no('Incomplete model fingerprints.');
- if(canonical(model(r.model))!==canonical(model(identity)))return no('Potential, mapping or input structure/setup differs.');
+ if(r.model.family!==identity.family||r.model.pair_style!==identity.pair_style)return no('Potential family or pair style differs.');
+ if(canonical(r.model.atom_type_mapping)!==canonical(identity.atom_type_mapping))return no('Atom type mapping differs.');
+ if(canonical(withoutStructure(r.model))!==canonical(withoutStructure(identity)))return no('Potential files, input commands or relaxation policy differ.');
  const o=r.observations,keys=(condition.active_types??Object.keys(condition.target_fractions??condition.delta_mu_eV??{})).map(String);
  if(!Number.isFinite(condition.temperature_K)||o.temperature_K!==condition.temperature_K)return no('Temperature differs.');
  if(keys.length<2||new Set(keys).size!==keys.length||!finiteMu(o,keys)||!keys.includes(String(condition.reference_type)))return no('Substitutional species or chemical-potential gauge unavailable.');
  if(!bulkSystem(r.system)||!keys.every(k=>r.system.typeMap?.[k]===identity.atom_type_mapping[Number(k)-1]))return no('Not the same mapped, periodic bulk system.');
  if(r.kind==='sgc_known'&&(o.active_atom_count!==o.atom_count||o.atom_count!==r.system.atomCount||!Array.isArray(o.active_types)||canonical(o.active_types.map(String).sort())!==canonical(keys.slice().sort())))return no('Active substitutional pool differs.');
- return {compatible:true,reason:'Exact model, input fingerprints, active chemistry and temperature match.'};
+ if(identity.system?.geometry&&identity.system.geometry!=='bulk')return no('Target is not a bulk configuration.');
+ if(identity.system&&parentOf(r.system)&&parentOf(identity.system)&&parentOf(r.system)!==parentOf(identity.system))return no('Parent lattice differs.');
+ if(r.model.fingerprints[STRUCTURE]===identity.fingerprints[STRUCTURE])return {compatible:true,match:'exact',reason:'Exact model, input fingerprints, active chemistry and temperature match.'};
+ // Old or manually imported records without documented preparation cannot
+ // be transferred to a regenerated bulk cell. Exact legacy matches still work.
+ const target=identity.system,relax=o.initial_relaxation;
+ if(identity.initial_relaxation_policy!==POLICY||relax?.policy!==POLICY||relax.status!=='converged'||!(/^[a-f0-9]{64}$/.test(relax.relaxed_structure_sha256??'')))return no('Different structure; shared relaxation provenance is required for transfer.');
+ if(!bulkSystem(target)||!parentOf(target)||parentOf(target)!==parentOf(r.system)||!keys.every(k=>target.typeMap?.[k]===r.system.typeMap?.[k]))return no('Different structure; matching parent lattice and periodic mapped bulk metadata are required.');
+ return {compatible:true,match:'transferable',reason:'Same potential, active chemistry, parent lattice, temperature and relaxation policy; a different starting/relaxed structure makes predictions exploratory.'};
 }
 function candidates(records,identity,condition,minLevel=1){
  const keys=(condition.active_types??Object.keys(condition.target_fractions??condition.delta_mu_eV??{})).map(String),ref=String(condition.reference_type);
- return records.flatMap(r=>{const c=confidence(r);if(c.level<minLevel||!compatibility(r,identity,condition).compatible)return [];
+ return records.flatMap(r=>{const c=confidence(r),match=compatibility(r,identity,condition);if(c.level<minLevel||!match.compatible)return [];
   const o=r.observations,source=r.kind==='sgc_calibration'?o.mean_fractions:knownFractions(o);
   if(!fractions(source,keys))return [];
   const mu=Object.fromEntries(keys.map(k=>[k,o.delta_mu_eV[k]-o.delta_mu_eV[ref]]));
-  return [{record:r,level:c.level,source,mu}];
+  return [{record:r,level:match.match==='transferable'?Math.min(c.level,1):c.level,sourceLevel:c.level,match:match.match,source,mu}];
  });
 }
 async function identify(p){
  const manual=p.design.potential.manual, entries=[['configuration/structure.data',p.data],['sims_file/potential.mod',p.compiled.files['potential.mod']],['sims_file/initialize.in',p.compiled.files['initialize.in']],...manual.files.map(n=>['potentials/'+n,p.potentialFiles.find(f=>f.name===n)])];
  const hashes=Object.fromEntries(await Promise.all(entries.filter(([,v])=>v!=null).map(async([k,v])=>[k,await hash(v)])));
- return {family:'LAMMPS',pair_style:manual.pair_style,files:manual.files,atom_type_mapping:manual.atom_type_mapping,fingerprints:hashes};
+ const st=p.design.structure??{},meta=p.metadata??{};
+ const sourceSystem=system({typeMap:Object.fromEntries(manual.atom_type_mapping.map((e,i)=>[i+1,e])),atomCount:st.atom_count,geometry:meta.geometry,parent:meta.parent,latticeParameterA:meta.lattice_parameter,boundary:st.boundary});
+ return {family:'LAMMPS',pair_style:manual.pair_style,files:manual.files,atom_type_mapping:manual.atom_type_mapping,fingerprints:hashes,system:sourceSystem};
 }
 const model=(m,f={})=>({family:m?.family??'Unknown',pair_style:m?.pair_style??null,files:m?.files??[],atom_type_mapping:m?.atom_type_mapping??[],fingerprints:fingerprints(Object.keys(f).length?f:m?.fingerprints),...(m?.initial_relaxation_policy?{initial_relaxation_policy:m.initial_relaxation_policy}:{})});
 const fromMeta=m=>m?.energy_model??(m?.design?.potential?.manual?{family:'LAMMPS',...m.design.potential.manual}:null);
@@ -136,22 +153,44 @@ function seedFor(records,identity,condition){
  const c=condition.calibration,target=c.target_fractions,ref=c.reference_type;
  const matches=[];
  for(const m of candidates(records,identity,c,2)){
-  const {record:r,level,source,mu:base}=m;
+  const {record:r,level,sourceLevel,match,source,mu:base}=m;
   if(!Object.keys(target).every(k=>source[k]>0&&source[k]<1&&target[k]>0&&target[k]<1))continue;
   const distance=Math.max(...Object.keys(target).map(k=>Math.abs(target[k]-source[k])));
   if(distance>0.05)continue;
   const mu=Object.fromEntries(Object.keys(target).map(k=>[k,k==ref?0:base[k]+8.617333262145e-5*c.temperature_K*Math.log(target[k]*source[ref]/(source[k]*target[ref]))]));
-  if(Object.values(mu).every(Number.isFinite))matches.push({r,mu,distance,level,source});
+  if(Object.values(mu).every(Number.isFinite))matches.push({r,mu,distance,level,sourceLevel,match,source});
  }
- matches.sort((a,b)=>b.level-a.level||a.distance-b.distance||a.r.id.localeCompare(b.r.id));
- const m=matches[0];return m?{record_id:m.r.id,initial_relaxation_policy:identity.initial_relaxation_policy,fingerprints:fingerprints(identity.fingerprints),temperature_K:c.temperature_K,reference_type:ref,target_fractions:target,delta_mu_eV:m.mu,source_fractions:m.source,source_kind:m.r.kind,confidence_level:m.level,ideal_mixing_adjustment:m.distance>0}:null;
+ matches.sort((a,b)=>(a.match==='exact'?0:1)-(b.match==='exact'?0:1)||b.sourceLevel-a.sourceLevel||a.distance-b.distance||a.r.id.localeCompare(b.r.id));
+ const m=matches[0];return m?{record_id:m.r.id,initial_relaxation_policy:identity.initial_relaxation_policy,fingerprints:fingerprints(identity.fingerprints),temperature_K:c.temperature_K,reference_type:ref,target_fractions:target,delta_mu_eV:m.mu,source_fractions:m.source,source_kind:m.r.kind,confidence_level:m.level,source_confidence_level:m.sourceLevel,match:m.match,source_fingerprints:fingerprints(m.r.model.fingerprints),source_relaxed_structure_sha256:m.r.observations.initial_relaxation?.relaxed_structure_sha256??null,ideal_mixing_adjustment:m.distance>0}:null;
 }
 // Binary prediction, derived from immutable compatible observations. Equal-weight
 // condition means (not inverse-variance weighting): replicate SD is not equilibrium uncertainty.
+function cohortKey(m){
+ return canonical({model:model(m.record.model),relaxed:m.record.observations.initial_relaxation?.relaxed_structure_sha256??null});
+}
+function cohorts(eligible){
+ const groups=new Map();
+ for(const m of eligible){const key=cohortKey(m);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(m);}
+ return [...groups.values()];
+}
+function noEvidence(records,identity,condition){
+ const counts=new Map();
+ for(const r of records){if(!['sgc_known','sgc_calibration'].includes(r.kind))continue;
+  const q=compatibility(r,identity,condition),c=confidence(r),reason=q.compatible?(c.level>=1?'Compatible, but additional measured points are required.':c.reason):q.reason;
+  counts.set(reason,(counts.get(reason)??0)+1);
+ }
+ return 'Need at least two compatible measured Δμ values at '+condition.temperature_K+' K; use prescribed or energy-probe discovery.'+(counts.size?' Library review: '+[...counts.entries()].sort((a,b)=>b[1]-a[1]).map(([r,n])=>n+' × '+r).join(' '):' No saved SGC records were found.');
+}
 function isotherm(records,identity,condition){
+ const sets=cohorts(candidates(records,identity,condition,1));
+ if(!sets.length)throw Error(noEvidence(records,identity,condition));
+ if(sets.length>1)throw Error('Multiple independently prepared geometries; choose a composition range to select a coherent source isotherm.');
+ return fitCohort(sets[0],condition);
+}
+function fitCohort(eligible,condition){
  const keys=condition.active_types.map(String),solute=keys.find(k=>k!==String(condition.reference_type));
  if(keys.length!==2||!solute||!keys.includes(String(condition.reference_type)))throw Error('Choose two active species and a reference.');
- const eligible=candidates(records,identity,condition,1),groups=new Map();
+ const groups=new Map();
  const geometries=new Set(eligible.map(m=>m.record.observations.initial_relaxation?.relaxed_structure_sha256??null));
  if(geometries.size>1)throw Error('Compatible input records contain different relaxed geometries; resolve the conflicting provenance before guidance.');
  for(const m of eligible){
@@ -159,7 +198,7 @@ function isotherm(records,identity,condition){
   if(!Number.isFinite(mu)||!Number.isFinite(x))continue;
   const sd=o.late_composition_at_percent?.[solute]?.sd,spread=m.record.kind==='sgc_known'?(Number.isFinite(sd)?sd/100:null):o.uncertainty_half_width?.[solute];
   const at=groups.get(mu)??[];
-  at.push({mu,x,level:m.level,id:m.record.id,spread:Number.isFinite(spread)&&spread>=0?spread:null,spread_kind:m.record.kind==='sgc_known'?'replica_sd':'calibration_half_width',replicas:o.replicas??null,passed:o.diagnostics?.filter(d=>d.pass===true).length??null,source_kind:m.record.kind,prediction_target:o.discovery?.target_fraction??null,prediction_solute:String(o.discovery?.active_types?.find(t=>String(t)!==String(o.discovery?.reference_type))??'')});
+  at.push({mu,x,level:m.level,source_level:m.sourceLevel,id:m.record.id,spread:Number.isFinite(spread)&&spread>=0?spread:null,spread_kind:m.record.kind==='sgc_known'?'replica_sd':'calibration_half_width',replicas:o.replicas??null,passed:o.diagnostics?.filter(d=>d.pass===true).length??null,source_kind:m.record.kind,prediction_target:o.discovery?.target_fraction??null,prediction_solute:String(o.discovery?.active_types?.find(t=>String(t)!==String(o.discovery?.reference_type))??'')});
   groups.set(mu,at);
  }
  const raw=[...groups.values()].flat().sort((a,b)=>a.mu-b.mu||a.id.localeCompare(b.id));
@@ -184,10 +223,12 @@ function isotherm(records,identity,condition){
   return out;
  },[]);
  const nonmonotonic=blocks.some(b=>b.weight>1),warnings=[];
+ const transferable=eligible.some(m=>m.match==='transferable');
+ if(transferable)warnings.push('Transferred from a different bulk starting configuration. Fixed-volume chemistry may depend on the relaxed volume and ordering; validate the predicted composition in the new cell.');
  if(nonmonotonic)warnings.push('Nonmonotonic observations were pooled; exploratory guidance only. Original observations are retained.');
  if(points.some(p=>p.max_x-p.min_x>0.01))warnings.push('Repeated chemical potentials differ by more than 1 percentage point; independent sampling needs review.');
- if(raw.some(p=>p.level===1))warnings.push('Some observations did not pass all stationarity checks; these are not equilibrium isotherms.');
- return {schema:'simsforge.sgc-isotherm.v1',method:'monotonic_piecewise_linear_v1',temperature_K:condition.temperature_K,reference_type:condition.reference_type,solute_type:Number(solute),raw,points,fit,nonmonotonic,warnings,relaxed_structure_sha256:[...geometries][0]??null};
+ if(raw.some(p=>p.source_level===1))warnings.push('Some observations did not pass all stationarity checks; these are not equilibrium isotherms.');
+ return {schema:'simsforge.sgc-isotherm.v1',method:'monotonic_piecewise_linear_v1',temperature_K:condition.temperature_K,reference_type:condition.reference_type,solute_type:Number(solute),raw,points,fit,nonmonotonic,warnings,match:transferable?'transferable':'exact',source_fingerprints:fingerprints(eligible[0].record.model.fingerprints),source_system:eligible[0].record.system,relaxed_structure_sha256:[...geometries][0]??null};
 }
 function predict(curve,x){
  const f=curve.fit;
@@ -205,9 +246,23 @@ function predict(curve,x){
 }
 function guideRange(records,identity,condition,low,high){
  if(!(low>=0&&high<=1&&low<high))throw Error('Choose a binary composition interval.');
- const curve=isotherm(records,identity,condition),a=predict(curve,low),b=predict(curve,high);
+ const sets=cohorts(candidates(records,identity,condition,1)),viable=[],failures=[];
+ for(const cohort of sets)try{
+  const curve=fitCohort(cohort,condition),a=predict(curve,low),b=predict(curve,high);
+  if(!(b.delta_mu_eV>a.delta_mu_eV))throw Error('Observed composition interval does not resolve a Δμ range.');
+  // Verify every generated target so we choose a source that resolves the
+  // entire requested sweep, never mix separately relaxed geometries.
+  const n=Number.isInteger(condition.points)&&condition.points>=2&&condition.points<=100?condition.points:2;
+  const predictions=Array.from({length:n},(_,i)=>predict(curve,i===n-1?high:low+(high-low)*i/(n-1)));
+  if(predictions.some((p,i)=>i&&p.delta_mu_eV<=predictions[i-1].delta_mu_eV))throw Error('Predicted Δμ conditions are not distinct and increasing.');
+  viable.push({curve,a,b,gap:Math.max(...predictions.map(p=>p.composition_gap_at_percent)),confidence:Math.min(...predictions.map(p=>p.confidence_level))});
+ }catch(e){failures.push(e.message);}
+ if(!viable.length)throw Error(sets.length?'No single compatible source geometry brackets and resolves the requested range at '+condition.temperature_K+' K. '+[...new Set(failures)].join(' '):noEvidence(records,identity,condition));
+ viable.sort((a,b)=>(a.curve.match==='exact'?0:1)-(b.curve.match==='exact'?0:1)||b.confidence-a.confidence||a.gap-b.gap||b.curve.points.length-a.curve.points.length||a.curve.raw[0].id.localeCompare(b.curve.raw[0].id));
+ const {curve,a,b}=viable[0];
+ if(sets.length>1)curve.warnings.push('Selected one of '+sets.length+' independent source geometries that covers this interval; their observations were not pooled.');
  if(!(b.delta_mu_eV>a.delta_mu_eV))throw Error('Observed composition interval does not resolve a Δμ range.');
- return {lower_eV:a.delta_mu_eV,upper_eV:b.delta_mu_eV,observed_points:curve.points,confidence_level:Math.min(...curve.points.map(p=>p.level),curve.nonmonotonic?1:3),method:'observed_composition_interpolation',prediction_method:curve.method,target_fractions:[low,high],warnings:curve.warnings,relaxed_structure_sha256:curve.relaxed_structure_sha256,curve};
+ return {lower_eV:a.delta_mu_eV,upper_eV:b.delta_mu_eV,observed_points:curve.points,confidence_level:Math.min(...curve.points.map(p=>p.level),curve.nonmonotonic?1:3),method:'observed_composition_interpolation',prediction_method:curve.method,target_fractions:[low,high],warnings:curve.warnings,match:curve.match,source_fingerprints:curve.source_fingerprints,source_system:curve.source_system,relaxed_structure_sha256:curve.relaxed_structure_sha256,curve};
 }
 // A viewer group has identical model, active species, temperature and reference gauge.
 // Normalize reversed reference gauges to the first mapped species as solute for display.
@@ -228,4 +283,5 @@ function isothermGroups(records){
 const api={schema,librarySchema,identify,model,system,hash,record,all,put,remove,importRecords,saveQuiet,calibration,known,canonicalMC,csro,neb,confidence,compatibility,candidates,seedFor,guideRange,isotherm,predict,isothermGroups};
 root.SFKnowledge=api;if(typeof module!=='undefined')module.exports=api;
 })(globalThis);
+
 
