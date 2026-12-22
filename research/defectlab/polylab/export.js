@@ -133,6 +133,10 @@ async function continueToDesigner(model,element,options){
   if(new URLSearchParams(location.search).has('qs'))throw Error('Open polyLab from Custom Build, not a guided Quick Start project.');
   if(!root.DLStore)throw Error('Shared project storage is unavailable. Download the data and JSON and import them in Simulation Designer.');
   const out=serialize(model,element,options);
+  if(root.SFEnergyHandoff?.active){
+    await root.SFEnergyHandoff.receive({data:new File([out.data],out.name+'.data',{type:'text/plain'}),metadata:out.metadata,mcSiteManifest:options?.mcSiteManifest});
+    location.href=root.SFEnergyHandoff.href('energy/index.html');return true;
+  }
   const current=await root.DLStore.get();
   if(current&&!root.confirm('Replace the active Custom Build project with this polyLab bicrystal? The prior configuration, protocol, potential files and compiled inputs will be removed from this workspace. Downloaded files are unaffected.')){
     return false;

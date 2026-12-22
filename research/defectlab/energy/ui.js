@@ -1,50 +1,69 @@
 'use strict';
 (()=>{
-const $=id=>document.getElementById(id),E=SFEnergy, cases=[];let current=null,file=null,relax='fixed',busy=false;
+const $=id=>document.getElementById(id),E=SFEnergy,H=SFEnergyHandoff,cases=[],relationships=[];let current=null,file=null,busy=false,pending=null,loaded=false,queue=Promise.resolve();
+const uid=()=>crypto.randomUUID?crypto.randomUUID():Date.now()+'-'+Math.random().toString(36).slice(2);
 const node=(tag,txt,parent)=>{const x=document.createElement(tag);if(txt!=null)x.textContent=txt;if(parent)parent.append(x);return x};
 const button=(p,label,fn)=>{const b=node('button',label,p);b.type='button';b.className='secondary';b.onclick=fn;return b};
 const status=(message,error=false)=>{$('status').textContent=message;$('status').className=error?'error':''};
-const boundary=()=>['x','y','z'].map(k=>$('b'+k).value);
-for(const k of ['x','y','z']){const d=node('div',null,$('boundary')),l=node('label',k.toUpperCase()+' boundary',d),select=node('select',null,d);select.id=l.htmlFor='b'+k;for(const [v,t] of [['p','Periodic'],['f','Fixed'],['s','Shrink-wrap'],['m','Minimum shrink-wrap']]){const o=node('option',t,select);o.value=v}select.onchange=()=>{if(!boundary().every(x=>x==='p'))setRelax('fixed')}}
-function setRelax(v){relax=v;for(const b of $('relax').children)b.setAttribute('aria-pressed',String(b.dataset.mode===v))}
-$('relax').onclick=e=>{if(!e.target.dataset.mode)return;if(e.target.dataset.mode==='iso'&&!boundary().every(x=>x==='p'))return status('Cell relaxation requires three periodic boundaries.',true);setRelax(e.target.dataset.mode)};
+const settings=()=>({relax:'fixed',ftol:Number($('ftol').value),maxiter:Number($('iter').value),maxeval:Number($('eval').value),ptol:Number($('ptol').value)});
+const persist=()=>{if(!loaded)return Promise.resolve();const d=structuredClone({cases,relationships,file,style:$('style').value,settings:settings(),pending});queue=queue.catch(()=>{}).then(()=>H.put(d));queue.catch(e=>status('Could not save workspace: '+e.message,true));return queue};
+function defaults(c,old){c.uid=c.uid||uid();c.boundary=c.boundary||c.metadata?.pbc?.map(p=>p?'p':'f')||old?.boundary||['p','p','p'];c.relax=c.relax||old?.settings?.relax||(c.metadata?.geometry==='bulk'?'iso':'fixed');if(c.boundary.some(x=>x!=='p')||c.metadata?.frozen_atom_ids?.length)c.relax='fixed';return c}
 let fieldId=0;function field(p,label,type,value){const d=node('div',null,p);const l=node('label',label,d);const i=node('input',null,d);l.htmlFor=i.id='ec-field-'+(++fieldId);i.type=type;i.value=value;if(type==='number')i.step='any';return i}
+function select(p,label,opts,value,fn){const l=node('label',label,p),s=node('select',null,l);for(const [v,t] of opts){const o=node('option',t,s);o.value=v}s.value=value;s.onchange=()=>fn(s.value);return s}
+function refreshRelationships(){const host=$('relationships');host.replaceChildren();if(cases.length<2){node('p','Add at least two configurations.',host);return}SFEnergyRelationships.editor(host,cases.map(c=>({id:c.uid,label:c.label,counts:E.composition(c.structure),atom_count:c.structure.atoms.length,geometry:c.metadata?.geometry,boundary:c.boundary})),relationships,{preview:true,onChange:persist})}
 function render(){
  const host=$('cases');host.replaceChildren();
  cases.forEach((c,i)=>{
-  const card=node('article',null,host);card.className='case';node('h3',i===0?'Reference':'Configuration '+(i+1),card);
-  const name=node('input',null,card);name.value=c.label;name.setAttribute('aria-label','Configuration '+(i+1)+' name');name.oninput=()=>c.label=name.value;
+  const card=node('article',null,host);card.className='case';node('h3',i===0?'Reference · C001':'Configuration '+String(i+1).padStart(3,'0'),card);
+  const name=node('input',null,card);name.value=c.label;name.setAttribute('aria-label','Configuration '+(i+1)+' name');name.onchange=()=>{c.label=name.value;refreshRelationships();persist()};
   node('p',c.structure.atoms.length.toLocaleString()+' atoms · '+Object.entries(E.composition(c.structure)).map(([e,n])=>e+' '+n.toLocaleString()).join(' · '),card);
+  node('p',[c.metadata?.parent,c.metadata?.geometry||'Imported cell',c.boundary.join(' '),c.relax==='iso'?'Zero-pressure cell':'Fixed cell'].filter(Boolean).join(' · '),card).className='muted';
   const controls=node('div',null,card);controls.className='controls';
-  button(controls,'Duplicate',()=>{if(cases.length>=80)return status('At most 80 structures.',true);cases.push({label:c.label+' copy',structure:E.duplicate(c.structure),metadata:c.metadata});render()});
-  if(i>0){button(controls,'Make reference',()=>{cases.splice(i,1);cases.unshift(c);render()});button(controls,'Remove',()=>{cases.splice(i,1);render()})}else if(cases.length===1)button(controls,'Remove',()=>{cases.splice(i,1);render()});
-  const det=node('details',null,card);node('summary','Add an atom',det);const p=node('div',null,det);p.className='subpanel';
-  const fields=node('div',null,p);fields.className='grid';const el=field(fields,'Element','text',''),mass=field(fields,'Mass (amu)','number','');
-  const coords=['x','y','z'].map(k=>field(fields,k+' (Å)','number',''));
-  const msg=node('p','',p);msg.className='muted';
+  button(controls,'Duplicate',()=>{if(cases.length>=80)return status('At most 80 structures.',true);cases.push({...structuredClone(c),uid:uid(),label:c.label+' copy'});render()});
+  if(i>0)button(controls,'Make reference',()=>{cases.splice(i,1);cases.unshift(c);render()});
+  button(controls,'Remove',()=>{if(relationships.some(r=>['a','b','c','d'].some(k=>r[k]===c.uid)||r.weights?.[c.uid])&&!confirm('Remove this configuration and its planned relationships?'))return;for(let j=relationships.length-1;j>=0;j--)if(['a','b','c','d'].some(k=>relationships[j][k]===c.uid)||relationships[j].weights?.[c.uid])relationships.splice(j,1);cases.splice(i,1);render()});
+  const det=node('details',null,card);node('summary','Boundary & relaxation',det);const b=node('div',null,det);b.className='triple';
+  for(const [j,k] of ['X','Y','Z'].entries())select(b,k,[['p','Periodic'],['f','Fixed'],['m','Min shrink'],['s','Shrink']],c.boundary[j],v=>{c.boundary[j]=v;if(v!=='p')c.relax='fixed';render()});
+  select(det,'Cell relaxation',[['fixed','Fixed cell'],['iso','Isotropic · zero pressure']],c.relax,v=>{if(v==='iso'&&(c.boundary.some(x=>x!=='p')||c.metadata?.frozen_atom_ids?.length&&c.freeze!==false)){status('Isotropic relaxation requires three periodic axes and no frozen atoms.',true);render();return}c.relax=v;render()});
+  if(c.metadata?.frozen_atom_ids?.length)select(det,'Frozen atoms',[['yes','Preserve lab constraints'],['no','Relax all atoms']],c.freeze===false?'no':'yes',v=>{c.freeze=v==='yes';if(c.freeze)c.relax='fixed';render()});
+  const edit=node('details',null,card);node('summary','Add an atom',edit);const p=node('div',null,edit);p.className='subpanel';const fields=node('div',null,p);fields.className='grid';const el=field(fields,'Element','text',''),mass=field(fields,'Mass (amu)','number',''),coords=['x','y','z'].map(k=>field(fields,k+' (Å)','number',''));const msg=node('p','',p);msg.className='muted';
   const masses={};for(const v of cases)for(const t of Object.values(v.structure.types))masses[t.element]=t.mass;
-  el.oninput=()=>{const e=el.value.trim(),m=masses[e]??window.DLGeometry?.masses?.[e];mass.value=m??''};
-  if(c.metadata?.geometry==='bulk')for(const f of ['oct','tet'])button(p,f==='oct'?'Find octahedral site':'Find tetrahedral site',()=>{try{const xyz=E.idealSite(c.structure,c.metadata,f,boundary());coords.forEach((v,i)=>v.value=xyz[i].toFixed(10));msg.textContent='Vacant ideal site located.'}catch(e){msg.textContent=e.message}});
-  button(p,'Insert atom',()=>{try{if(!mass.value||coords.some(x=>!x.value))throw Error('Enter mass and all three coordinates.');E.insert(c.structure,el.value.trim(),Number(mass.value),coords.map(x=>Number(x.value)),boundary());render()}catch(e){msg.textContent=e.message}});
+  el.oninput=()=>{const e=el.value.trim();mass.value=masses[e]??window.DLGeometry?.masses?.[e]??''};
+  if(c.metadata?.geometry==='bulk')for(const f of ['oct','tet'])button(p,f==='oct'?'Find octahedral site':'Find tetrahedral site',()=>{try{const xyz=E.idealSite(c.structure,c.metadata,f,c.boundary);coords.forEach((v,i)=>v.value=xyz[i].toFixed(10));msg.textContent='Vacant ideal site located.'}catch(e){msg.textContent=e.message}});
+  const sites=c.mcSiteManifest?.sites;if(Array.isArray(sites)&&sites.length){const valid=sites.map((s,i)=>({p:s.position_A??s.position??s.xyz,id:i,label:s.family??s.kind??'Site'})).filter(s=>Array.isArray(s.p)&&s.p.length===3&&s.p.every(Number.isFinite));if(valid.length)select(p,'Saved site catalog',[['','Choose a site'],...valid.slice(0,5000).map(s=>[String(s.id),s.label+' '+(s.id+1)])],'',v=>{const s=valid.find(s=>String(s.id)===v);if(s)coords.forEach((x,i)=>x.value=s.p[i])})}
+  button(p,'Insert atom',()=>{try{if(!mass.value||coords.some(x=>!x.value))throw Error('Enter mass and all three coordinates.');E.insert(c.structure,el.value.trim(),Number(mass.value),coords.map(x=>Number(x.value)),c.boundary);render()}catch(e){msg.textContent=e.message}});
+  const rebuild=node('details',null,card);node('summary','Replace from a lab',rebuild);for(const [lab,label] of [['standard','crystalLab'],['slablab','slabLab'],['polylab','polyLab'],['builder','disloLab']])button(rebuild,label,()=>launch(lab,c.uid));
  });
+ const plus=button(host,'＋ Add configuration',()=>{$('launcher').hidden=!$('launcher').hidden;if(!$('launcher').hidden)$('launcher').scrollIntoView({block:'nearest'})});plus.className='addcase';
  $('mapping').textContent=cases.length?'Shared model species: '+[...new Set(cases.flatMap(c=>Object.values(c.structure.types).map(t=>t.element)))].sort().join(', '):'';
  $('continue').disabled=busy||cases.length<2||!file;
- if(cases.length>=2&&file)status('Ready to compile '+cases.length+' independent relaxations.');
+ if(!busy)status(cases.length>=2&&file?'Ready to compile '+cases.length+' independent relaxations.':'Add at least two configurations and a potential.');
+ refreshRelationships();persist();
 }
-async function fromFile(f,metadata){return {label:f.name.replace(/\.[^.]+$/,''),structure:E.parse(await f.text(),metadata),metadata}}
+async function launch(lab,replace=null){try{if(!replace&&cases.length>=80)throw Error('At most 80 structures.');pending={id:uid(),replace};await persist();location.href=H.launch(lab,pending.id)}catch(e){status(e.message,true)}}
+for(const b of document.querySelectorAll('[data-lab]'))b.onclick=()=>launch(b.dataset.lab);
+async function fromFile(f,metadata,mcSiteManifest){return defaults({label:f.name==='structure.data'&&metadata?.geometry?[metadata.parent,metadata.geometry].filter(Boolean).join(' '):f.name.replace(/\.[^.]+$/,''),structure:E.parse(await f.text(),metadata),metadata,mcSiteManifest})}
 $('upload').onchange=async e=>{try{const next=await Promise.all([...e.target.files].map(f=>fromFile(f,{})));if(cases.length+next.length>80)throw Error('At most 80 structures.');cases.push(...next);render()}catch(e){status(e.message,true)}finally{e.target.value=''}};
-$('current').onclick=async()=>{try{if(cases.length>=80)throw Error('At most 80 structures.');cases.push(await fromFile(current.data,current.metadata));if(cases.length===1&&current.metadata?.pbc?.length===3)current.metadata.pbc.forEach((p,i)=>$('b'+'xyz'[i]).value=p?'p':'f');render()}catch(e){status(e.message,true)}};
+$('current').onclick=async()=>{try{if(cases.length>=80)throw Error('At most 80 structures.');cases.push(await fromFile(current.data,current.metadata,current.mcSiteManifest));render()}catch(e){status(e.message,true)}};
+const massMap=window.DLGeometry?.masses??{H:1.008,N:14.007,O:15.999,F:18.998,Cl:35.45};
+for(const e of Object.keys(massMap)){const o=node('option',e,$('molElement'));o.value=e}$('molElement').value='O';
+$('molElement').onchange=()=>{$('molBond').value=({H:.74,N:1.10,O:1.21,F:1.42,Cl:1.99,Br:2.28,I:2.67})[$('molElement').value]??1.5};
+$('molCount').onchange=()=>{$('molBond').disabled=$('molCount').value==='1'};
+$('molecule').onclick=()=>{$('molForm').hidden=!$('molForm').hidden};
+$('addMol').onclick=()=>{try{if(cases.length>=80)throw Error('At most 80 structures.');const e=$('molElement').value,n=Number($('molCount').value);cases.push(defaults({label:n===2?e+'2 molecule':'Isolated '+e,structure:E.reference(e,massMap[e],n,Number($('molBox').value),Number($('molBond').value)),metadata:{geometry:n===2?'molecule':'atom',pbc:[false,false,false]},boundary:['f','f','f'],relax:'fixed'}));$('molForm').hidden=true;render()}catch(e){status(e.message,true)}};
 $('potential').onchange=e=>{file=e.target.files[0]||null;if(file?.name.toLowerCase().endsWith('.yace'))$('style').value='pace';$('potentialName').textContent=file?'Selected: '+file.name:'';render()};
-$('continue').onclick=async()=>{busy=true;render();try{SFStage.assert();const saved=await DLStore.get();const settings={relax,ftol:Number($('ftol').value),maxiter:Number($('iter').value),maxeval:Number($('eval').value),ptol:Number($('ptol').value)};
- const p=E.compile(cases,file,await file.text(),$('style').value,boundary(),settings);
- p.id=DLPackageId();p.schema_version=1;p.metadata={geometry:cases[0].metadata?.geometry,parent:cases[0].metadata?.parent,count:p.design.structure.atom_count,pbc:boundary().map(x=>x==='p'),typeMap:Object.fromEntries(Object.entries(p.design.structure.atom_types).map(([i,v])=>[i,v.element]))};p.configuration_origin='Energy comparison';p.job=saved?.job||null;
- // Preserve the unmodified editable sources in this stage's own IndexedDB slot.
- p.energyDraft={cases:structuredClone(cases),settings,boundary:boundary()};SFStage.setNEB(null);SFStage.invalidate();await DLStore.put(p);SF.write('pendingGeometry',false);SF.clean();location.href=SF.href('jobs');
+for(const id of ['style','ftol','iter','eval','ptol'])$(id).onchange=persist;
+$('continue').onclick=async()=>{busy=true;$('continue').disabled=true;try{SFStage.assert();const saved=await DLStore.get(),s=settings(),p=E.compile(cases,file,await file.text(),$('style').value,cases[0].boundary,s);
+ const map=Object.fromEntries(cases.map((c,i)=>[c.uid,p.energyComparison.cases[i].id]));
+ p.energyComparison.manifest.relationships=relationships.map(r=>{const v=structuredClone(r);for(const k of ['a','b','c','d'])if(v[k])v[k]=map[v[k]];if(v.weights)v.weights=Object.fromEntries(Object.entries(v.weights).filter(([,n])=>n!==0).map(([id,n])=>[map[id],n]));SFEnergyRelationships.terms(p.energyComparison.manifest.cases,v);return v});
+ p.id=uid();p.schema_version=1;p.metadata={geometry:cases[0].metadata?.geometry,parent:cases[0].metadata?.parent,count:p.design.structure.atom_count,pbc:cases[0].boundary.map(x=>x==='p'),typeMap:Object.fromEntries(Object.entries(p.design.structure.atom_types).map(([i,v])=>[i,v.element]))};p.configuration_origin='Energy comparison';p.job=saved?.job||(await DLStore.getStageDefaults()).job||null;
+ p.energyDraft={cases:structuredClone(cases),settings:s,boundary:cases[0].boundary,relationships:structuredClone(relationships)};pending=null;await persist();SFStage.setNEB(null);SFStage.invalidate();await DLStore.put(p);SF.write('pendingGeometry',false);SF.clean();location.href=SF.href('jobs');
  }catch(e){status(e.message,true);busy=false;$('continue').disabled=false}};
-function DLPackageId(){return crypto.randomUUID?crypto.randomUUID():String(Date.now())}
-(async()=>{try{SFStage.assert();current=await DLStore.get();$('current').disabled=!current?.data;$('source').textContent=current?.data?'Current structure: '+current.data.name:'No current structure. Import data files or transfer from a lab.';
- const old=current?.energyDraft;if(current?.energyComparison&&current?.compiled&&old){cases.push(...old.cases);old.boundary.forEach((v,i)=>$('b'+'xyz'[i]).value=v);setRelax(old.settings.relax);for(const [id,k] of [['ftol','ftol'],['iter','maxiter'],['eval','maxeval'],['ptol','ptol']])$(id).value=old.settings[k]}
+(async()=>{try{SFStage.assert();current=await DLStore.get();$('current').disabled=!current?.data;$('source').textContent=current?.data?'Current structure: '+current.data.name:'Build a new structure or import existing atomic data.';
+ const draft=await H.get(),old=draft||current?.energyDraft;if(old){cases.push(...old.cases.map(c=>defaults(c,old)));relationships.push(...(old.relationships||[]));for(const [id,k] of [['ftol','ftol'],['iter','maxiter'],['eval','maxeval'],['ptol','ptol']])if(old.settings?.[k]!=null)$(id).value=old.settings[k];file=old.file||null;if(old.style)$('style').value=old.style}
+ if(draft?.returned&&draft.returned.id===draft.pending?.id){const r=draft.returned,c=await fromFile(r.data,r.metadata,r.mcSiteManifest),i=cases.findIndex(x=>x.uid===draft.pending.replace);if(i>=0)cases[i]={...c,uid:cases[i].uid,label:cases[i].label};else cases.push(c)}
  const prior=current?.design?.potential?.manual?{manual:current.design.potential.manual,files:current.potentialFiles}:current?.draftDesign?.potential?.manual?{manual:current.draftDesign.potential.manual,files:current.draftPotentialFiles}:(await DLStore.getStageDefaults()).potential;
- if(prior&&['pace','eam/alloy','eam/fs','adp'].includes(prior.manual.pair_style)&&prior.files?.length===1&&prior.files[0].size){file=prior.files[0];$('style').value=prior.manual.pair_style;$('potentialName').textContent='Reusing '+file.name}
- render()}catch(e){status(e.message,true)}})();
+ if(!file&&prior&&['pace','eam/alloy','eam/fs','adp'].includes(prior.manual.pair_style)&&prior.files?.length===1&&prior.files[0].size){file=prior.files[0];$('style').value=prior.manual.pair_style}
+ $('potentialName').textContent=file?'Selected: '+file.name:'';loaded=true;render();if(!cases.length)$('launcher').hidden=false;
+ }catch(e){status(e.message,true)}})();
 })();

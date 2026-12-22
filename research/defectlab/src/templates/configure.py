@@ -207,7 +207,10 @@ def actual_probe():
             if case['id'] != cid:
                 raise ValueError('Invalid comparison case ID.')
             if i > 1: probe.append('clear')
-            probe.extend(c.replace('configuration/structure.data','configuration/comparison/'+cid+'.data') for c in cmds)
+            bc = case.get('boundary', boundary)
+            if len(bc) != 3 or any(b not in ('p','f','s','m') for b in bc):
+                raise ValueError('Invalid comparison boundary.')
+            probe.extend('boundary '+' '.join(bc) if c.startswith('boundary ') else c.replace('configuration/structure.data','configuration/comparison/'+cid+'.data') for c in cmds)
         cmds = probe
     if mc:
         prefix = shlex.split((job.get('mc_mpi_launcher') or 'mpirun -np {ranks}').replace('{ranks}',str(n))) if job.get('environment')=='hpc' or n>1 else []

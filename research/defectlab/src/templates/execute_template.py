@@ -92,13 +92,15 @@ def energy_comparison(root, job, env, manifest):
         if case['id'] != cid:
             raise ValueError('Invalid comparison case ID.')
         rows.append(dict(id=cid, label=case['label'], counts=case['counts'],
-                         atom_count=case['atom_count'], status='pending'))
+                         atom_count=case['atom_count'], status='pending',
+                         boundary=case.get('boundary', manifest['boundary']), relax=case.get('relax', settings['relax']),
+                         geometry=case.get('geometry'), parent=case.get('parent'), frozen_atom_count=case.get('frozen_atom_count', 0)))
     dest = root / 'results' / 'energy-comparison.json'
     metadata = json.loads((root / 'results' / 'metadata.json').read_text())
     doc = dict(schema='simsforge.energy-comparison-results.v1',
                reference='C001', settings=settings, boundary=manifest['boundary'],
                energy_model=metadata.get('energy_model'), exportId=metadata.get('exportId'),
-               projectStage=metadata.get('projectStage'), cases=rows)
+               projectStage=metadata.get('projectStage'), relationships=manifest.get('relationships', []), cases=rows)
 
     def record():
         ref = rows[0]
@@ -133,11 +135,39 @@ def energy_comparison(root, job, env, manifest):
             if not all(math.isfinite(x) for x in values.values()) or values['atoms'] != row['atom_count'] or values['volume_A3'] <= 0 or min(values['force_norm_eV_A'], values['max_force_eV_A']) < 0:
                 raise ValueError('Invalid energy, forces, volume or atom count.')
             row.update(values)
+            dims = [measurements[0].get(k) for k in ('lx_A','ly_A','lz_A')]
+            if all(x is not None for x in dims):
+                dims = [float(x) for x in dims]
+                if not all(math.isfinite(x) and x > 0 for x in dims):
+                    raise ValueError('Invalid final box dimensions.')
+                row['final_box_lengths_A'] = dims
+            if row.get('geometry') == 'molecule' and row['atom_count'] == 2:
+                coords = []
+                in_atoms = False
+                for line in (out/'final.data').read_text().splitlines()[1:]:
+                    text = line.split('#', 1)[0].strip()
+                    if not text:
+                        continue
+                    if text == 'Atoms':
+                        in_atoms = True
+                        continue
+                    if in_atoms:
+                        if text[0].isalpha():
+                            break
+                        cols = text.split()
+                        coords.append([float(x) for x in cols[2:5]])
+                        if len(coords) == 2:
+                            break
+                if len(coords) == 2 and all(len(p) == 3 for p in coords):
+                    distance = math.dist(*coords)
+                    if math.isfinite(distance):
+                        row['final_bond_length_A'] = distance
+
             log = (out/'initialize.log').read_text(errors='replace')
             stop = re.findall(r'Stopping criterion\s*=\s*([^\r\n]+)', log)
             row['stopping_criterion'] = stop[-1].strip() if stop else 'not reported'
             force_ok = values['force_norm_eV_A'] <= settings['ftol']
-            pressure_ok = settings['relax'] != 'iso' or abs(values['pressure_bar']) <= settings['ptol']
+            pressure_ok = row['relax'] != 'iso' or abs(values['pressure_bar']) <= settings['ptol']
             row['status'] = 'converged' if force_ok and pressure_ok and bool(stop) else 'nonconverged'
         except (OSError, ValueError, KeyError, TypeError) as e:
             row['status'] = 'failed'
