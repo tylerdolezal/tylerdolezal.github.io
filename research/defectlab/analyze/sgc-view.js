@@ -189,7 +189,7 @@ async function render(set,into,alive){
  const list=[];let first=null;
  for(const [i,c] of set.conditions.entries()){
   const d=await S.read(set,c);if(!alive())return;
-  const summary=S.summarize(d);list.push(summary);if(i===0)first=d;
+  const summary=S.summarize(d);summary.healthFailed=d.rows?.some(r=>failStatus(r.status)||r.status==='Invalid'||r.status==='Incompatible')??false;list.push(summary);if(i===0)first=d;
   const K=window.SFKnowledge;if(K)K.saveQuiet(d.mode==='calibrate'?K.calibration(d):K.known(d,summary));
   progress.textContent='Checked '+(i+1)+' / '+set.conditions.length+' conditions.';
  }
@@ -210,7 +210,11 @@ async function render(set,into,alive){
  }
  list.forEach((q,i)=>{
   const b=make('button',null,'sgc-condition');b.type='button';b.setAttribute('aria-pressed','false');const label=make('span',q.id+' · '+fmt(q.temperature)+' K','sgc-condition-title'),summary=make('small',set.mode==='known'?mapText(q.mu,q.labels,q.reference):targets(q.target,q.raw?.element_by_type)),state=make('span',(set.mode==='known'&&q.verified!=null?q.verified+'/'+q.expected+' · ':'')+statusText(q.status),'sgc-state '+(failStatus(q.status)?'bad':(q.status==='verified'||q.certified)?'good':'pending'));
-  b.append(label,summary,state);b.onclick=()=>choose(i);opts.push(b);cards.append(b);
+  const failed=failStatus(q.status)||q.healthFailed===true;
+  const healthy=set.mode==='known'?q.status==='verified'&&q.diagnostics?.length===q.expected&&q.expected>0&&q.diagnostics.every(d=>d.pass):q.certified===true;
+  const healthText=failed?'Execution or validation failure':healthy?(set.mode==='known'?'Stationarity criteria satisfied':'Calibration confirmed'):'Equilibration uncertain or incomplete';
+  const heart=make('span','♥');heart.style.cssText='position:absolute;right:12px;top:10px;font-size:21px;line-height:1;color:'+(failed?'#b84d48':healthy?'#478568':'#b58a38');heart.title=healthText;heart.setAttribute('role','img');heart.setAttribute('aria-label',healthText);
+  b.style.position='relative';label.style.paddingRight='24px';b.append(label,summary,state,heart);b.onclick=()=>choose(i);opts.push(b);cards.append(b);
  });
  const exportStatus=make('p','','ra-muted'),download=button('Download analysis ZIP',async()=>{download.disabled=true;try{await exportData(set,list,active,shell,exportStatus,alive);exportStatus.textContent='Archive prepared.';}catch(e){exportStatus.textContent='Export failed: '+e.message;}finally{download.disabled=false;}},true);
  archive.append(heading('Want it all?','Download analysis data for every condition, provenance, the current dashboard figures and any CSRO already calculated. The original atomic snapshots are not duplicated.'),download,exportStatus);
