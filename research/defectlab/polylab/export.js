@@ -18,6 +18,16 @@ function getPreset(model,parent){
   const preset=md?.polylab?.preset_id??md?.polylab?.presetId??md?.preset_id??md?.presetId??md?.preset;
   return typeof preset==='string'&&presetPatterns[parent].test(preset)?preset:null;
 }
+function applyChemistry(model,element,chemistry={},seed=42){
+ const alloy=Object.entries(chemistry.alloy??{}),interstitial=chemistry.interstitial??[],species=[element,...alloy.map(x=>x[0]),...interstitial];
+ if(new Set(species).size!==species.length||species.some(s=>!registry.option(model.metadata.parent,s,true)))throw Error('Invalid or duplicate chemical species.');
+ if(!Number.isSafeInteger(seed)||alloy.some(([,x])=>!Number.isFinite(x)||x<0)||alloy.reduce((a,[,x])=>a+x,0)>100)throw Error('Use an integer seed and substitutional fractions totaling at most 100%.');
+ const atoms=[...model.atoms].sort((a,b)=>a.grain-b.grain).map((a,i)=>({...a,id:i+1,species:element}));
+ let state=seed>>>0;const random=()=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state/4294967296;};
+ const order=atoms.map((_,i)=>i);for(let i=order.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[order[i],order[j]]=[order[j],order[i]];}
+ let cursor=0,total=0;for(const [s,x] of alloy){total+=x;const end=Math.round(atoms.length*total/100);while(cursor<end)atoms[order[cursor++]].species=s;}
+ return {...model,atoms,chemistry:{species,alloy:Object.fromEntries(alloy),interstitial:[...interstitial],seed}};
+}
 function serialize(model,element,options={}){
   const {atoms,bounds,metadata,boundaryPositions}=frames.toYNormal(model)??{};
   const parent=metadata?.parent;
@@ -60,24 +70,25 @@ function serialize(model,element,options={}){
     if(![1,2].includes(atom?.grain)||!axis.every((key,i)=>Number.isFinite(atom[key])&&atom[key]>=bounds.lo[i]&&atom[key]<bounds.hi[i])){
       throw Error('Invalid grain label or atom outside the exported box.');
     }
-    groups[atom.grain-1].push(axis.map(key=>asText(atom[key])).join(' '));
+    groups[atom.grain-1].push({pos:axis.map(key=>asText(atom[key])).join(' '),species:atom.species??element});
   }
   if(groups.some(g=>!g.length))throw Error('Both grains must contain atoms.');
   const id=custom?'custom-'+parent.toLowerCase():getPreset(model,parent);
   const name='polylab-'+(id&&fileToken.test(id)?id:'bicrystal')+'-'+element;
   const benchmark=metadata.polylab?.starting_geometry?.kind==='benchmark-derived';
+  const species=model.chemistry?.species??[element],composition=Object.fromEntries(species.map(s=>[s,0]));
   const lmp=[`PolyLab ${benchmark?'starting geometry':'unrelaxed'} ${parent} ${custom?'custom nonperiodic':'CSL'} bicrystal (${id??'preset'}, ${element})`,'',
-    atoms.length+' atoms','1 atom types','',
+    atoms.length+' atoms',species.length+' atom types','',
     ...axis.map((c,i)=>asText(bounds.lo[i])+' '+asText(bounds.hi[i])+' '+c+'lo '+c+'hi'),
-    '', 'Masses','',`1 ${material.mass} # ${element}`,'','Atoms # atomic',''];
+    '', 'Masses','',...species.map((s,i)=>`${i+1} ${registry.option(parent,s,true).mass} # ${s}`),'','Atoms # atomic',''];
   const ext=[String(atoms.length),
     `Lattice="${asText(lengths[0])} 0 0 0 ${asText(lengths[1])} 0 0 0 ${asText(lengths[2])}" Origin="${bounds.lo.map(asText).join(' ')}" Properties=species:S:1:pos:R:3:id:I:1:grain:I:1 pbc="${pbc.map(periodic=>periodic?'T':'F').join(' ')}"`];
   let i=0;
   for(let grain=1;grain<=2;grain++){
-    for(const pos of groups[grain-1]){
+    for(const {pos,species:s} of groups[grain-1]){
       i++;
-      lmp.push(`${i} 1 ${pos}`);
-      ext.push(`${element} ${pos} ${i} ${grain}`);
+      composition[s]++;lmp.push(`${i} ${species.indexOf(s)+1} ${pos}`);
+      ext.push(`${s} ${pos} ${i} ${grain}`);
     }
   }
   const md={
@@ -86,7 +97,7 @@ function serialize(model,element,options={}){
       ...(halfWidth!==undefined?{void_search_half_width_A:halfWidth}:{})}}:{}),
     geometry:'bicrystal',parent,count:atoms.length,pbc:[...pbc],units:'angstrom',
     reference_bounds:{lo:[...bounds.lo],hi:[...bounds.hi]},
-    composition:{[element]:atoms.length},atom_types:{1:element},defect_inserted:false,frozen_atom_ids:[],
+    composition,atom_types:Object.fromEntries(species.map((s,i)=>[i+1,s])),chemistry:model.chemistry??null,defect_inserted:false,frozen_atom_ids:[],
     polylab_export:{
       schema_version:2,
       element_prototype:{element,lattice:parent,classification:material.kind,note:material.note,
@@ -141,7 +152,7 @@ async function continueToDesigner(model,element,options){
   location.href=destination.href;
   return true;
 }
-const api=Object.freeze({elements,forParent,serialize,download,continueToDesigner});
+const api=Object.freeze({elements,forParent,applyChemistry,serialize,download,continueToDesigner});
 root.PolyLabExport=api;
 if(typeof module==='object'&&module.exports)module.exports=api;
 })(globalThis);

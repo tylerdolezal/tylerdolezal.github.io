@@ -13,9 +13,9 @@
 <script src="starter.js?v=poly-starter1" defer></script>
 <script src="elements.js?v=material1" defer></script>
 <script src="../periodic-table.js?v=lab1" defer></script>
-<script src="export.js?v=0211" defer></script>
+<script src="export.js?v=0215-alloy1" defer></script>
 <script src="interstitial.js?v=poly-pbc-gb1&amp;brand=1" defer></script>
-<script src="view.js?v=0212" defer></script>
+<script src="view.js?v=0215-alloy1" defer></script>
 <link rel="stylesheet" href="../brand.css?v=1"></head><body>
 <header class="sf-header"><div class="wrap top"><a class="sf-brand" href="../index.html">simsForge</a><a href="../custom/index.html">Custom Build</a></div></header>
 <main class="wrap">
@@ -73,7 +73,7 @@
             <span id="element-label">Select element</span>
             <div id="element-table"></div>
             <label class="element-custom-control"><input type="checkbox" id="allow-custom-element"> Allow custom element–lattice combinations</label>
-            <p id="element-hint" aria-live="polite"></p>
+            <p id="element-hint" aria-live="polite"></p><label>Periodic table selection role <select id="chem-role"><option value="host">Parent element</option><option value="alloy">Substitutional alloy</option><option value="interstitial">Interstitial species (initially empty)</option></select></label><div id="chem-list"></div><label>Alloy random seed <input id="chem-seed" type="number" step="1" value="42"></label><p>Interstitial species are declared for subsequent GC-MC; use the void search to generate candidate sites.</p>
             <div id="alternate-lattices" aria-label="Other lattices for this element"></div><select id="element" name="element" hidden aria-hidden="true" tabindex="-1"></select>
           </div>
           <label><span id="a-label">Lattice parameter (Å)</span><input id="a" name="a" type="number" step="any" min="2" max="8" required inputmode="decimal"></label>
