@@ -58,9 +58,10 @@ function render(card,s,{typeName,refresh,update,manualBulk,atomCount,replicas}){
   const budget=el('p','',body);budget.className='muted';budget.dataset.calibrationBudget='true';
   const advanced=el('details','',body);el('summary','Sampling and convergence settings',advanced);
   const controls=el('div','',advanced);controls.className='sgc-mu-grid';
-  field(controls,'Burn-in attempted moves per atom / iteration','burn','24','number','1');field(controls,'Production attempted moves per atom / iteration','production','120','number','1');
-  field(controls,'Maximum iterations','iterations','12','number','1');field(controls,'Composition tolerance (at.%)','tolerance','1','number');field(controls,'Maximum Δμ change (eV)','step','0.05','number');field(controls,'Initial Δμ override (eV): '+names.join(', '),'initialMu','Automatic (recommended)');
+  field(controls,'Burn-in attempted moves per atom / iteration','burn','5','number','1').min='0';field(controls,'Production attempted moves per atom / iteration','production','20','number','1').min='1';
+  field(controls,'Maximum iterations','iterations','5','number','1').min='1';field(controls,'Composition tolerance (at.%)','tolerance','1','number');field(controls,'Maximum Δμ change (eV)','step','0.05','number');field(controls,'Initial Δμ override (eV): '+names.join(', '),'initialMu','Automatic (recommended)');
   el('small','Each attempted move per atom corresponds to one sweep: '+(atomCount??0).toLocaleString()+' trial moves. Automatic calibration seeds require compatible screened or confirmed records; otherwise use a dilute estimate.',advanced);
+  el('small','Short runs are allowed. Automatic blocks use 2–8 snapshots; insufficient blocks or fewer than two independent qualifying evaluations cannot confirm calibration. Short blocks may underestimate correlations.',controls);
   function estimate(){const current={...lib.defaults(),...s.sgcStudy},n=atomCount??0,r=replicas?.()??1,per=(current.burn+current.production)*n*r;budget.textContent=per.toLocaleString()+' attempted moves per iteration across '+r+' replicas · up to '+(per*current.iterations).toLocaleString()+' per condition.';}
   estimate();d.addEventListener('input',estimate);
  }

@@ -79,14 +79,17 @@ def bind_config(p, design, metadata):
     require(isinstance(sampler,dict),'Sampling settings must be an object.')
     sampling={
         'replicas':positive_int(sampler.get('replicas',2),'replica count',2,16),
-        'burn_sweeps':positive_int(sampler.get('burn_sweeps',24),'burn-in sweeps'),
-        'production_sweeps':positive_int(sampler.get('production_sweeps',120),'production sweeps'),
+        'burn_sweeps':positive_int(sampler.get('burn_sweeps',5),'burn-in sweeps',0),
+        'production_sweeps':positive_int(sampler.get('production_sweeps',20),'production sweeps'),
         'sample_every_sweeps':positive_int(sampler.get('sample_every_sweeps',1),'sampling stride in sweeps'),
         'seed':positive_int(sampler.get('seed',937722),'random seed',1,2147483647)}
-    block=positive_int(p.get('block_samples',8),'block size in snapshots',2)
     minimum=positive_int(p.get('min_blocks',12),'minimum complete blocks',4)
-    chunks=sampling['production_sweeps']//sampling['sample_every_sweeps']//block
-    require(chunks>=2 and chunks*sampling['replicas']>=minimum,'Use more production sweeps or smaller sampling blocks.')
+    snapshots=sampling['production_sweeps']//sampling['sample_every_sweeps']
+    needed=max(2,(minimum+sampling['replicas']-1)//sampling['replicas'])
+    automatic_block=max(2,min(8,snapshots//needed))
+    block=positive_int(p.get('block_samples',automatic_block),'block size in snapshots',2)
+    # Short sampling is permitted; the statistics routine reports insufficient
+    # evidence rather than certifying a result without enough complete blocks.
     temp=p.get('temperature_K')
     require(type(temp) in (int,float) and math.isfinite(temp) and 1e-6<=temp<=1e6,'Enter a positive temperature in K.')
     if 'swap_types' in p or 'swap_move_fraction' in p:

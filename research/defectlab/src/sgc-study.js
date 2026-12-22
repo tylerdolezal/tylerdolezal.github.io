@@ -2,7 +2,7 @@
 (function(root){
 'use strict';
 const kinds=new Set(['sgc_transmute','hybrid_c_sgc']);
-const defaults=()=>({mode:'known',temperatures:'',values:'',entry:'list',rangeMin:-0.5,rangeMax:0.5,points:9,guideLow:5,guideHigh:30,initializeNearTarget:true,burn:24,production:120,iterations:12,tolerance:1,step:0.05,initialMu:'',confirmBulk:false});
+const defaults=()=>({mode:'known',temperatures:'',values:'',entry:'list',rangeMin:-0.5,rangeMax:0.5,points:9,guideLow:5,guideHigh:30,initializeNearTarget:true,burn:5,production:20,iterations:5,tolerance:1,step:0.05,initialMu:'',confirmBulk:false});
 const requested=s=>!!s?.sgcStudy&&(s.sgcStudy.mode!=='known'||s.sgcStudy.entry==='range'||!!s.sgcStudy.temperatures?.trim()||!!s.sgcStudy.values?.trim());
 const num=(v,label)=>{if(String(v).trim()===''||!Number.isFinite(Number(v)))throw Error('Enter numeric '+label+'.');return Number(v)};
 const ints=(v,min,max,label)=>{if(!Number.isSafeInteger(v)||v<min||v>max)throw Error(label+' must be '+min+'–'+max+'.');return v};
@@ -39,8 +39,8 @@ function expand(s){
  if(new Set(temperatures).size!==temperatures.length||new Set(vectors.map(v=>JSON.stringify(v))).size!==vectors.length)throw Error('Remove duplicate temperatures or chemical-potential/composition conditions.');
  if(temperatures.length*vectors.length>100)throw Error('Use at most 100 conditions per study.');
  if(cal){
-  ints(o.burn,1,1000000,'Burn-in sweeps');ints(o.production,48,1000000,'Production sweeps');
-  ints(o.iterations,2,1000,'Maximum iterations');
+  ints(o.burn,0,Number.MAX_SAFE_INTEGER,'Burn-in sweeps');ints(o.production,1,Number.MAX_SAFE_INTEGER,'Production sweeps');
+  ints(o.iterations,1,Number.MAX_SAFE_INTEGER,'Maximum iterations');
   if(!(Number.isFinite(o.tolerance)&&o.tolerance>0&&o.tolerance<100))throw Error('Enter a positive composition tolerance below 100 at.%.');
   if(o.initialMu.trim()){const a=o.initialMu.trim().split(/[,;\s]+/);if(a.length!==others.length||!a.every(v=>Number.isFinite(Number(v))))throw Error('Enter one initial Δμ for each nonreference species.');}
   if(!(Number.isFinite(o.step)&&o.step>0))throw Error('Enter a positive maximum Δμ step.');
