@@ -77,7 +77,7 @@ def batch(root, job, env, manifest):
     return 0 if accepted == len(paths) else 2
 
 
-def energy_comparison(root, job, env, manifest):
+def energy_comparison(root, job, env, manifest, selected=None, aggregate=False):
     cases = manifest['cases']
     if not 2 <= len(cases) <= 80 or manifest['reference'] != 'C001':
         raise ValueError('Invalid energy comparison selection.')
@@ -111,13 +111,27 @@ def energy_comparison(root, job, env, manifest):
         tmp.write_text(json.dumps(doc, indent=2, allow_nan=False)+'\n', encoding='utf-8')
         tmp.replace(dest)
 
-    record()
-    for row in rows:
+    if selected is not None and not 1 <= selected <= len(rows):
+        raise ValueError('Invalid array case index.')
+    if aggregate:
+        for row in rows:
+            path = root / 'results' / 'comparisons' / row['id'] / 'case-status.json'
+            try:
+                saved = json.loads(path.read_text())
+                if saved['id'] != row['id'] or saved['status'] not in ('converged','nonconverged','failed'):
+                    raise ValueError('Invalid case status')
+                row.update(saved)
+            except (OSError, ValueError, KeyError):
+                row.update(status='failed', error='Missing or invalid task result; inspect scheduler logs.')
+    elif selected is None:
+        record()
+    for row in ([] if aggregate else rows if selected is None else [rows[selected-1]]):
         cid = row['id']
         rel = 'results/comparisons/' + cid
         out = root / rel
         row['status'] = 'running'
-        record()
+        if selected is None:
+            record()
         print('Energy comparison: '+cid+' '+row['label'], flush=True)
         try:
             out.mkdir(parents=True)
@@ -173,6 +187,14 @@ def energy_comparison(root, job, env, manifest):
             row['status'] = 'failed'
             row['error'] = str(e).replace(str(root)+os.sep, '')
             print(cid+': '+row['error'], file=sys.stderr, flush=True)
+        if selected is not None:
+            out.mkdir(parents=True, exist_ok=True)
+            tmp = out / 'case-status.tmp'
+            tmp.write_text(json.dumps(row, allow_nan=False))
+            tmp.replace(out / 'case-status.json')
+            return 0 if row['status'] == 'converged' else 2
+        record()
+    if aggregate:
         record()
     with (root/'results'/'energy-comparison.csv').open('w', newline='', encoding='utf-8') as f:
         fields = ['id','label','status','atom_count','energy_eV','delta_energy_eV','force_norm_eV_A','max_force_eV_A','pressure_bar','volume_A3','stopping_criterion']
@@ -191,7 +213,17 @@ def main():
     plan_file = root / 'sims_file' / 'neb_plan.json'
     neb = plan_file.is_file()
     comparison = root / 'configuration' / 'energy-comparison.json'
-    if (neb or comparison.is_file()) and results.exists() and any(p.name not in {'metadata.json','runtime.json','project-stage.json'} for p in results.iterdir()):
+    args = sys.argv[1:]
+    selected = None
+    aggregate = False
+    if args:
+        if comparison.is_file() and args == ['--aggregate']:
+            aggregate = True
+        elif comparison.is_file() and len(args) == 2 and args[0] == '--case':
+            selected = int(args[1])
+        else:
+            raise ValueError('Unknown execution arguments.')
+    if selected is None and not aggregate and (neb or comparison.is_file()) and results.exists() and any(p.name not in {'metadata.json','runtime.json','project-stage.json'} for p in results.iterdir()):
         print('Archive or empty results/ before rerunning this comparison or NEB batch.', file=sys.stderr)
         return 2
     results.mkdir(exist_ok=True)
@@ -201,7 +233,7 @@ def main():
     env = os.environ.copy()
     env['OMP_NUM_THREADS'] = str(job['threads_per_process'])
     if comparison.is_file():
-        return energy_comparison(root, job, env, json.loads(comparison.read_text(encoding='utf-8')))
+        return energy_comparison(root, job, env, json.loads(comparison.read_text(encoding='utf-8')), selected, aggregate)
     plan = json.loads(plan_file.read_text(encoding='utf-8')) if neb else None
     if plan and plan.get('schema') == BATCH_SCHEMA:
         return batch(root, job, env, plan)
