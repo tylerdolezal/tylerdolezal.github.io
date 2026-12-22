@@ -20,7 +20,7 @@ window.SF = (()=>{
    if(!match[1]){if(a.classList.contains('sf-brand'))a.setAttribute('aria-label','simsForge · Quick Start project');else a.textContent='← Quick Start project';}
   }
  }
- const read=k=>{try{return JSON.parse(localStorage.getItem(key+':'+k))}catch(e){return null}}, write=(k,v)=>localStorage.setItem(key+':'+k,JSON.stringify(v));
+ const read=k=>{try{const raw=localStorage.getItem(key+':'+k);return raw===null&&context?.valid&&k===page?context.labDraft(k):JSON.parse(raw)}catch(e){return null}}, write=(k,v)=>localStorage.setItem(key+':'+k,JSON.stringify(v));
  const fields=(scope=document)=>Array.from(scope.querySelectorAll('input:not([type=file]),select,textarea')).map(x=>({id:x.id,value:x.value,checked:x.checked}));
  function apply(scope,values){Array.from(scope.querySelectorAll('input:not([type=file]),select,textarea')).forEach((x,i)=>{let v=x.id?values.find(y=>y.id===x.id):values[i];if(v){x.value=v.value;if(['checkbox','radio'].includes(x.type))x.checked=v.checked}})}
  let save=()=>{},busy=false,overviewProvider=null,savedOverview=null,overviewOpen=!(window.matchMedia?.('(max-width:1199px)').matches);

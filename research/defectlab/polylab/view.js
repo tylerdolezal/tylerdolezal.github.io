@@ -540,5 +540,16 @@ async function submit(kind){
   finally{if(stage===latestStage)setOutputs(!!model&&!changed);}
 }
 for(const b of outputButtons)b.onclick=()=>submit(b.dataset.export??'continue');
-setParent('FCC');
+// A project stage owns its own lab draft. Only the same lab's earlier settings are eligible.
+const research=window.SFStage?.valid, inherited=research?SFStage.labDraft('polylab'):null;
+if(inherited?.drafts&&Array.isArray(inherited.drafts)){
+ for(const entry of inherited.drafts)if(Array.isArray(entry)&&typeof entry[0]==='string'&&entry[1]?.values)drafts.set(entry[0],entry[1]);
+ allowCustom.checked=!!inherited.allowCustom;
+}
+setParent(['FCC','BCC','HCP'].includes(inherited?.parent)?inherited.parent:'FCC');
+if(inherited?.mode==='custom')setMode('custom');
+if(research){
+ const remember=()=>{try{saveDraft();localStorage.setItem(SFStage.draftKey()+':polylab',JSON.stringify({parent:activeParent,mode,allowCustom:allowCustom.checked,drafts:[...drafts]}))}catch(e){say('Could not save polyLab settings: '+e.message)}};
+ remember();document.addEventListener('input',remember);document.addEventListener('change',remember);document.addEventListener('click',()=>queueMicrotask(remember));window.addEventListener('pagehide',remember);
+}
 })();
