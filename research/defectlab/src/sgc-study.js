@@ -2,10 +2,16 @@
 (function(root){
 'use strict';
 const kinds=new Set(['sgc_transmute','hybrid_c_sgc']);
-const defaults=()=>({mode:'known',temperatures:'',values:'',entry:'list',rangeMin:-0.5,rangeMax:0.5,points:9,guideLow:5,guideHigh:30,initializeNearTarget:true,burn:5,production:20,iterations:5,tolerance:1,step:0.05,initialMu:'',confirmBulk:false});
+const defaults=()=>({mode:'known',temperatures:'',values:'',entry:'list',rangeMin:-0.5,rangeMax:0.5,points:9,guideLow:5,guideHigh:30,initializeNearTarget:true,burn:10,production:30,iterations:10,tolerance:1,step:0.05,initialMu:'',confirmBulk:false});
 const requested=s=>!!s?.sgcStudy&&(s.sgcStudy.mode!=='known'||s.sgcStudy.entry==='range'||!!s.sgcStudy.temperatures?.trim()||!!s.sgcStudy.values?.trim());
 const num=(v,label)=>{if(String(v).trim()===''||!Number.isFinite(Number(v)))throw Error('Enter numeric '+label+'.');return Number(v)};
 const ints=(v,min,max,label)=>{if(!Number.isSafeInteger(v)||v<min||v>max)throw Error(label+' must be '+min+'–'+max+'.');return v};
+function samplingBudget(production,replicas){
+ const valid=Number.isSafeInteger(production)&&production>=1&&Number.isSafeInteger(replicas)&&replicas>=2&&replicas<=16;
+ if(!valid)return {valid:false,minimumProduction:null};
+ const needed=Math.max(2,Math.ceil(12/replicas)),block=Math.max(2,Math.min(8,Math.floor(production/needed))),perReplica=Math.floor(production/block),total=replicas*perReplica;
+ return {valid:perReplica>=2&&total>=12,minimumProduction:2*needed,block,perReplica,total};
+}
 function expand(s){
  if(!requested(s))return null;
  const o={...defaults(),...s.sgcStudy},cal=o.mode==='calibrate',discovery=['probe','guided'].includes(o.mode),ref=s.reference_type,types=s.active_types??[],others=types.filter(t=>t!==ref);
@@ -82,6 +88,8 @@ function make(design,metadata,settings){
   if(design.structure?.boundary?.join(' ')!=='p p p')throw Error('Calibration requires three periodic boundaries.');
   if(Object.entries(design.structure?.counts??{}).some(([t,n])=>n>0&&!stage.active_types.includes(+t)))throw Error('Calibration requires all occupied species in the substitutional pool.');
   if(!Number.isInteger(replicas)||replicas<2||replicas>16)throw Error('Calibration requires 2–16 independent sampling replicas per condition.');
+  const budget=samplingBudget(o.production,replicas);
+  if(!budget.valid)throw Error('Calibration sampling insufficient: '+budget.total+' complete blocks; need 12 total and 2 per replica. Use at least '+budget.minimumProduction+' production sweeps with '+replicas+' replicas (30 recommended initially).');
  }
  const mode=cal?'calibrate':'known',stageId=String(index+1).padStart(3,'0');
  return {schema:'simsforge.sgc-study.v1',mode,stageId,replicas,...(eligibleBulk(design,metadata,stage)?{initial_relaxation_policy:POLICY}:{}),...(discovery?{discovery_mode:o.mode}:{}),...(o.mode==='guided'&&o.initializeNearTarget!==false?{composition_initialization:'target_offset_v1'}:{}),conditions:list.map((v,i)=>{
@@ -121,6 +129,6 @@ function resolveGuided(matrix,records,identity,knowledge){
  return matrix;
 }
 function taskCount(matrix){return matrix.conditions.length*(matrix.mode==='calibrate'?1:matrix.replicas)}
-root.SFSGCStudy={defaults,requested,expand,effective,make,taskCount,resolveGuided};if(typeof module!=='undefined')module.exports=root.SFSGCStudy;
+root.SFSGCStudy={defaults,requested,expand,effective,make,taskCount,resolveGuided,samplingBudget};if(typeof module!=='undefined')module.exports=root.SFSGCStudy;
 })(globalThis);
 
