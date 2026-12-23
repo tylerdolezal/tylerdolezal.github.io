@@ -50,6 +50,28 @@ finally:
     lmp.close()
 '''
 
+def allocation_errors(job):
+    """Validate scheduler-provided rank allocation before probing or production."""
+    n = ranks(job)
+    errors = []
+    if os.environ.get('SLURM_JOB_ID') or os.environ.get('SLURM_NTASKS'):
+        try:
+            if int(os.environ.get('SLURM_NTASKS', '0')) != n:
+                errors.append('SLURM task allocation differs from exported rank count (expected '+str(n)+')')
+        except ValueError:
+            errors.append('Invalid SLURM_NTASKS')
+    if os.environ.get('PBS_JOBID') or os.environ.get('PBS_NODEFILE'):
+        path = os.environ.get('PBS_NODEFILE')
+        try:
+            if not path:
+                raise OSError('PBS_NODEFILE is not set')
+            slots = len([line for line in Path(path).read_text().splitlines() if line.strip()])
+            if slots != n:
+                errors.append('PBS slot allocation differs from exported rank count (expected '+str(n)+', received '+str(slots)+')')
+        except OSError as e:
+            errors.append('Cannot read the PBS allocation: '+str(e))
+    return errors
+
 def check(compute=False):
     job = job_config()
     mc = uses_python()
@@ -73,11 +95,8 @@ def check(compute=False):
     for name in config.get('design', {}).get('potential', {}).get('manual', {}).get('files', []):
         if not (ROOT / 'potentials' / name).is_file(): errors.append('Missing potential '+name)
     if shutil.disk_usage(ROOT).free < 100 * 1024**2: errors.append('Less than 100 MiB free on package filesystem')
-    if compute and os.environ.get('SLURM_NTASKS') and int(os.environ['SLURM_NTASKS']) != n:
-        errors.append('Slurm task allocation differs from exported rank count')
-    if compute and os.environ.get('PBS_NODEFILE'):
-        slots = len(Path(os.environ['PBS_NODEFILE']).read_text().splitlines())
-        if slots != n: errors.append('PBS slot allocation differs from exported rank count')
+    if compute:
+        errors.extend(allocation_errors(job))
     if mc:
         launcher = job.get('mc_mpi_launcher') or 'mpirun -np {ranks}'
         prefix = shlex.split(launcher.replace('{ranks}', str(n))) if job.get('environment') == 'hpc' or n > 1 else []
@@ -150,6 +169,7 @@ PAIR_PACKAGE = {'eam':'MANYBODY','eam/alloy':'MANYBODY','eam/fs':'MANYBODY',
                 'adp':'MANYBODY','meam':'MEAM','pace':'ML-PACE','snap':'ML-SNAP',
                 'mliap':'ML-IAP'}
 JOB_ENV = ROOT / '.simsforge-runtime.env'
+RUNTIME_LOG = ROOT / 'logging' / 'runtime-preflight.log'
 POLICY = BASE / 'build-policy.json'
 
 def atomic_text(path, content):
@@ -280,14 +300,15 @@ def probe_env(path):
     command='set -e; source "$1"; python3 "$2" --probe-runtime'
     result=run(['bash','-c',command,'simsforge',str(path),str(ROOT/'configure.py')],timeout=660,cwd=ROOT)
     print(result.stdout[-10000:],flush=True)
-    with (ROOT/'runtime-preflight.log').open('a') as f:
+    RUNTIME_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with RUNTIME_LOG.open('a') as f:
         f.write('Environment: '+str(path)+'\n'+result.stdout+'\n')
     match=re.search(r'^SIMSFORGE_PACKAGE_INVENTORY (.+)$',result.stdout,re.M)
     if match and result.returncode==0:
         LAST_INVENTORY=json.loads(match.group(1))
     print('Runtime candidate result: '+('PASS' if result.returncode==0 else 'FAIL'),flush=True)
     if result.returncode and re.search(r'^SIMSFORGE_CAPABILITIES_OK\s*$',result.stdout,re.M):
-        raise ValueError('LAMMPS capabilities are present but the actual structure/potential probe failed. Inspect runtime-preflight.log; a rebuild is not automatically justified.')
+        raise ValueError('LAMMPS capabilities are present but the actual structure/potential probe failed. Inspect logging/runtime-preflight.log; a rebuild is not automatically justified.')
     return result.returncode==0
 
 def setup_text(job):
@@ -322,7 +343,8 @@ def publish_runtime(env, kind, extra=None):
     decision='BUILD' if kind=='managed' else 'REUSE'
     message='Runtime decision: '+decision+'; source: '+str(env)+'; kind: '+kind
     print(message,flush=True)
-    with (ROOT/'runtime-preflight.log').open('a') as f: f.write(message+'\n')
+    RUNTIME_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with RUNTIME_LOG.open('a') as f: f.write(message+'\n')
 
 def installed_package_inventory(output):
     """Read the advertised package section only, not arbitrary help text."""
@@ -427,7 +449,7 @@ def build_runtime(policy, setup):
                 +'export LD_LIBRARY_PATH='+shlex.quote(str(prefix/'lib'))+':'+shlex.quote(str(prefix/'lib64'))+':"${LD_LIBRARY_PATH:-}"\n'
                 +'export PYTHONPATH='+shlex.quote(str(dest/'python'))+':"${PYTHONPATH:-}"\n')
     if not verify_managed_install(dest,packages,source_commit):
-        raise ValueError('Built runtime failed actual-job smoke test; see '+str(ROOT/'runtime-preflight.log')+' and '+str(log))
+        raise ValueError('Built runtime failed actual-job smoke test; see '+str(RUNTIME_LOG)+' and '+str(log))
 
 
 def shell_setup(setup, command, timeout=45):
@@ -517,11 +539,14 @@ def discover_site_runtime(setup, candidate):
                         atomic_text(BASE/'simsForge.env',lmp)
                         return True
     if not valid_python:
-        raise ValueError('No compatible Python environment with required NumPy/mpi4py was discovered. A LAMMPS rebuild alone cannot fix Python dependencies. See runtime-preflight.log; use a site Python module supplying these packages.')
+        raise ValueError('No compatible Python environment with required NumPy/mpi4py was discovered. A LAMMPS rebuild alone cannot fix Python dependencies. See logging/runtime-preflight.log; use a site Python module supplying these packages.')
     return build_setup
 
 
 def prepare_runtime():
+    errors = allocation_errors(job_config())
+    if errors:
+        raise ValueError('; '.join(errors)+'; adjust scheduler resources and re-export the package.')
     import fcntl
     BASE.mkdir(parents=True,exist_ok=True,mode=0o700)
     # Shared filesystem lock prevents concurrent preparations building duplicate runtimes.
@@ -568,7 +593,7 @@ def prepare_runtime():
             if selected is True: return
             if selected is None:
                 if (ROOT/'bootstrap.sh').is_file():
-                    raise ValueError('No compatible site runtime or complete build toolchain was found. Check runtime-preflight.log and available compiler, MPI, CMake and Git modules.')
+                    raise ValueError('No compatible site runtime or complete build toolchain was found. Check logging/runtime-preflight.log and available compiler, MPI, CMake and Git modules.')
                 build_runtime(read_policy(),setup)
                 return
             # Compile using the exact site toolchain chosen in the isolated search.

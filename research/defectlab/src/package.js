@@ -26,6 +26,52 @@ function studyError(p){
  const rs=root.SFResearchStudy??(typeof module!=='undefined'?require('./research-study.js'):null);
  return rs?.validate?.(p)?.join(' ')??'';
 }
+// All HPC scripts (including the Job Builder preview) share one scheduler contract.
+function schedulerScript(c,role='production',{energyArray=false,sharedRelax=false}={}){
+ if(!['slurm','pbs'].includes(c.scheduler)||!['prepare','production','aggregate'].includes(role))throw Error('Unsupported scheduler or job stage.');
+ const array=role==='production'&&c.replica_execution==='array', aggregate=role==='aggregate';
+ const nodes=aggregate?1:c.nodes, ppn=aggregate?1:c.mpi_processes_per_node, threads=aggregate?1:c.threads_per_process;
+ const wall=role==='production'?c.walltime:'02:00:00', memory=aggregate?null:c.memory_gb_per_node, gpus=aggregate?0:c.gpus_per_node;
+ if(c.scheduler==='pbs'&&!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,229}$/.test(c.job_name))throw Error('PBS job names must begin with a letter or digit and contain at most 230 safe characters.');
+ const range=array?'1-'+c.replica_count+(energyArray?'%'+c.energy_concurrency:''):null;
+ if(array&&(!Number.isSafeInteger(c.replica_count)||c.replica_count<2||energyArray&&(!Number.isSafeInteger(c.energy_concurrency)||c.energy_concurrency<1||c.energy_concurrency>c.replica_count)))throw Error('Invalid scheduler array size or concurrency.');
+ const lines=['#!/bin/bash'];
+ if(c.scheduler==='slurm'){
+  lines.push('#SBATCH --job-name='+c.job_name,'#SBATCH --nodes='+nodes,'#SBATCH --ntasks='+nodes*ppn,'#SBATCH --ntasks-per-node='+ppn,'#SBATCH --cpus-per-task='+threads,'#SBATCH --time='+wall);
+  if(array)lines.push('#SBATCH --array='+range);
+  lines.push('#SBATCH --output=logging/slurm-'+(array?'%A_%a':'%j')+'.out');
+  if(c.account)lines.push('#SBATCH --account='+c.account);
+  if(c.queue)lines.push('#SBATCH --partition='+c.queue);
+  if(memory)lines.push('#SBATCH --mem='+memory+'G');
+  if(gpus)lines.push('#SBATCH --gpus-per-node='+gpus);
+ }else{
+  lines.push('#PBS -S /bin/bash','#PBS -N '+c.job_name,'#PBS -l select='+nodes+':ncpus='+ppn*threads+':mpiprocs='+ppn+':ompthreads='+threads+(memory?':mem='+memory+'gb':'')+(gpus?':ngpus='+gpus:''),'#PBS -l walltime='+wall,
+   '#PBS -j oe','#PBS -o logging/','#PBS -V');
+  if(array)lines.push('#PBS -r y','#PBS -J '+range);
+  if(c.account)lines.push('#PBS -A '+c.account);
+  if(c.queue)lines.push('#PBS -q '+c.queue);
+ }
+ lines.push('','set -e',c.scheduler==='pbs'?'cd "${PBS_O_WORKDIR:?Submit from package root}"':'cd "${SLURM_SUBMIT_DIR:?Submit from package root}"','export OMP_NUM_THREADS='+threads);
+ if(role==='prepare'){
+  lines.push('source ./bootstrap.sh','sf_init_modules || true','source ./site-setup.sh','sf_bootstrap_python','python3 configure.py --prepare-runtime','source ./.simsforge-runtime.env');
+  if(sharedRelax)lines.push('python3 execute.py --prepare');
+ }else{
+  lines.push('if [[ ! -f .simsforge-runtime.env ]]; then echo "Runtime preparation did not complete. Run bash submit.sh from the package root." >&2; exit 2; fi','source ./.simsforge-runtime.env');
+  if(aggregate)lines.push('python3 _execute_impl.py --aggregate');
+  else lines.push('python3 execute.py'+(array?' '+(energyArray?'--case':'--replica')+' "'+(c.scheduler==='slurm'?'${SLURM_ARRAY_TASK_ID:?Missing array index}':'${PBS_ARRAY_INDEX:?Missing array index}')+'"':''));
+ }
+ return lines.join('\n')+'\n';
+}
+function schedulerSubmit(c,energyArray){
+ const common='#!/bin/bash\nset -eu\ncd "$(dirname "$0")"\nif [[ -n "${SLURM_JOB_ID:-}${PBS_JOBID:-}" ]]; then echo "Run bash submit.sh on the login node, not through sbatch or qsub." >&2; exit 2; fi\nif (( $# )); then echo "Usage: bash submit.sh" >&2; exit 2; fi\nmkdir -p logging\n';
+ const guard=energyArray?'if [[ -d results/comparisons || -e results/energy-comparison.json ]]; then echo "Archive previous results before submitting." >&2; exit 2; fi\n':'';
+ const client=c.scheduler==='slurm'?'sbatch':'qsub';
+ const checks='command -v '+client+' >/dev/null || { echo "Scheduler command '+client+' is not available." >&2; exit 2; }\nfor script in prepare.sh production.sh'+(energyArray?' aggregate.sh':'')+'; do\n  [[ -r "$script" ]] || { echo "Missing $script." >&2; exit 2; }\ndone\n';
+ if(c.scheduler==='slurm')return common+guard+checks+
+  'submit_job() {\n  local id\n  id=$(sbatch --parsable "$@") || return $?\n  id=${id%%;*}\n  [[ "$id" =~ ^[0-9]+$ ]] || { echo "Unexpected sbatch job ID: $id" >&2; return 2; }\n  printf "%s\\n" "$id"\n}\nPREP=$(submit_job prepare.sh)\necho "Preparation job: $PREP"\nTASKS=$(submit_job --dependency=afterok:"$PREP" production.sh)\necho "Production job: $TASKS"\n'+(energyArray?'AGG=$(submit_job --dependency=afterok:"$PREP",afterany:"$TASKS" aggregate.sh)\necho "Aggregation job: $AGG"\n':'');
+ return common+guard+checks+
+  'submit_job() {\n  local id\n  id=$(qsub -j oe -o "$PWD/logging/" "$@") || return $?\n  [[ "$id" =~ ^[0-9]+(\\[\\])?([.][A-Za-z0-9_.-]+)?(@[A-Za-z0-9_.-]+)?$ ]] || { echo "Unexpected qsub job ID: $id" >&2; return 2; }\n  printf "%s\\n" "$id"\n}\nPREP=$(submit_job prepare.sh)\necho "Preparation job: $PREP"\nTASKS=$(submit_job -W "depend=afterok:$PREP" production.sh)\necho "Production job: $TASKS"\n'+(energyArray?'AGG=$(submit_job -W "depend=afterok:$PREP,afterany:$TASKS" aggregate.sh)\necho "Aggregation job: $AGG"\n':'');
+}
 async function build(p,c,submit,execute,exportId,nebRunner,configureSource,bootstrapSource){if(!p?.data||!p.design||!p.compiled?.files?.['main.in']||!p.compiled?.files?.['postprocess.in']||p.compiled.schema_version!==5)throw Error('Return to Simulation Designer and regenerate inputs for this version.');const files=p.compiled.files, names=p.design.potential.manual.files, usesMC=typeof files['mc_plan.json']==='string'; if(!names.every(n=>p.potentialFiles.some(f=>f.name===n&&f.size)))throw Error('Missing potential files');const entries=[],add=(n,v)=>entries.push([c.job_name+'/'+n,v]),json=v=>JSON.stringify(v,null,2)+'\n';
  const mcPlan=usesMC?JSON.parse(files['mc_plan.json']):null,mcStages=mcPlan?.stages?.filter(s=>pythonKinds.has(s.kind))??[];
  if(usesMC&&(!mcStages.length||mcStages.some(s=>typeof s.checkpoint_end!=='boolean'||!['scientific','gzip','csv'].includes(s.trace_format))))throw Error('Return to Simulation Designer and recompile to apply Scientific data management.');
@@ -85,7 +131,7 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource,boots
   add('configuration/research-study.json',metadata);
   add('results/research-study.json',metadata);
  }
- if(!matrix)add('results/metadata.json',json({schema:'simsforge.results.v1',...(p.projectStage?{projectStage:p.projectStage}:{}),exportId:exportId??null,design:p.design,configuration:p.metadata??{},energy_model,neb_plan:files['neb_plan.json']?JSON.parse(files['neb_plan.json']):undefined,replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.21.18",job:c,design:p.design,energy_model}));if(usesMC){
+ if(!matrix)add('results/metadata.json',json({schema:'simsforge.results.v1',...(p.projectStage?{projectStage:p.projectStage}:{}),exportId:exportId??null,design:p.design,configuration:p.metadata??{},energy_model,neb_plan:files['neb_plan.json']?JSON.parse(files['neb_plan.json']):undefined,replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.21.19",job:c,design:p.design,energy_model}));if(usesMC){
  if(p.quickStart)throw Error('Python Monte Carlo export is available in Custom Build only.');
 
  const pure=root.SimsForgeMCPython??(typeof module!=='undefined'?require('./mc-python-assets.js'):null);
@@ -118,24 +164,10 @@ if __name__ == '__main__':
  const energyArray=!!p.energyComparison&&c.replica_execution==='array';
  const sharedRelax=!!matrix?.initial_relaxation_policy&&c.replica_execution==='array';
  add('logging/','');
- const prepare=submit.split('\n').filter(line=>!/^#SBATCH --(?:array|output|error)=|^#PBS -J /.test(line)).map(line=>{
-  if(/^#SBATCH --time=/.test(line))return '#SBATCH --time=02:00:00\n#SBATCH --output=logging/slurm-%j.out';
-  if(/^#PBS -l walltime=/.test(line))return '#PBS -l walltime=02:00:00';
-  if(line.startsWith('python3 execute.py'))return 'source ./bootstrap.sh\nsf_init_modules || true\nsource ./site-setup.sh\nsf_bootstrap_python\npython3 configure.py --prepare-runtime\nsource ./.simsforge-runtime.env'+(sharedRelax?'\npython3 execute.py --prepare':'');
-  return line;
- }).join('\n');
- if(!prepare.includes('python3 configure.py --prepare-runtime'))throw Error('Cannot construct scheduler preparation script.');
- const production=(c.scheduler==='slurm'?submit.replace(/^#SBATCH --(?:output|error)=.*\n/gm,'').replace(/^#SBATCH --time=.*$/m,line=>line+'\n#SBATCH --output=logging/slurm-'+(c.replica_execution==='array'?'%A_%a':'%j')+'.out'):submit).split('\n').map(line=>line.startsWith('python3 execute.py')?'source ./.simsforge-runtime.env\n'+line:line).join('\n');
- add('prepare.sh',prepare);
- add('production.sh',production);
- const wrapper='#!/bin/bash\nset -eu\ncd "$(dirname "$0")"\nmkdir -p logging\nif [[ -n "${SLURM_JOB_ID:-}${PBS_JOBID:-}" ]]; then echo "Run bash submit.sh on the login node, not through sbatch or qsub." >&2; exit 2; fi\nif (( $# )); then echo "Usage: bash submit.sh" >&2; exit 2; fi\n';
- if(energyArray){
- const aggregation=prepare.split('\n').filter(l=>!/^#SBATCH --(?:gpus-per-node|mem)=/.test(l)).map(l=>/^#SBATCH --nodes=/.test(l)?'#SBATCH --nodes=1':/^#SBATCH --ntasks-per-node=/.test(l)?'#SBATCH --ntasks-per-node=1':/^#SBATCH --cpus-per-task=/.test(l)?'#SBATCH --cpus-per-task=1':/^#PBS -l select=/.test(l)?'#PBS -l select=1:ncpus=1:mpiprocs=1':l).join('\n').split('source ./bootstrap.sh')[0]+'if [[ ! -f .simsforge-runtime.env ]]; then echo "Runtime preparation did not complete." >&2; exit 2; fi\nsource ./.simsforge-runtime.env\npython3 _execute_impl.py --aggregate\n';
- add('aggregate.sh',aggregation);
- add('submit.sh',wrapper+'if [[ -d results/comparisons || -e results/energy-comparison.json ]]; then echo "Archive previous results before submitting." >&2; exit 2; fi\n'+(c.scheduler==='slurm'?'PREP=$(sbatch --parsable prepare.sh)\nPREP=${PREP%%;*}\nTASKS=$(sbatch --parsable --dependency=afterok:"$PREP" production.sh)\nTASKS=${TASKS%%;*}\nsbatch --dependency=afterok:"$PREP",afterany:"$TASKS" aggregate.sh\n':'PREP=$(qsub prepare.sh)\nTASKS=$(qsub -W depend=afterok:"$PREP" production.sh)\nqsub -W depend=afterok:"$PREP",afterany:"$TASKS" aggregate.sh\n'));
- }else add('submit.sh',wrapper+(c.scheduler==='slurm'?
-  'PREP=$(sbatch --parsable prepare.sh)\nPREP=${PREP%%;*}\necho "Preparation job: $PREP"\nsbatch --dependency=afterok:"$PREP" production.sh\n':
-  'PREP=$(qsub prepare.sh)\necho "Preparation job: $PREP"\nqsub -W depend=afterok:"$PREP" production.sh\n'));
+ add('prepare.sh',schedulerScript(c,'prepare',{sharedRelax}));
+ add('production.sh',schedulerScript(c,'production',{energyArray}));
+ if(energyArray)add('aggregate.sh',schedulerScript(c,'aggregate'));
+ add('submit.sh',schedulerSubmit(c,energyArray));
 
 }add('results/','');let guidedNote=usesMC?'\nThis is a Python-orchestrated MPI-capable preview job. Install NumPy, MPI-compatible mpi4py for multiple ranks, and a working LAMMPS Python module with its shared library (the command-line lmp binary alone is not enough). Launch execute.py, not main.in. MC steps share the live LAMMPS state with native steps. MC attempts do not advance MD time; velocities are reinitialized at the first MD step after MC. Scientific is the default: results/mc_NNN contains history.csv.gz (exact accepted-state energy and move decisions, directed composition or occupancy changes), optional interval observables.csv, summary and scientific audits, and an end-of-stage structure (the last MC stage shares final.data; no duplicate end.data). Additional structure snapshots and binary checkpoints are opt-in. Native MC warnings and errors are streamed to a concise diagnostic log; full move proposals and native transcripts are retained only in Full audit or Debug. Full audit uses moves.csv.gz; Debug uses moves.csv. Import results/ directly into the analyzer. No extra packaging step is required and no duplicate analysis archive is created automatically. Fixed-site GCMC retains an immutable catalog, and the imported host must be the exact host used to find those sites. This preview has no in-place restart for mixed protocols. Adaptive calibration studies run calibration automatically. The separate calibrate_sgc.py command also supports standalone bulk calibration from JSON settings.\n':'';
  if(p.energyComparison)guidedNote+='\nEnergy comparison: '+p.energyComparison.cases.length+' structures are minimized independently, '+(c.environment==='hpc'&&c.replica_execution==='array'?'using scheduler arrays followed by aggregation':'sequentially in one allocation')+'. Launch the generated execute.py (or bash submit.sh on HPC), not main.in directly. Each case has its own final.data, energy.csv and logs in results/comparisons/CNNN/. Import the outer results folder; energy-comparison.json and CSV include all case statuses. Only converged cases contribute to raw energy differences. Different atom counts require explicit reservoir chemical potentials to interpret formation or insertion energies. Use a fresh extraction or archive existing comparison results to rerun.\n';
@@ -154,7 +186,9 @@ if __name__ == '__main__':
 
 This archive contains ${nebPlan.paths.length} trial paths from one host. Each path uses the same potential, box and NEB settings, including ${n} images (one MPI rank per image). Paths run sequentially and reuse those MPI ranks. Size scheduler wall time and disk space for the entire batch.
 
-Extract the archive and run \`python3 execute.py\` locally (\`python execute.py\` on Windows), or submit \`submit.sh\` on your cluster. Requires Python 3 and MPI-enabled LAMMPS Python wrapper with REPLICA and compatible mpi4py. Do not launch main.in directly; the runner selects each path and keeps its outputs separate.
+Extract the archive and run \`python3 execute.py\` locally (\`python execute.py\` on Windows), or run \`bash submit.sh\` on your cluster login node. Requires Python 3 and MPI-enabled LAMMPS Python wrapper with REPLICA and compatible mpi4py. Do not launch main.in directly; the runner selects each path and keeps its outputs separate.
+
+HPC scheduler stdout/stderr and runtime preflight diagnostics are in logging/.
 
 Open **one** results/ folder in simsForge → Analyze Results. The manifest results/neb-batch.json tracks all requested paths, including failed or unfinished paths, and each path's directory contains its logs, available image snapshots and energy profile. Force-nonconverged profiles are not verified barriers. The runner continues after individual failures and exits nonzero unless all paths pass the NEB checks. Archive or empty results/ before launching again. Check endpoints and the final mechanism before interpreting potential-energy barriers.
 `);
@@ -162,7 +196,9 @@ Open **one** results/ folder in simsForge → Analyze Results. The manifest resu
  }
  add('README.md',`# ${c.job_name}: climbing-image NEB
 
-Extract the archive and run \`python3 execute.py\` locally (\`python execute.py\` on Windows), or submit \`submit.sh\` on your cluster. Requires Python 3 and MPI-enabled LAMMPS Python wrapper with REPLICA and compatible mpi4py. The job uses ${n} MPI ranks and one rank per image, including endpoints.
+Extract the archive and run \`python3 execute.py\` locally (\`python execute.py\` on Windows), or run \`bash submit.sh\` on your cluster login node. Requires Python 3 and MPI-enabled LAMMPS Python wrapper with REPLICA and compatible mpi4py. The job uses ${n} MPI ranks and one rank per image, including endpoints.
+
+HPC scheduler stdout/stderr and runtime preflight diagnostics are in logging/; import results/ directly.
 
 The endpoint replicas first relax independently. LAMMPS then runs an elastic band and a climbing-image phase. The box is fixed, and free axes are padded by 5 Å on both sides. All atoms can relax; no mechanical grips or external fields are applied.
 
@@ -190,11 +226,11 @@ if(p.quickStart){
  add('configuration/'+qs.MANIFEST_NAME,manifest);
  add('results/'+qs.MANIFEST_NAME,manifest);
  guidedNote='\nFor guided analysis, keep the project manifest in results/ and import that folder in simsForge → Analyze Results. The manifest is present before execution; its presence does not mean the simulation finished.\n';
-}add('README.md',`# ${c.job_name}\n\nGenerated by simsForge v0.21.18.\n\nExtract the archive and open a terminal in this directory. Requires Python 3 and a compatible LAMMPS installation.\n\n${c.environment==='hpc'?`Run \`${'bash'} submit.sh\` on your HPC login node.`:'Run `python3 execute.py` (or `python execute.py` on Windows).'}\n\nHPC packages run a separate runtime preparation job before production. When no compatible runtime is available, preparation automatically attempts a user-local LAMMPS build. It never modifies a system installation. Automatic builds can be disabled on restricted systems with python3 configure.py --revoke-build. Preparation uses a two-hour allocation; adjust prepare.sh to your site's policy. Verify your launch command and scheduler resources before running. The launch command is trusted user-supplied shell code.\n\n## Simulation results
+}add('README.md',`# ${c.job_name}\n\nGenerated by simsForge v0.21.19.\n\nExtract the archive and open a terminal in this directory. Requires Python 3 and a compatible LAMMPS installation.\n\n${c.environment==='hpc'?`Run \`${'bash'} submit.sh\` on your HPC login node.`:'Run `python3 execute.py` (or `python execute.py` on Windows).'}\n\nHPC packages run a separate runtime preparation job before production. When no compatible runtime is available, preparation automatically attempts a user-local LAMMPS build. It never modifies a system installation. Automatic builds can be disabled on restricted systems with python3 configure.py --revoke-build. Preparation uses a two-hour allocation; adjust prepare.sh to your site's policy. The package creates logging/ before submission on both schedulers; PBS uses its native job and task filenames. Runtime preflight diagnostics also go there. PBS may stage scheduler output back after job completion. Verify your launch command and scheduler resources before running. The launch command is trusted user-supplied shell code.\n\n## Simulation results
 
 If configuration/metadata.json includes mechanical boundary preparation, sims_file/mechanical_groups.in defines the upper, lower, grip and mobile groups by atom ID. Stress-controlled grips are integrated with NVE and retain unconstrained y velocities and forces. Applied force uses the face area at the start of each loading stage (lx*lz for periodic x; atomic x span times lz for nonperiodic x), then remains constant. Strain control prescribes grip displacement using reference separation. NPT controls only selected periodic normal axes; pressure includes any box vacuum. Nonperiodic x (m m p) may permit rigid-body rotation. Nonperiodic x/y boundaries use minimum shrink-wrap (m).
 
-Scientific output is written to \`results/\`. SLURM scheduler stdout and stderr share one file per job or array task in \`logging/\`; download results/ directly.${guidedNote}
+Scientific output is written to \`results/\`. SLURM and PBS scheduler stdout and stderr share one file per job or array task in \`logging/\`; download results/ directly.${guidedNote}
 
 - \`initialize.log\`: initialization and potential setup.
 - \`<stage>_NNN.log\`: thermodynamic log for stages with the Thermodynamics tool, numbered by execution order (e.g. minimize_001.log, equilibrate_002.log, nvt_003.log). Each log records the configured interval (iterations for minimization, timesteps for MD), plus LAMMPS start/end records. Step is cumulative and includes minimization iterations; do not interpret total step as elapsed MD time.
@@ -212,5 +248,5 @@ Scientific output is written to \`results/\`. SLURM scheduler stdout and stderr 
 LAMMPS units metal are used. In atom-resolved output, c_dl_stress[1..6] denotes signed stress times volume in bar·Å³, with components xx, yy, zz, xy, xz, yz; kinetic and virial terms are included. Divide by an explicitly chosen atomic volume before interpreting local stress (and divide by 10000 to convert bar to GPa). Atomic volume is not uniquely defined. Global stress is normalized by the entire simulation box volume, which may include empty space for nonperiodic boundaries. Thermodynamic outputs are instantaneous, not time averages. To map atom types to elements, use configuration/metadata.json and config.json.
 
 Final outputs are generated only if all stages complete successfully. Use a fresh directory or archive the existing results before rerunning; result files with the same names will be overwritten.\n`);return zip(entries);}
-root.DLPackage={zip,build,newExportId,replicaEligible,studyError};if(typeof module!=='undefined')module.exports=root.DLPackage;
+root.DLPackage={zip,build,newExportId,replicaEligible,studyError,schedulerScript};if(typeof module!=='undefined')module.exports=root.DLPackage;
 })(globalThis);
