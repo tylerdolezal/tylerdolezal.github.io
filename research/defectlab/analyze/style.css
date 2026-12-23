@@ -111,3 +111,19 @@ header div,main{max-width:1260px}
 /* Keep the labels legible on small screens; the plot can scroll rather than overlap. */
 figure:has(>svg.sf-scientific-plot){overflow-x:auto}
 svg.sf-scientific-plot{display:block;width:100%;height:auto;overflow:hidden}
+
+/* Energy observables and native MD dashboard */
+.sf-observable-grid,.sf-md-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.sf-observable-grid>.batch-table{margin:0;min-width:0}
+.sf-md-grid{margin:18px 0}
+.sf-result-plot{margin:0 0 14px;min-width:0;border:1px solid #dce5e8;border-radius:10px;padding:13px;background:#fff}
+.sf-result-plot-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.sf-result-plot-head figcaption{font-size:14px;font-weight:650;margin:0}
+.sf-result-plot-head .button{font-size:12px;padding:5px 9px}
+.sf-result-plot svg{display:block;height:auto}
+.energy-group h3{margin:0 0 5px}
+.energy-group p{margin:0 0 12px}
+#energyContent details,#caseContent details{margin:18px 0;padding:12px;border:1px solid #dce5e8;border-radius:8px}
+#energyContent details summary,#caseContent details summary{cursor:pointer;font-weight:600}
+@media(max-width:1050px){.sf-observable-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:760px){.sf-md-grid{grid-template-columns:minmax(0,1fr)}}

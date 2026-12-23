@@ -247,7 +247,13 @@ case 'rst':if(f==='End')after.push(await render('output/checkpoint_end',v));else
 default:throw Error(label+'unknown data tool');}}
 if(!logging)before.unshift('log results/diagnostic.log append','thermo 0');
 Object.assign(values,{STAGE_NAME:stem,OUTPUT_BEFORE:before.join('\n'),DUMP_START:during.join('\n'),DUMP_END:cleanup.join('\n'),OUTPUT_AFTER:after.join('\n')});
-const filename=id+'_'+kind+'.in';files[filename]=await render(kind,values);if(fixed.length&&kind!=='minimize')files[filename]=files[filename].replace(/(fix stage_\d+) all /,'$1 dl_mobile');includes.push('include sims_file/'+filename);if(mc)planStages.push({id,kind:'lammps_input',file:'sims_file/'+filename});}
+const filename=id+'_'+kind+'.in';files[filename]=await render(kind,values);
+if(s.kind==='minimization'&&s.isotropicCellRelaxation===true){
+ requireThat(b.every(x=>x==='p')&&!fixed.length&&!mechanical?.enabled,label+'isotropic cell relaxation requires three periodic axes and no frozen atoms or grips.');
+ requireThat(['cg','sd'].includes(s.algorithm),label+'isotropic cell relaxation requires CG or SD (not FIRE).');
+ const command=/^minimize [^\n]+$/m;requireThat(command.test(files[filename]),label+'minimize command unavailable.');
+ files[filename]=files[filename].replace(command,line=>'fix sf_boxrelax all box/relax iso 0.0 vmax 0.001\n'+line+'\nunfix sf_boxrelax');
+}if(fixed.length&&kind!=='minimize')files[filename]=files[filename].replace(/(fix stage_\d+) all /,'$1 dl_mobile');includes.push('include sims_file/'+filename);if(mc)planStages.push({id,kind:'lammps_input',file:'sims_file/'+filename});}
 files['postprocess.in']=await render('postprocess',{});
 if(mc){
  files['main.in']='# This protocol contains Python Monte Carlo; launch python3 execute.py instead.\nprint "SimsForge: run python3 execute.py for this Monte Carlo job."\nquit 1\n';

@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import shlex
+import shutil
 import sys
 
 
@@ -145,6 +146,8 @@ def energy_comparison(root, job, env, manifest, selected=None, aggregate=False):
         print('Energy comparison: '+cid+' '+row['label'], flush=True)
         try:
             out.mkdir(parents=True)
+            # Preserve the exact pre-minimization input for local adsorption-site analysis.
+            shutil.copyfile(root / 'configuration' / 'comparison' / (cid + '.data'), out / 'initial.data')
             case_input = 'sims_file/comparison_'+cid+'.in'
             case_job = job if job.get('execution_interface') == 'python' else dict(job, launch_command=command[:-len(suffix)]+' -in '+case_input)
             code = launch(root, case_job, env, rel, input_file=case_input)

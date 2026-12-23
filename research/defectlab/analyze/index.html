@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Analyze Results | simsForge</title><link rel="icon" type="image/svg+xml" href="../brand-mark.svg" sizes="any">
-<link rel="stylesheet" href="style.css?v=0194-axes">
+<link rel="stylesheet" href="style.css?v=02115">
 <script defer src="../quickstart/core.js?brand=1"></script>
 <script defer src="results.js"></script>
 <script defer src="custom-results.js?v=hybrid1"></script>
@@ -13,10 +13,14 @@
 <script defer src="replica-view.js?v=0215"></script>
 <script defer src="sgc-results.js?v=0198"></script>
 <script defer src="sgc-view.js?v=0215-health2"></script>
-<script defer src="custom-view.js?v=0194-axes"></script>
+<script defer src="scientific-view.js?v=02115"></script>
+<script defer src="md-results.js?v=02115"></script>
+<script defer src="md-view.js?v=02115"></script>
+<script defer src="custom-view.js?v=02115"></script>
 <script defer src="../src/knowledge.js?v=0215-transfer"></script>
-<script defer src="../src/energy-relationships.js?v=0216"></script><script defer src="energy-view.js?v=0216"></script>
-<script defer src="ui.js?v=0214"></script>
+<script defer src="../src/energy-relationships.js?v=0216"></script><script defer src="adsorption-scan.js?v=02115"></script>
+<script defer src="energy-dashboard.js?v=02115"></script><script defer src="energy-view.js?v=02115"></script>
+<script defer src="ui.js?v=02115"></script>
 <link rel="stylesheet" href="../brand.css?v=1"></head>
 <body>
 <header><div><a class="sf-brand" href="../index.html">simsForge</a><a href="../quickstart/index.html">Quick Start</a></div></header>
@@ -26,7 +30,7 @@
 <p class="lede">Inspect simulation histories, compare independent replicas, and calculate chemical short-range order from saved structures. All results stay on this device. Verified summaries and calculated CSRO are saved to your local <a href="../knowledge/index.html">Knowledge Library</a> as you view them.</p>
 <section id="drop" aria-labelledby="importTitle">
 <h2 id="importTitle">Import a results folder</h2>
-<p>Drop an extracted results folder here or select it. For replica studies or NEB batches, import the whole results folder once. For individual runs, you can choose the matching CSV and JSON files directly. For SGC-MC studies, import the complete results folder to compare conditions and replicas; you can also select calibration.json on its own.</p>
+<p>Drop an extracted results folder here or select it. For MD, energy comparisons, replica studies or NEB batches, import the whole results folder once. For individual runs, you can choose the matching CSV and JSON files directly. For SGC-MC studies, import the complete results folder to compare conditions and replicas; you can also select calibration.json on its own.</p>
 <label class="button" for="folder">Choose results folder</label>
 <input id="folder" type="file" webkitdirectory multiple aria-label="Choose results folder">
 <label class="button secondary-import" for="resultFiles">Choose result files</label>
@@ -54,7 +58,7 @@
 <div id="casePicker"><label for="resultCase">Result set</label><select id="resultCase"></select></div>
 <div id="caseContent"></div>
 </section>
-<p class="ra-footnote">Results Analyzer · v0.21.6</p>
+<p class="ra-footnote">Results Analyzer · v0.21.15</p>
 </main>
 </body>
 </html>

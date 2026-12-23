@@ -241,9 +241,10 @@ async function select(){
  const d=sets[Number($('resultCase').value)], u=++version, target=$('caseContent');
  if(!d)return;
  SFReplicaView.clear();
- $('customTitle').textContent=d.kind==='sgc-dashboard'?'SGC-MC study':d.kind==='canonical-dashboard'?'Simulation dashboard':d.kind==='neb-batch'?'NEB batch results':d.kind==='neb'?'NEB results':d.kind==='calibration'?'SGC-MC calibration results':'Monte Carlo results';
+ $('customTitle').textContent=d.kind==='md'?'Molecular dynamics results':d.kind==='sgc-dashboard'?'SGC-MC study':d.kind==='canonical-dashboard'?'Simulation dashboard':d.kind==='neb-batch'?'NEB batch results':d.kind==='neb'?'NEB results':d.kind==='calibration'?'SGC-MC calibration results':'Monte Carlo results';
  target.replaceChildren(make('p','Reading this result set…'));
  try{
+  if(d.kind==='md'){target.replaceChildren();await SFMDView.render(d,target,()=>u===version);return;}
   if(d.kind==='sgc-dashboard'){target.replaceChildren();await SFSGCView.render(d,target,()=>u===version);return;}
   if(d.kind==='canonical-dashboard'){
    const data=await SFReplicaResults.read(d);if(u!==version)return;

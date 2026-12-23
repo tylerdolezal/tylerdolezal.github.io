@@ -17,7 +17,7 @@ async function importFiles(files) {
     if(comparison.length){SFEnergyView.display(comparison);$('status').textContent='Found '+comparison.length+' energy comparison result set(s).';return;}
     const sgc = await SFSGCResults.discover(files);
     const legacy = await SFCustomResults.discoverWithBatches(sgc.remaining);
-    const sets = [...sgc.sets, ...await SFReplicaResults.discover(sgc.remaining, legacy)];
+    const sets = [...sgc.sets, ...await SFReplicaResults.discover(sgc.remaining, legacy), ...await SFMDResults.discover(files)];
     if (sets.length) {
       const metaFiles=new Map(files.filter(f=>f.name==='metadata.json').map(f=>[f.webkitRelativePath||f.resultsRelativePath||f.name,f]));
       for(const set of sets.filter(s=>s.kind==='neb'||s.kind==='neb-batch')){
@@ -30,7 +30,7 @@ async function importFiles(files) {
       await SFCustomView.display(sets);
       return;
     }
-    if (!files.some(f => f.name === QuickStart.MANIFEST_NAME)) throw Error('No supported results found. Choose a guided results folder, an MC moves.csv and summary.json, a NEB batch results folder, or a NEB profile and summary.');
+    if (!files.some(f => f.name === QuickStart.MANIFEST_NAME)) throw Error('No supported results found. Choose a results folder with metadata.json and stage logs, a guided results folder, an MC moves.csv and summary.json, a NEB batch results folder, or a NEB profile and summary.');
     const result = await SFResults.importFolder(files);
     if (request !== turn) return;
     render(result);
