@@ -98,7 +98,7 @@ function make(design,metadata,settings){
   if(cal)condition.calibration={schema:'simsforge.sgc-calibration-input.v1',ensemble:'fixed_volume',confirm_manual_bulk:!!o.confirmBulk,
    temperature_K:v.temperature_K,target_fractions:v.target_fractions,active_types:stage.active_types,reference_type:stage.reference_type,
    initial_guess_mode:o.initialMu.trim()?'manual':'auto',initial_delta_mu_eV:Object.fromEntries(stage.active_types.map(t=>[t,t===stage.reference_type||!o.initialMu.trim()?0:Number(o.initialMu.trim().split(/[,;\s]+/)[stage.active_types.filter(x=>x!==stage.reference_type).indexOf(t)])])),composition_tolerance:o.tolerance/100,max_iterations:o.iterations,max_step_eV:o.step,
-   sampling:{replicas,burn_sweeps:o.burn,production_sweeps:o.production,sample_every_sweeps:1,seed:1},
+   watchdog:true,sampling:{replicas,burn_sweeps:o.burn,production_sweeps:o.production,sample_every_sweeps:1,seed:1},
    ...(stage.kind==='hybrid_c_sgc'?{swap_types:stage.swap_types,swap_move_fraction:stage.swap_move_fraction}:{})};
   return condition;
  })};

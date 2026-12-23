@@ -259,7 +259,34 @@ def calibrate(config,sampler,on_iteration=None):
     for iteration in range(1,s['iterations']+1):
         record={'iteration':iteration,'delta_mu_eV':_named(keys,mu)}
         try:
-            stats=_statistics(sampler(dict(record['delta_mu_eV']),iteration),s)
+            samples=sampler(dict(record['delta_mu_eV']),iteration)
+            if isinstance(samples,dict) and samples.get('watchdog')=='runaway':
+                direction=samples['direction']
+                if len(keys)!=2 or direction not in (-1,1):
+                    raise ValueError('Invalid binary watchdog result.')
+                idx=int(np.flatnonzero(s['nonref'])[0])
+                next_mu=mu.copy()
+                next_mu[idx]-=direction*s['max_step']
+                # Exploratory bounds are not equilibrium measurements.
+                opposite=[q['delta_mu_eV'][keys[idx]] for q in records
+                          if q.get('status')=='watchdog_rejected' and q.get('direction')==-direction]
+                candidates=[v for v in opposite if (v-mu[idx])*direction<0]
+                if candidates:
+                    bound=min(candidates,key=lambda v:abs(v-mu[idx]))
+                    next_mu[idx]=mu[idx]+float(np.clip((bound-mu[idx])/2,-s['max_step'],s['max_step']))
+                record.update(status='watchdog_rejected',decision='watchdog_update',direction=direction,
+                              watchdog=samples,next_delta_mu_eV=_named(keys,next_mu))
+                confirmations=0
+                last_qualified_mu=None
+                prior=None
+                trust=s['max_step']
+                publish(record)
+                if np.array_equal(next_mu,mu):
+                    status,reason='stalled','Watchdog step is not representable.'
+                    break
+                mu=next_mu
+                continue
+            stats=_statistics(samples,s)
         except InsufficientSampling as exc:
             status,reason='insufficient_sampling',str(exc)
             record.update(status=status,error=reason)

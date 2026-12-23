@@ -251,18 +251,21 @@ class BulkSampler:
         self.expected=np.array([config['target_fractions'][str(t)] for t in self.active],dtype=float)
         self.expected/=self.expected.sum()
 
-    def __call__(self,delta_mu,iteration):
+    def __call__(self,delta_mu,iteration,full=False):
         c=self.c;p=c['sampling']
         nth=positive_int(iteration,'calibration iteration',0)
-        folder=self.output/f'iteration-{nth:03d}'
+        folder=self.output/(f'iteration-{nth:03d}'+('-full' if full else ''))
         if self.rank==0: folder.mkdir(exist_ok=False)
         if self.comm is not None: self.comm.Barrier()
-        traces=[];summary=[]
+        traces=[];summary=[];directions=[]
+        watch=c.get('watchdog',True) and len(self.active)==2 and not full
+        solute=next((t for t in self.active if t!=self.reference),None)
+        target=c['target_fractions'].get(str(solute),0)
         burn=p['burn_sweeps']*self.active_count
         finish=p['production_sweeps']*self.active_count
         stride=p['sample_every_sweeps']*self.active_count
         for index in range(p['replicas']):
-            seed=int(np.random.SeedSequence([p['seed'],nth,index]).generate_state(1)[0])
+            seed=int(np.random.SeedSequence([p['seed'],nth,index]+([1] if full else [])).generate_state(1)[0])
             sample_rng=np.random.default_rng(seed ^ 0x5A77D113)
             spec={'active_types':self.active,'reference_type':self.reference,
                   'delta_mu_eV':{str(t):delta_mu[str(t)] for t in self.active}}
@@ -285,26 +288,39 @@ class BulkSampler:
                 energy=state.score()
                 strategy.audit(strategy.labels)
                 initial_counts={str(t):sgc.population[t] for t in self.active}
-                local=[]
+                local=[];recent=[];direction=0
                 for n in range(1,burn+finish+1):
                     u=rng.random()
                     energy,_ = strategy.trial(n,energy,math.log(u) if u else -math.inf,rng,c['temperature_K'])
                     if n>burn and (n-burn)%stride==0:
                         local.append([sgc.population[t]/self.active_count for t in self.active])
+                    if watch and n%self.active_count==0:
+                        error=sgc.population[solute]/self.active_count-target
+                        recent.append(error)
+                        if n>=7*self.active_count and len(recent)>=3:
+                            tail=recent[-3:]
+                            direction=1 if min(tail)>0.20 else (-1 if max(tail)<-0.20 else 0)
+                            if self.comm is not None: direction=self.comm.bcast(direction if self.rank==0 else None,root=0)
+                            if direction: break
                 strategy.audit(strategy.labels)
-                traces.append(local)
+                traces.append(local);directions.append(direction)
                 summary.append({'replica':index+1,'seed':seed,'start':initial,'initial_counts':initial_counts,
-                    'final_counts':{str(t):sgc.population[t] for t in self.active},'burn_attempts':burn,
-                    'production_attempts':finish,'samples':len(local),'accepted_transmutations_including_burn':sgc.accepted,
+                    'final_counts':{str(t):sgc.population[t] for t in self.active},'burn_attempts':min(n,burn),
+                    'production_attempts':max(0,n-burn),'watchdog_direction':direction,'attempts_completed':n,'samples':len(local),'accepted_transmutations_including_burn':sgc.accepted,
                     'canonical_attempts':getattr(strategy,'swap_attempts',0),'accepted_swaps':getattr(strategy,'swap_accepted',0),'transmutation_attempts':sgc.proposals,'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback})
-        x=np.asarray(traces,dtype=float)
+        consensus=bool(directions and directions[0] and all(v==directions[0] for v in directions))
         if self.rank==0:
             with (folder/'occupancy.csv').open('x',newline='',encoding='utf-8') as fh:
                 writer=csv.writer(fh);writer.writerow(['replica','post_burn_attempt',*map(str,self.active)])
-                for r,trace in enumerate(x,1):
-                    for j,row in enumerate(trace,1):writer.writerow([r,j*stride,*row.tolist()])
+                for r,trace in enumerate(traces,1):
+                    for j,row in enumerate(trace,1):writer.writerow([r,j*stride,*row])
             atomic_json(folder/'sampling.json',{'delta_mu_eV':delta_mu,'replicas':summary})
-        return x
+        if consensus:
+            return {'watchdog':'runaway','direction':directions[0],'replicas':summary}
+        if any(directions):
+            # Disagreement is not evidence for a directional update. Repeat without early exit.
+            return self(delta_mu,iteration,full=True)
+        return np.asarray(traces,dtype=float)
 
 
 def execute(job, config_path, out):
