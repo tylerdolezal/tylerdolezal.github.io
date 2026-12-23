@@ -1,5 +1,6 @@
 """Metropolis sampling on a preinitialized one-rank LAMMPS system."""
 import csv
+import gzip
 import time
 import os
 from contextlib import contextmanager
@@ -9,6 +10,7 @@ import itertools
 import json
 import math
 from pathlib import Path
+from .retention import BlockObservables
 import random
 
 import numpy as np
@@ -65,7 +67,8 @@ def _energy_tol(energy):
 
 @contextmanager
 def output_file(path, state):
-    with (path.open('x', newline='', encoding='utf-8') if state.rank == 0 else open(os.devnull,'w')) as f:
+    opener = gzip.open if path.suffix == '.gz' else open
+    with ((opener(path, 'xt', newline='', encoding='utf-8', **({'compresslevel':1} if path.suffix=='.gz' else {}))) if state.rank == 0 else open(os.devnull,'w')) as f:
         yield f
 
 class SharedRandom:
@@ -886,7 +889,7 @@ def initialize_composition(state, spec, seed):
     return {**request,'seed':init_seed,'actual_solute_count':count,'atom_count':n}
 
 
-def run_stage(lmp, spec, output_dir, comm=None):
+def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
     """Run one audited MC stage; raises on failure and does not close LAMMPS.
 
     A failed stage is not resumable in the same in-memory instance. Normal
@@ -901,11 +904,14 @@ def run_stage(lmp, spec, output_dir, comm=None):
     require(isinstance(kind,str) and kind in strategies,'Unknown MC stage kind')
     attempts=integer(spec.get('attempts'),'attempt count')
     snapshot_every=integer(spec.get('snapshot_every',0),'snapshot interval',0)
+    trace_format=spec.get('trace_format','csv')
+    require(trace_format in ('csv','gzip'),'Unknown MC trace retention format')
+    observables_every=integer(spec.get('observables_every',0),'observable interval',0)
     temperature=number(spec.get('temperature_K'),'temperature in K',1e-12)
     seed=integer(spec.get('seed'),'random seed',0)
     out=Path(output_dir)
     out.mkdir(parents=True,exist_ok=True)
-    for name in ('moves.csv','summary.json','summary.json.tmp','site_audit.csv','species_audit.csv','transition_audit.csv','error.json','error.json.tmp'):
+    for name in ('moves.csv','moves.csv.gz','observables.csv','summary.json','summary.json.tmp','site_audit.csv','species_audit.csv','transition_audit.csv','error.json','error.json.tmp'):
         require(not (out/name).exists(),f'MC stage output already exists: {out/name}')
     completed=0
     start=time.perf_counter()
@@ -934,8 +940,17 @@ def run_stage(lmp, spec, output_dir, comm=None):
             require(kind=='canonical_swap','CSRO can only sample canonical swaps.')
             from .csro import Trace
             trace=Trace(handler,spec['csro'])
+        move_name = 'moves.csv.gz' if trace_format=='gzip' else 'moves.csv'
+        counts = None
+        if observables_every:
+            _, types, _ = state.arrays()
+            counts = dict(enumerate(np.bincount(types,minlength=state.ntypes+1)[1:],1))
         with ExitStack() as stack:
-            f=stack.enter_context(output_file(out/'moves.csv',state))
+            f=stack.enter_context(output_file(out/move_name,state))
+            observables = None
+            if observables_every and state.rank==0:
+                obs=stack.enter_context(output_file(out/'observables.csv',state))
+                observables=BlockObservables(obs,handler.header,counts,spec.get('interstitial_type'),observables_every)
             if trace is not None:
                 trace.attach(stack)
             w=csv.writer(f)
@@ -945,12 +960,16 @@ def run_stage(lmp, spec, output_dir, comm=None):
                 ln_u=math.log(u) if u else -math.inf
                 energy,row=handler.trial(attempt,energy,ln_u,rng,temperature)
                 w.writerow(row)
+                if observables is not None: observables.record(row)
                 if trace is not None:
                     trace.sample(attempt,handler.labels)
                 completed=attempt
                 if snapshot_every and attempt % snapshot_every == 0:
                     if state.dirty_energy: state.verify_accepted_energy(energy)
                     lmp.command(f'write_dump all custom {out}/snapshot_{attempt:09d}.dump id type x y z modify sort id')
+                if rotate_log is not None and attempt < attempts and attempt % 10000 == 0:
+                    rotate_log(attempt)
+            if observables is not None: observables.flush()
         state.verify_accepted_energy(energy)
         extra=handler.finish(out)
         if trace is not None:
@@ -958,7 +977,8 @@ def run_stage(lmp, spec, output_dir, comm=None):
         summary={'schema':'simsforge.mc-stage-summary.v1','id':stage_id,'kind':kind,'attempts':attempts,
                  'temperature_K':temperature,'seed':seed,'lammps_version':lmp.version(),
                  'initial_energy_eV':initial_energy,'final_energy_eV':energy,'state_audits':state.audits,
-                 'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback,**extra}
+                 'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback,**extra,
+                 'move_trace':move_name,'observables_every':observables_every}
         if kind in ('sgc_transmute','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc','hybrid_c_sgc_gcmc') and spec.get('element_by_type'):
             summary['element_by_type'] = spec['element_by_type']
         if initialization is not None:

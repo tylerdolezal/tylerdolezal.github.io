@@ -12,6 +12,8 @@ async function importFiles(files) {
   $('status').className = '';
   $('status').textContent = 'Reading results…';
   try {
+    files = await SFCompressedResults.expand(files);
+    if(request !== turn)return;
     const comparison = await SFEnergyView.discover(files);
     if(request !== turn)return;
     if(comparison.length){SFEnergyView.display(comparison);$('status').textContent='Found '+comparison.length+' energy comparison result set(s).';return;}

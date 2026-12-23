@@ -83,7 +83,16 @@ def main():
     except (ImportError, OSError) as error:
         raise RuntimeError('Install a compatible LAMMPS Python module with its shared library and NumPy; the lmp executable alone is not enough.') from error
     if comm is not None: comm.Barrier()
-    lmp = lammps(**({'comm':comm} if comm is not None else {}),cmdargs=['-screen','results/execution.log','-log','results/initialize.log'])
+    # Every generated native stage has its own log. Do not write a duplicate
+    # LAMMPS screen transcript of every zero-step MC energy evaluation.
+    from mc.retention import MCLog
+    lmp = lammps(**({'comm':comm} if comm is not None else {}),cmdargs=['-screen','none','-log','results/initialize.log'])
+    def progress(message):
+        if rank==0:
+            print(message, flush=True)
+            with (results/'execution.log').open('a',encoding='utf-8') as f:
+                f.write(message+'\n')
+    progress('SimsForge execution: individual LAMMPS stage logs retained; Compact MC logs compressed in 10,000-attempt blocks.')
     run_log = []
     try:
         if lmp.extract_setting('world_size') != expected:
@@ -97,7 +106,7 @@ def main():
         lmp.file('sims_file/potential.mod')
         for stage in stages:
             id_ = stage['id']; kind = stage.get('kind')
-            if rank==0: print(f'SimsForge stage {id_}: {kind}', flush=True)
+            progress(f'SimsForge stage {id_}: {kind}')
             if kind == 'lammps_input':
                 file = stage.get('file','')
                 if not re.fullmatch(r'sims_file/'+id_+r'_[a-z_]+\.in', file):
@@ -106,28 +115,35 @@ def main():
             elif kind in KINDS:
                 dest = results/('mc_'+id_)
                 lmp.command('log results/mc_engine_'+id_+'.log')
-                spec = stage
+                spec = {**stage, 'trace_format':stage.get('trace_format','gzip'), 'observables_every':stage.get('observables_every',100)}
                 if kind in ('sgc_transmute','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc','hybrid_c_sgc_gcmc'):
                     element_data=sgc_element_metadata(stage, config.get('design') or {})
                     if kind in ('hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc_gcmc') and not element_data:
                         raise RuntimeError('The hybrid job needs distinct potential element names for the substitutional pool and GC interstitial.')
-                    spec = {**stage, **element_data}
+                    spec = {**spec, **element_data}
                 if objective.get('id') == 'csro' and objective.get('stageId') == id_:
                     system=study.get('system') or {}
                     spec={**spec,'csro':{**objective,'parent':system.get('parent'),
                           'latticeParameterA':system.get('latticeParameterA'),'output':str(results/'csro.csv')}}
-                run_stage(lmp,spec,dest,comm=comm)
+                diagnostic = MCLog(lmp,results/('mc_engine_'+id_+'.log'),comm,rank,progress) if spec['trace_format']=='gzip' else None
+                run_stage(lmp,spec,dest,comm=comm,rotate_log=diagnostic.rotate if diagnostic else None)
                 lmp.file('sims_file/mc_checkpoint_'+id_+'.in')
                 lmp.command(THERMO)
                 lmp.command(FORMAT)
                 # The compiler explicitly redraws velocities before the next MD
                 # step after any MC operation (including sparse GCMC atom IDs).
+                # Close and combine diagnostic parts only after success.
+                # Failed stages retain already-closed parts and the active log.
+                if diagnostic: diagnostic.rotate(final=True)
+                else: lmp.command('log none')
+                progress(f'SimsForge MC stage {id_} complete: {stage["attempts"]} attempts')
                 run_log.append({'id':id_,'kind':kind,'summary':str(dest/'summary.json'),
                     'attempts':stage['attempts'],'stage_end_restart':str(dest/'end.restart'),
                     'stage_end_structure':str(dest/'end.data')})
             else:
                 raise RuntimeError(f'Unknown compiled stage: {kind!r}')
         lmp.file('sims_file/postprocess.in')
+        progress('SimsForge execution complete.')
         if rank==0: (results/'mc_run.json').write_text(json.dumps({'schema':'simsforge.mc-run.v1',
             'status':'complete','mc_steps':run_log}, indent=2)+'\n',encoding='utf-8')
     except BaseException:

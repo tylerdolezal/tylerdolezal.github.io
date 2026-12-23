@@ -92,6 +92,9 @@ async function buildMC(p,d,b,dataText){
    requireThat(s.tokens==null||Array.isArray(s.tokens)&&s.tokens.length===0,label+'Monte Carlo writes its own trial log and summaries.');
    const spec={id,kind:s.kind,attempts:mcNumber(s.attempts,label+'MC attempts',1,2000000),
        temperature_K:numeric(s.temperature_K,label+'MC temperature',Number.MIN_VALUE),seed:mcNumber(s.seed,label+'MC seed',1,2147483647)};
+   spec.trace_format=s.trace_format??'gzip';
+   requireThat(['gzip','csv'].includes(spec.trace_format),label+'invalid MC retention format');
+   spec.observables_every=mcNumber(s.observables_every??100,label+'observable interval',0,2000000);
    if(s.snapshot_every!=null)spec.snapshot_every=mcNumber(s.snapshot_every,label+'snapshot interval',0,2000000);
    requireThat(spec.temperature_K>=0.01&&spec.temperature_K<=1e6,label+'MC temperature must be 0.01–1,000,000 K.');
    if(p.metadata?.interstitials?.schema==='simsforge.crystal-interstitials.v1'){
