@@ -85,14 +85,14 @@ def main():
     if comm is not None: comm.Barrier()
     # Every generated native stage has its own log. Do not write a duplicate
     # LAMMPS screen transcript of every zero-step MC energy evaluation.
-    from mc.retention import MCLog
+    from mc.retention import MCLog, ScientificDiagnostics
     lmp = lammps(**({'comm':comm} if comm is not None else {}),cmdargs=['-screen','none','-log','results/initialize.log'])
     def progress(message):
         if rank==0:
             print(message, flush=True)
             with (results/'execution.log').open('a',encoding='utf-8') as f:
                 f.write(message+'\n')
-    progress('SimsForge execution: individual LAMMPS stage logs retained; Compact MC logs compressed in 10,000-attempt blocks.')
+    progress('SimsForge execution: scientific MC output retains warnings/errors, exact compact state history and configured observable intervals.')
     run_log = []
     try:
         if lmp.extract_setting('world_size') != expected:
@@ -114,8 +114,7 @@ def main():
                 lmp.file(file)
             elif kind in KINDS:
                 dest = results/('mc_'+id_)
-                lmp.command('log results/mc_engine_'+id_+'.log')
-                spec = {**stage, 'trace_format':stage.get('trace_format','gzip'), 'observables_every':stage.get('observables_every',100)}
+                spec = {**stage, 'trace_format':stage.get('trace_format','scientific'), 'observables_every':stage.get('observables_every',100)}
                 if kind in ('sgc_transmute','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc','hybrid_c_sgc_gcmc'):
                     element_data=sgc_element_metadata(stage, config.get('design') or {})
                     if kind in ('hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc_gcmc') and not element_data:
@@ -125,8 +124,21 @@ def main():
                     system=study.get('system') or {}
                     spec={**spec,'csro':{**objective,'parent':system.get('parent'),
                           'latticeParameterA':system.get('latticeParameterA'),'output':str(results/'csro.csv')}}
-                diagnostic = MCLog(lmp,results/('mc_engine_'+id_+'.log'),comm,rank,progress) if spec['trace_format']=='gzip' else None
-                run_stage(lmp,spec,dest,comm=comm,rotate_log=diagnostic.rotate if diagnostic else None)
+                diagnostic = None
+                if spec['trace_format']=='scientific':
+                    diagnostic = ScientificDiagnostics(lmp,results/('mc_diagnostics_'+id_+'.log'),comm,rank,progress)
+                else:
+                    lmp.command('log results/mc_engine_'+id_+'.log')
+                    if spec['trace_format']=='gzip':
+                        diagnostic = MCLog(lmp,results/('mc_engine_'+id_+'.log'),comm,rank,progress)
+                try:
+                    run_stage(lmp,spec,dest,comm=comm,rotate_log=diagnostic.rotate if diagnostic else None)
+                except BaseException:
+                    # For serial failures, flush the diagnostic stream before
+                    # closing LAMMPS. For MPI, the outer handler aborts the job.
+                    if comm is None and isinstance(diagnostic,ScientificDiagnostics):
+                        diagnostic.rotate(final=True)
+                    raise
                 lmp.file('sims_file/mc_checkpoint_'+id_+'.in')
                 lmp.command(THERMO)
                 lmp.command(FORMAT)
@@ -138,8 +150,9 @@ def main():
                 else: lmp.command('log none')
                 progress(f'SimsForge MC stage {id_} complete: {stage["attempts"]} attempts')
                 run_log.append({'id':id_,'kind':kind,'summary':str(dest/'summary.json'),
-                    'attempts':stage['attempts'],'stage_end_restart':str(dest/'end.restart'),
-                    'stage_end_structure':str(dest/'end.data')})
+                    'attempts':stage['attempts'],
+                    **({'stage_end_restart':str(dest/'end.restart')} if spec.get('checkpoint_end',spec['trace_format']!='scientific') else {}),
+                    'stage_end_structure':str(results/'final.data' if spec.get('final_structure_only') else dest/'end.data')})
             else:
                 raise RuntimeError(f'Unknown compiled stage: {kind!r}')
         lmp.file('sims_file/postprocess.in')

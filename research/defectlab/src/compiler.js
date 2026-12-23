@@ -92,8 +92,10 @@ async function buildMC(p,d,b,dataText){
    requireThat(s.tokens==null||Array.isArray(s.tokens)&&s.tokens.length===0,label+'Monte Carlo writes its own trial log and summaries.');
    const spec={id,kind:s.kind,attempts:mcNumber(s.attempts,label+'MC attempts',1,2000000),
        temperature_K:numeric(s.temperature_K,label+'MC temperature',Number.MIN_VALUE),seed:mcNumber(s.seed,label+'MC seed',1,2147483647)};
-   spec.trace_format=s.trace_format??'gzip';
-   requireThat(['gzip','csv'].includes(spec.trace_format),label+'invalid MC retention format');
+   spec.trace_format=s.trace_format??'scientific';
+   requireThat(['scientific','gzip','csv'].includes(spec.trace_format),label+'invalid MC retention format');
+   requireThat(s.checkpoint_end==null||typeof s.checkpoint_end==='boolean',label+'invalid end checkpoint setting');
+   spec.checkpoint_end=s.checkpoint_end??(spec.trace_format!=='scientific');
    spec.observables_every=mcNumber(s.observables_every??100,label+'observable interval',0,2000000);
    if(s.snapshot_every!=null)spec.snapshot_every=mcNumber(s.snapshot_every,label+'snapshot interval',0,2000000);
    requireThat(spec.temperature_K>=0.01&&spec.temperature_K<=1e6,label+'MC temperature must be 0.01–1,000,000 K.');
@@ -230,7 +232,9 @@ if(mechanical?.enabled){
 for(const [i,s] of d.protocol.entries()){
  if(mc?.specs.has(i)){
   const spec=mc.specs.get(i);planStages.push(spec);velocityResetAfterMC=true;
-  files['mc_checkpoint_'+spec.id+'.in']='write_data results/mc_'+spec.id+'/end.data nocoeff\nwrite_restart results/mc_'+spec.id+'/end.restart\n';
+  // The last MC stage's coordinates are identical to postprocess final.data.
+  if(spec.trace_format==='scientific'&&i===d.protocol.length-1)spec.final_structure_only=true;
+  files['mc_checkpoint_'+spec.id+'.in']=(spec.final_structure_only?'# Final structure is written once by postprocess.in\n':'write_data results/mc_'+spec.id+'/end.data nocoeff\n')+(spec.checkpoint_end?'write_restart results/mc_'+spec.id+'/end.restart\n':'');
   continue;
  }
  const id=String(i+1).padStart(3,'0');const label='Stage '+(i+1)+': ';let kind,values={STAGE_ID:id};if(s.kind==='minimization'){kind='minimize';requireThat(['cg','fire','sd'].includes(s.algorithm),label+'unsupported minimizer');Object.assign(values,{ALGORITHM:s.algorithm,ETOL:numeric(s.etol,label+'energy tolerance'),FTOL:numeric(s.ftol,label+'force tolerance'),ITERATIONS:numeric(s.iterations,label+'iterations',1,true),EVALUATIONS:numeric(s.evaluations,label+'evaluations',1,true)});}else{requireThat(['equilibration','annealing','relaxation','dynamics','loading'].includes(s.kind),label+'unsupported stage');requireThat(['NVE','NVT','NPT','Langevin'].includes(s.ensemble),label+'unsupported ensemble');kind=s.ensemble.toLowerCase();if(s.kind==='loading'){requireThat(mechanical?.enabled&&['p m p','m m p'].includes(b.join(' '))&&!fixed.length,label+'loading requires prepared p m p or m m p shear grips');requireThat(['stress','strain'].includes(s.mode)&&s.ensemble==='NVT',label+'loading requires stress or strain control with NVT mobile thermostat');kind='mechanical_'+s.mode;}requireThat(kind!=='npt'||!fixed.length,label+'NPT with frozen end caps is not supported');requireThat(s.kind!=='annealing'||kind!=='nve',label+'annealing requires a thermostat');const dt=numeric(s.dt,label+'timestep',Number.MIN_VALUE)/1000;const steps=Math.round(numeric(s.duration,label+'duration',Number.MIN_VALUE)/dt);numeric(steps,label+'steps',1,true);let init='';if(!initialized||velocityResetAfterMC){if(!hasVelocities||velocityResetAfterMC){const temp=numeric(s.temp,label+'initial velocity temperature',Number.MIN_VALUE);const seed=4928459+(velocityResetAfterMC?i:0);init=`velocity ${fixed.length?'dl_mobile':'all'} create ${temp} ${seed} mom yes rot no dist gaussian${velocityResetAfterMC?' loop geom':''}`;}initialized=true;velocityResetAfterMC=false;}Object.assign(values,{DT:dt,STEPS:steps,VELOCITY_INIT:init});if(kind!=='nve')Object.assign(values,{T0:numeric(s.temp,label+'temperature',Number.MIN_VALUE),T1:numeric((s.kind==='annealing'||kind==='langevin')?s.endTemp:s.temp,label+'final temperature',Number.MIN_VALUE),DAMP:numeric(s.damping,label+'damping',Number.MIN_VALUE)});if(kind==='langevin'){requireThat(typeof s.zeroRandom==='boolean',label+'invalid zero random force setting');const seed=numeric(s.seed,label+'random seed',1,true);requireThat(seed<=900000000,label+'random seed exceeds supported range');Object.assign(values,{SEED:seed,ZERO:s.zeroRandom?'yes':'no',GROUP:fixed.length?'dl_mobile':'all'});}if(s.kind==='loading'){const sign=mechanical.shear_sign_for_positive_x;const axis=mechanical.shear_component==='xy'?0:2;numeric(mechanical.nominal_face_area_A2,label+'grip area',Number.MIN_VALUE);const H=numeric(mechanical.centroid_separation_A,label+'grip separation',Number.MIN_VALUE);const vec=(v,other)=>[0,1,2].map(j=>j===axis?v:other).join(' ');if(s.mode==='stress'){const traction=sign*numeric(s.stress,label+'stress',Number.MIN_VALUE)*6.241509074e-6;
@@ -258,6 +262,11 @@ if(s.kind==='minimization'&&s.isotropicCellRelaxation===true){
  files[filename]=files[filename].replace(command,line=>'fix sf_boxrelax all box/relax iso 0.0 vmax 0.001\n'+line+'\nunfix sf_boxrelax');
 }if(fixed.length&&kind!=='minimize')files[filename]=files[filename].replace(/(fix stage_\d+) all /,'$1 dl_mobile');includes.push('include sims_file/'+filename);if(mc)planStages.push({id,kind:'lammps_input',file:'sims_file/'+filename});}
 files['postprocess.in']=await render('postprocess',{});
+if(mc&&d.protocol.every((s,i)=>mc.specs.has(i)||s.kind==='minimization'&&!s.tokens?.some(t=>t.kind==='atom'))&&[...mc.specs.values()].every(s=>s.trace_format==='scientific')){
+ // Exact final coordinates and global thermodynamics are retained. Atom-resolved
+ // forces/stress are not observables for a frozen MC-only protocol.
+ files['postprocess.in']=files['postprocess.in'].replace(/^compute dl_(?:pe|ke|stress) .*\n|^dump dl_final .*\n|^dump_modify dl_final .*\n|^undump dl_final\n|^uncompute dl_(?:pe|ke|stress)\n/gm,'');
+}
 if(mc){
  files['main.in']='# This protocol contains Python Monte Carlo; launch python3 execute.py instead.\nprint "SimsForge: run python3 execute.py for this Monte Carlo job."\nquit 1\n';
  files['mc_plan.json']=JSON.stringify({schema:'simsforge.mc-plan.v1',stages:planStages},null,2)+'\n';

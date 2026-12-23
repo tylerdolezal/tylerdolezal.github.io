@@ -171,7 +171,7 @@ function csroPanel(data,selection,into){
  const families=mixed?['host','oct','tet']:['host'];
  const names={host:'Substitutional → substitutional',oct:'Octahedral → substitutional',tet:'Tetrahedral → substitutional'};
  if(mixed)panel.append(make('p','Each interstitial is the central atom; neighbors and random-mixing concentrations are counted only on the host lattice. Occupied octahedral and tetrahedral sites are resolved independently in each snapshot. These sublattice-specific results are included in the analysis ZIP, not the legacy CSRO Knowledge Library records.','ra-muted'));
- if(!available.length){panel.append(make('p','No verified stage structures or snapshots are available. Import the complete results folder, including mc_'+g.stage+'/end.data or snapshot_*.dump.','ra-muted'));return;}
+ if(!available.length){panel.append(make('p','No verified stage structures or snapshots are available. Import the complete results folder, including mc_'+g.stage+'/end.data, final.data or snapshot_*.dump.','ra-muted'));return;}
  if(system.geometry&&system.geometry!=='bulk'){panel.append(make('p','Bulk shell CSRO is not enabled for this geometry. A grain boundary, surface, defect or multiphase structure needs a spatially resolved method.','ra-muted'));return;}
  if(Array.isArray(system.boundary)&&system.boundary.join(' ')!=='p p p'){panel.append(make('p','Bulk shell CSRO requires periodic boundaries in all three directions.','ra-muted'));return;}
  const tools=make('div',null,'ra-controls'), shell=select('Neighbor shell',[[1,'1st shell'],[2,'2nd shell'],[3,'3rd shell'],['all','All three shells']],1);

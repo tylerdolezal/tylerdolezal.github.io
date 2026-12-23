@@ -10,7 +10,7 @@ import itertools
 import json
 import math
 from pathlib import Path
-from .retention import BlockObservables
+from .retention import BlockObservables, ScientificHistory
 import random
 
 import numpy as np
@@ -905,13 +905,13 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
     attempts=integer(spec.get('attempts'),'attempt count')
     snapshot_every=integer(spec.get('snapshot_every',0),'snapshot interval',0)
     trace_format=spec.get('trace_format','csv')
-    require(trace_format in ('csv','gzip'),'Unknown MC trace retention format')
+    require(trace_format in ('csv','gzip','scientific'),'Unknown MC trace retention format')
     observables_every=integer(spec.get('observables_every',0),'observable interval',0)
     temperature=number(spec.get('temperature_K'),'temperature in K',1e-12)
     seed=integer(spec.get('seed'),'random seed',0)
     out=Path(output_dir)
     out.mkdir(parents=True,exist_ok=True)
-    for name in ('moves.csv','moves.csv.gz','observables.csv','summary.json','summary.json.tmp','site_audit.csv','species_audit.csv','transition_audit.csv','error.json','error.json.tmp'):
+    for name in ('moves.csv','moves.csv.gz','history.csv.gz','observables.csv','summary.json','summary.json.tmp','site_audit.csv','species_audit.csv','transition_audit.csv','error.json','error.json.tmp'):
         require(not (out/name).exists(),f'MC stage output already exists: {out/name}')
     completed=0
     start=time.perf_counter()
@@ -940,7 +940,7 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
             require(kind=='canonical_swap','CSRO can only sample canonical swaps.')
             from .csro import Trace
             trace=Trace(handler,spec['csro'])
-        move_name = 'moves.csv.gz' if trace_format=='gzip' else 'moves.csv'
+        move_name = {'scientific':'history.csv.gz','gzip':'moves.csv.gz','csv':'moves.csv'}[trace_format]
         counts = None
         if observables_every:
             _, types, _ = state.arrays()
@@ -950,21 +950,26 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
             observables = None
             if observables_every and state.rank==0:
                 obs=stack.enter_context(output_file(out/'observables.csv',state))
-                observables=BlockObservables(obs,handler.header,counts,spec.get('interstitial_type'),observables_every)
+                potentials = dict(spec.get('delta_mu_eV') or {})
+                if spec.get('interstitial_type') is not None:
+                    potentials[str(spec['interstitial_type'])] = spec['mu_eV']
+                observables=BlockObservables(obs,handler.header,counts,spec.get('interstitial_type'),observables_every,potentials)
             if trace is not None:
                 trace.attach(stack)
-            w=csv.writer(f)
-            w.writerow(handler.header)
+            history = ScientificHistory(f,handler.header) if trace_format=='scientific' else None
+            w = None if history else csv.writer(f)
+            if w is not None: w.writerow(handler.header)
             for attempt in range(1,attempts+1):
                 u=rng.random()
                 ln_u=math.log(u) if u else -math.inf
                 energy,row=handler.trial(attempt,energy,ln_u,rng,temperature)
-                w.writerow(row)
+                if history is not None: history.record(row)
+                elif state.rank==0: w.writerow(row)
                 if observables is not None: observables.record(row)
                 if trace is not None:
                     trace.sample(attempt,handler.labels)
                 completed=attempt
-                if snapshot_every and attempt % snapshot_every == 0:
+                if snapshot_every and attempt % snapshot_every == 0 and not (trace_format=='scientific' and attempt==attempts and spec.get('final_structure_only')):
                     if state.dirty_energy: state.verify_accepted_energy(energy)
                     lmp.command(f'write_dump all custom {out}/snapshot_{attempt:09d}.dump id type x y z modify sort id')
                 if rotate_log is not None and attempt < attempts and attempt % 10000 == 0:
@@ -979,6 +984,9 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
                  'initial_energy_eV':initial_energy,'final_energy_eV':energy,'state_audits':state.audits,
                  'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback,**extra,
                  'move_trace':move_name,'observables_every':observables_every}
+        if trace_format=='scientific':
+            summary['history_schema']='simsforge.mc-state-history.v1'
+            if spec.get('final_structure_only'): summary['final_structure_only']=True
         if kind in ('sgc_transmute','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc','hybrid_c_sgc_gcmc') and spec.get('element_by_type'):
             summary['element_by_type'] = spec['element_by_type']
         if initialization is not None:

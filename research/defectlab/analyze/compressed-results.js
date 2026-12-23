@@ -7,10 +7,10 @@ const path=f=>f.webkitRelativePath||f.resultsRelativePath||f.name;
 async function expand(files){
  const raw=Array.from(files), paths=new Set(raw.map(path)), result=[];
  for(const f of raw){
-  if(f.name!=='moves.csv.gz'){result.push(f);continue;}
+  if(!['moves.csv.gz','history.csv.gz'].includes(f.name)){result.push(f);continue;}
   const p=path(f).slice(0,-3);
   if(paths.has(p))continue; // when both exist the explicit plain CSV wins
-  if(typeof DecompressionStream!=='function')throw Error('This browser cannot open gzip MC traces. Decompress moves.csv.gz to moves.csv before importing.');
+  if(typeof DecompressionStream!=='function')throw Error('This browser cannot open gzip MC traces. Decompress the .csv.gz file before importing.');
   const header=new Uint8Array(await f.slice(0,3).arrayBuffer());
   if(f.size<18||header[0]!==31||header[1]!==139||header[2]!==8)throw Error('Invalid compressed MC trace: '+path(f));
   // Exported files use one gzip member, and parser limits remain in force.
@@ -28,7 +28,7 @@ async function expand(files){
     parts.push(decoder.decode());return parts.join('');
    }catch(e){await reader.cancel().catch(()=>{});throw e;}finally{reader.releaseLock();}
   }
-  result.push({name:'moves.csv',size,resultsRelativePath:p,compressed:true,
+  result.push({name:f.name.slice(0,-3),size,resultsRelativePath:p,compressed:true,
                text:read,slice:(a,b)=>({text:async()=>(await read()).slice(a,b)})});
   paths.add(p);
  }

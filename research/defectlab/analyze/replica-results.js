@@ -18,6 +18,7 @@ async function json(file){
  catch{throw Error('Invalid metadata: '+file.name);}
 }
 function parse(text,s){
+ if(s?.history_schema){require(s.kind==='canonical_swap','Not a canonical stage.');return root.SFScientificHistory.parse(text,s);}
  const rows=text.trim().split(/\r?\n/);
  require(rows.length>=2&&rows.length<=MAX_ROWS+1,'Canonical CSV must contain 1–250,000 attempts.');
  const head=rows.shift().replace(/^\uFEFF/,'').split(',').map(x=>x.trim());
@@ -177,12 +178,21 @@ async function read(g){
     if(status?.stageSeeds?.[g.stage]!=null&&execution?.stageSeeds?.[g.stage]!=null)require(status.stageSeeds[g.stage]===execution.stageSeeds[g.stage],'Replica stage seed records disagree.');
     if(ctx.study)require(expected,'Replica is not listed in study metadata.');
    }
-   const f=source.get('moves.csv'),summary=entry.summary??await json(source.get('summary.json'));
+   const f=source.get('history.csv')||source.get('moves.csv'),summary=entry.summary??await json(source.get('summary.json'));
    if(!f){r.status=status?.status==='failed'?'Failed':status?.status==='running'?'Running':status?.status==='pending'?'Pending':'Missing';r.note=status?.error||'No move log imported.';continue;}
-   require(f.size<=MAX_BYTES,'Move log exceeds the 64 MiB per-file limit.');
+   require(f.size<=(summary?.history_schema?128*1024*1024:MAX_BYTES),'State history exceeds the browser per-file limit.');
    r.result=parse(await f.text(),summary);
+   // Scientific final MC stages share the single job-level final structure.
+   // Only accept the parent file when the completed run manifest links it
+   // to this exact stage (or the individual files were explicitly selected).
+   if(summary?.final_structure_only&&r.result.verified){
+    const base=dir.replace(/mc_\d+\/$/,'');
+    const manifest=await json(g.indexed.get(base+'mc_run.json'));
+    if(manifest?.schema==='simsforge.mc-run.v1'&&manifest.status==='complete'&&manifest.mc_steps?.some(v=>v.id===summary.id&&v.stage_end_structure==='results/final.data'&&v.attempts===summary.attempts))r.finalStructure=g.indexed.get(base+'final.data');
+    else if(!dir)r.finalStructure=source.get('final.data');
+   }
    r.status=r.result.verified?'Stage verified':'Partial';
-   r.note=r.result.verified?'Stage summary and full move log agree.':'Incomplete or missing stage summary; excluded from statistics.';
+   r.note=r.result.verified?(summary?.history_schema?'Scientific state history and summary agree; full trial proposals were not retained.':'Stage summary and full move log agree.'):'Incomplete or missing stage summary; excluded from statistics.';
    if(status&&status.status!=='complete'){
     r.status=status.status==='failed'?'Failed':status.status==='running'?'Running':'Pending';
     r.note='Replica job is not complete; excluded from statistics.';continue;
@@ -217,9 +227,9 @@ function structureFiles(row){
   const m=name.match(/^snapshot_(\d+)\.dump$/);
   if(m&&integer(Number(m[1]),1)&&Number(m[1])<=(row.result?.n??0))items.push({attempt:Number(m[1]),file,final:Number(m[1])===final});
  }
- if(final!==null&&row.source.has('end.data')){
+ if(final!==null&&(row.finalStructure||row.source.has('end.data'))){
   const i=items.findIndex(f=>f.attempt===final);
-  if(i<0)items.push({attempt:final,file:row.source.get('end.data'),final:true});
+  if(i<0)items.push({attempt:final,file:row.finalStructure||row.source.get('end.data'),final:true});
  }
  return items.sort((a,b)=>a.attempt-b.attempt);
 }

@@ -312,7 +312,7 @@ function resultGroups(files){
   const path=file.webkitRelativePath||file.resultsRelativePath||file.name;
   if(!path||path.includes('\\')||path.split('/').some(p=>!p||p==='.'||p==='..'))fail('Invalid result file path.');
   const ix=path.lastIndexOf('/'),dir=path.slice(0,ix+1),name=path.slice(ix+1);
-  if(!/^(?:moves\.csv|summary\.json|calibration\.json|swap-thermo\.csv|neb_profile\.csv|neb_summary\.json|neb-batch\.json|neb_image_\d+\.data)$/.test(name))continue;
+  if(!/^(?:(?:moves|history)\.csv|summary\.json|calibration\.json|swap-thermo\.csv|neb_profile\.csv|neb_summary\.json|neb-batch\.json|neb_image_\d+\.data)$/.test(name))continue;
   if(seen.has(path))fail('Duplicate result file paths. Select one folder or one matching pair of files.');
   seen.add(path);
   if(!groups.has(dir))groups.set(dir,new Map());
@@ -326,7 +326,7 @@ function buildMenu(groups,claimed=new Set()){
   const folder=dir?dir.slice(0,-1):'Selected files';
   if(!claimed.has(dir)&&(g.has('neb_profile.csv')||g.has('neb_summary.json')))menu.push({kind:'neb',folder,g,title:folder+' · NEB'});
   if(g.has('calibration.json'))menu.push({kind:'calibration',folder,g,title:folder+' · SGC-MC calibration'});
-  if(g.has('moves.csv'))menu.push({kind:'mc',folder,g,title:folder+' · MC moves'});
+  if(g.has('moves.csv')||g.has('history.csv'))menu.push({kind:'mc',folder,g,title:folder+' · MC history'});
   if(g.has('swap-thermo.csv'))menu.push({kind:'sampled',folder,g,title:folder+' · canonical thermo'});
  }
  if(menu.length>200)fail('This selection contains more than 200 result sets. Choose a smaller folder.');
@@ -395,7 +395,26 @@ async function read(dataset){
  if(dataset.kind==='calibration')return calibration(await json(f.get('calibration.json'),'calibration.json'));
  if(dataset.kind==='neb')return neb(await fileText(f.get('neb_profile.csv'),'neb_profile.csv'),await json(f.get('neb_summary.json'),'neb_summary.json'));
  if(dataset.kind==='sampled')return mc(await fileText(f.get('swap-thermo.csv'),'swap-thermo.csv'),null,true);
- const raw=await fileText(f.get('moves.csv'),'moves.csv'), meta=await json(f.get('summary.json'),'summary.json');
+ const meta=await json(f.get('summary.json'),'summary.json'), history=f.get('history.csv');
+ if(history){
+  const raw=await fileText(history,'history.csv',128*1024*1024),r=root.SFScientificHistory.parse(raw,meta);
+  const sgc=!!r.families.sgc,gc=!!r.families.gcmc,canonical=!!r.families.canonical;
+  const symbol='U'+(sgc?' − ΣᵢΔμᵢNᵢ':'')+(gc?' − μₓNₓ':'');
+  const composition=sgc?{activeCount:meta.active_atom_count,reference:meta.reference_type,species:meta.active_types.map(t=>({type:t,label:speciesName(meta.element_by_type,t),deltaMu:meta.delta_mu_eV[t],initial:r.countAt(t,0),changes:r.changes[t].map(([x,count])=>({x,count}))}))}:null;
+  // Limit plot object count without changing the exact history or choosing
+  // artificial averaged compositions. Keep the extrema in each display bin.
+  const points=[],stride=Math.max(1,Math.ceil(r.n/10000));
+  for(let i=0;i<=r.n;i+=stride){
+   let low=i,high=i,end=Math.min(r.n,i+stride-1);
+   for(let j=i+1;j<=end;j++){if(r.potential[j]<r.potential[low])low=j;if(r.potential[j]>r.potential[high])high=j;}
+   for(const j of [...new Set([i,low,high,end])].sort((a,b)=>a-b))points.push({x:j,y:r.potential[j]});
+  }
+  return {type:'mc',label:[...(canonical?['Canonical']:[]),...(sgc?['SGC']:[]),...(gc?['GC']:[])].join(' / ')+' Monte Carlo',symbol,yLabel:'Ensemble potential '+symbol+' (eV)',points,attempts:r.n,accepted:r.accepted[r.n],excluded:r.excluded,confirmed:r.verified,logged:r.n,stage:meta.id,temperature:meta.temperature_K,composition,occupancy:r.occupancy,interstitial:speciesName(meta.element_by_type,meta.interstitial_type),
+   ...(sgc&&gc?{kernels:{sgc:r.families.sgc.attempts[r.n],gc:r.families.gcmc.attempts[r.n],trans:r.families.sgc.accepted[r.n],insert:r.insert,del:r.del}}:{}),
+   statusSummary:r.verified?'Scientific state history agrees with the completed stage summary.':'Partial stage history.',
+   note:'Exact accepted-state energies, decisions and composition or occupancy transitions. Raw trial energies, proposal atom IDs and random variates are not retained in Scientific mode.'};
+ }
+ const raw=await fileText(f.get('moves.csv'),'moves.csv');
  if(meta?.kind==='hybrid_sgc_gcmc'||raw.slice(0,1000).split(/\r?\n/,1)[0].split(',').includes('move_family'))return hybrid(raw,meta);
  return mc(raw,meta);
 }

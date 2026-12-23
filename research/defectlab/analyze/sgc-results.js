@@ -24,6 +24,7 @@ function csv(text,required){
  return {rows,read:(line,i)=>{const a=line.split(',');check(a.length===headers.length,'Malformed CSV row '+(i+2));return k=>a[ix[k]]?.trim();}};
 }
 function parse(text,s){
+ if(s?.history_schema){check(known(s.kind),'Not an SGC stage.');return root.SFScientificHistory.parse(text,s);}
  check(s?.schema==='simsforge.mc-stage-summary.v1'&&known(s.kind),'Missing or incompatible SGC stage summary.');
  const active=s.active_types,mu=s.delta_mu_eV,N=s.atom_count,A=s.active_atom_count,hybrid=s.kind==='hybrid_c_sgc';
  check(integer(s.attempts,1)&&integer(N,1)&&integer(A,1)&&A<=N&&integer(s.seed)&&finite(s.temperature_K)&&s.temperature_K>0&&finite(s.initial_energy_eV)&&finite(s.final_energy_eV),'Invalid SGC stage identity or energies.');
@@ -101,7 +102,7 @@ async function discover(files){
   for(const stage of study.protocol.filter(s=>known(s.kind))){
    add(base,'known',[{id:'C001',base,study,temperature_K:stage.temperatureK,delta_mu_eV:stage.deltaMuEV}],null,stage.id);
    const re=new RegExp('^(?:replicas/R[0-9]+/)?mc_'+escaped(stage.id)+'/');
-   for(const k of index.keys())if(k.startsWith(base)&&re.test(k.slice(base.length))&&['summary.json','moves.csv'].includes(fname(k)))claimed.add(k);
+   for(const k of index.keys())if(k.startsWith(base)&&re.test(k.slice(base.length))&&['summary.json','moves.csv','history.csv'].includes(fname(k)))claimed.add(k);
   }
  }
  const loose=new Map();
@@ -109,7 +110,7 @@ async function discover(files){
   let s;try{s=await json(f);}catch{continue;}if(!known(s?.kind))continue;
   const d=dir(p),m=d.match(/^(.*?)(?:replicas\/(R\d+)\/)?mc_(\d+)\/$/),base=m?m[1]:d,stage=m?m[3]:s.id,key=base+'::'+stage;
   if(!loose.has(key))loose.set(key,{base,stage,id:'C001',temperature_K:s.temperature_K,delta_mu_eV:s.delta_mu_eV,entries:[]});
-  loose.get(key).entries.push({id:m?.[2]||'R01',dir:d});claimed.add(p);claimed.add(d+'moves.csv');
+  loose.get(key).entries.push({id:m?.[2]||'R01',dir:d});claimed.add(p);claimed.add(d+'moves.csv');claimed.add(d+'history.csv');
  }
  for(const c of loose.values())add(c.base,'known',[c],null,c.stage);
  for(const [p,f] of index)if(fname(p)==='calibration.json'&&!claimed.has(p)){
@@ -170,7 +171,7 @@ async function readKnown(set,c){
    }
    check([st,ex,sequential].filter(Boolean).every(v=>v.status===status?.status),'Replica status records disagree.');
    if(status&&status.status!=='complete'){r.status=status.status;r.note=status.error??'Replica has not completed.';continue;}
-   const s=await json(r.source.get('summary.json')),f=r.source.get('moves.csv');
+   const s=await json(r.source.get('summary.json')),f=r.source.get('history.csv')||r.source.get('moves.csv');
    if(!s||!f){r.status='Missing';continue;}
    check(f.size<=512*1024*1024,'Move log exceeds 512 MiB.');
    if(study?.energy_model?.initial_relaxation_policy){
@@ -186,7 +187,7 @@ async function readKnown(set,c){
    const seed=status?.stageSeeds?.[stage]??(study?.protocol?.find(p=>known(p.kind)||p.kind==='canonical_swap')?.id===stage?e.expected?.seed:null);
    if(seed!=null)check(s.seed===seed,'Stage seed mismatch.');
    validateInitialization(initialization,s.composition_initialization,s,e.id,r.relaxation);
-   r.result=parse(await f.text(),s);r.status=r.result.verified?'Stage verified':'Partial';r.eligible=r.result.verified;r.note=r.eligible?'Complete move log agrees with summary.':'Incomplete move log; excluded.';
+   r.result=parse(await f.text(),s);r.status=r.result.verified?'Stage verified':'Partial';r.eligible=r.result.verified;r.note=r.eligible?(s.history_schema?'Scientific state history and summary agree; full trial proposals were not retained.':'Complete move log agrees with summary.'):'Incomplete move log; excluded.';
    if(status?.status==='complete'&&r.eligible)r.status='Complete';
    if(!Object.keys(system.typeMap).length)system.typeMap=s.element_by_type??{};
   }catch(err){r.eligible=false;r.status='Invalid';r.note=err.message;}
