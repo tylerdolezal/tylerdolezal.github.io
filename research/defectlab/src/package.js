@@ -29,7 +29,6 @@ function studyError(p){
 async function build(p,c,submit,execute,exportId,nebRunner,configureSource,bootstrapSource){if(!p?.data||!p.design||!p.compiled?.files?.['main.in']||!p.compiled?.files?.['postprocess.in']||p.compiled.schema_version!==5)throw Error('Return to Simulation Designer and regenerate inputs for this version.');const files=p.compiled.files, names=p.design.potential.manual.files, usesMC=typeof files['mc_plan.json']==='string'; if(!names.every(n=>p.potentialFiles.some(f=>f.name===n&&f.size)))throw Error('Missing potential files');const entries=[],add=(n,v)=>entries.push([c.job_name+'/'+n,v]),json=v=>JSON.stringify(v,null,2)+'\n';
  const mcPlan=usesMC?JSON.parse(files['mc_plan.json']):null,mcStages=mcPlan?.stages?.filter(s=>pythonKinds.has(s.kind))??[];
  if(usesMC&&(!mcStages.length||mcStages.some(s=>typeof s.checkpoint_end!=='boolean'||!['scientific','gzip','csv'].includes(s.trace_format))))throw Error('Return to Simulation Designer and recompile to apply Scientific data management.');
- const hasFullAudit=mcStages.some(s=>s.trace_format!=='scientific');
  if(p.energyComparison){
   const e=p.energyComparison, cs=e.cases;
   if(e.manifest?.schema!=='simsforge.energy-comparison.v1'||!Array.isArray(cs)||cs.length<2||cs.length>80||cs.length!==e.manifest.cases?.length||p.studySettings||usesMC)throw Error('Invalid energy comparison. Return to the designer.');
@@ -86,18 +85,18 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource,boots
   add('configuration/research-study.json',metadata);
   add('results/research-study.json',metadata);
  }
- if(!matrix)add('results/metadata.json',json({schema:'simsforge.results.v1',...(p.projectStage?{projectStage:p.projectStage}:{}),exportId:exportId??null,design:p.design,configuration:p.metadata??{},energy_model,neb_plan:files['neb_plan.json']?JSON.parse(files['neb_plan.json']):undefined,replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.21.17",job:c,design:p.design,energy_model}));if(usesMC){
+ if(!matrix)add('results/metadata.json',json({schema:'simsforge.results.v1',...(p.projectStage?{projectStage:p.projectStage}:{}),exportId:exportId??null,design:p.design,configuration:p.metadata??{},energy_model,neb_plan:files['neb_plan.json']?JSON.parse(files['neb_plan.json']):undefined,replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.21.18",job:c,design:p.design,energy_model}));if(usesMC){
  if(p.quickStart)throw Error('Python Monte Carlo export is available in Custom Build only.');
 
  const pure=root.SimsForgeMCPython??(typeof module!=='undefined'?require('./mc-python-assets.js'):null);
  if(!pure?.['engine.py']||!pure?.['execute_plan.py'])throw Error('Python Monte Carlo runner is missing. Reload Job Builder.');
  for(const [n,v] of Object.entries(pure)){
   if(n==='replica_runner.py'&&!plannedReplicas)continue;
-  if(n==='analysis_archive.py'&&!hasFullAudit)continue;
+  if(n==='analysis_archive.py')continue;
   if(!/^[a-z_][a-z_0-9]*\.py$/.test(n)||typeof v!=='string')throw Error('Unsafe Python module.');
   add('mc/'+n,v);
  }
- if(hasFullAudit&&pure['analysis_archive.py'])add('pack_analysis.py','from mc.analysis_archive import cli\n\nif __name__ == "__main__":\n    raise SystemExit(cli())\n');
+
  if(pure['calibration.py']&&pure['calibration_runner.py'])add('calibrate_sgc.py','from mc.calibration_runner import cli\n\nif __name__ == "__main__":\n    raise SystemExit(cli())\n');
  if(plannedReplicas&&!pure['replica_runner.py'])throw Error('The independent-replica runner is missing. Reload Job Builder.');
  add('_execute_impl.py','from mc.'+(matrix?'condition_runner':plannedReplicas?'replica_runner':'launcher')+' import cli\n\nif __name__ == "__main__":\n    raise SystemExit(cli())\n');
@@ -118,17 +117,18 @@ if __name__ == '__main__':
  add('site-setup.sh',c.system_profile?'source "$HOME/.simsforge/profiles/'+c.system_profile+'/environment.sh"\n':(c.environment_setup||'')+'\n');
  const energyArray=!!p.energyComparison&&c.replica_execution==='array';
  const sharedRelax=!!matrix?.initial_relaxation_policy&&c.replica_execution==='array';
+ add('logging/','');
  const prepare=submit.split('\n').filter(line=>!/^#SBATCH --(?:array|output|error)=|^#PBS -J /.test(line)).map(line=>{
-  if(/^#SBATCH --time=/.test(line))return '#SBATCH --time=02:00:00';
+  if(/^#SBATCH --time=/.test(line))return '#SBATCH --time=02:00:00\n#SBATCH --output=logging/slurm-%j.out';
   if(/^#PBS -l walltime=/.test(line))return '#PBS -l walltime=02:00:00';
   if(line.startsWith('python3 execute.py'))return 'source ./bootstrap.sh\nsf_init_modules || true\nsource ./site-setup.sh\nsf_bootstrap_python\npython3 configure.py --prepare-runtime\nsource ./.simsforge-runtime.env'+(sharedRelax?'\npython3 execute.py --prepare':'');
   return line;
  }).join('\n');
  if(!prepare.includes('python3 configure.py --prepare-runtime'))throw Error('Cannot construct scheduler preparation script.');
- const production=submit.split('\n').map(line=>line.startsWith('python3 execute.py')?'source ./.simsforge-runtime.env\n'+line:line).join('\n');
+ const production=(c.scheduler==='slurm'?submit.replace(/^#SBATCH --(?:output|error)=.*\n/gm,'').replace(/^#SBATCH --time=.*$/m,line=>line+'\n#SBATCH --output=logging/slurm-'+(c.replica_execution==='array'?'%A_%a':'%j')+'.out'):submit).split('\n').map(line=>line.startsWith('python3 execute.py')?'source ./.simsforge-runtime.env\n'+line:line).join('\n');
  add('prepare.sh',prepare);
  add('production.sh',production);
- const wrapper='#!/bin/bash\nset -eu\ncd "$(dirname "$0")"\nif [[ -n "${SLURM_JOB_ID:-}${PBS_JOBID:-}" ]]; then echo "Run bash submit.sh on the login node, not through sbatch or qsub." >&2; exit 2; fi\nif (( $# )); then echo "Usage: bash submit.sh" >&2; exit 2; fi\n';
+ const wrapper='#!/bin/bash\nset -eu\ncd "$(dirname "$0")"\nmkdir -p logging\nif [[ -n "${SLURM_JOB_ID:-}${PBS_JOBID:-}" ]]; then echo "Run bash submit.sh on the login node, not through sbatch or qsub." >&2; exit 2; fi\nif (( $# )); then echo "Usage: bash submit.sh" >&2; exit 2; fi\n';
  if(energyArray){
  const aggregation=prepare.split('\n').filter(l=>!/^#SBATCH --(?:gpus-per-node|mem)=/.test(l)).map(l=>/^#SBATCH --nodes=/.test(l)?'#SBATCH --nodes=1':/^#SBATCH --ntasks-per-node=/.test(l)?'#SBATCH --ntasks-per-node=1':/^#SBATCH --cpus-per-task=/.test(l)?'#SBATCH --cpus-per-task=1':/^#PBS -l select=/.test(l)?'#PBS -l select=1:ncpus=1:mpiprocs=1':l).join('\n').split('source ./bootstrap.sh')[0]+'if [[ ! -f .simsforge-runtime.env ]]; then echo "Runtime preparation did not complete." >&2; exit 2; fi\nsource ./.simsforge-runtime.env\npython3 _execute_impl.py --aggregate\n';
  add('aggregate.sh',aggregation);
@@ -190,11 +190,11 @@ if(p.quickStart){
  add('configuration/'+qs.MANIFEST_NAME,manifest);
  add('results/'+qs.MANIFEST_NAME,manifest);
  guidedNote='\nFor guided analysis, keep the project manifest in results/ and import that folder in simsForge → Analyze Results. The manifest is present before execution; its presence does not mean the simulation finished.\n';
-}add('README.md',`# ${c.job_name}\n\nGenerated by simsForge v0.21.17.\n\nExtract the archive and open a terminal in this directory. Requires Python 3 and a compatible LAMMPS installation.\n\n${c.environment==='hpc'?`Run \`${'bash'} submit.sh\` on your HPC login node.`:'Run `python3 execute.py` (or `python execute.py` on Windows).'}\n\nHPC packages run a separate runtime preparation job before production. When no compatible runtime is available, preparation automatically attempts a user-local LAMMPS build. It never modifies a system installation. Automatic builds can be disabled on restricted systems with python3 configure.py --revoke-build. Preparation uses a two-hour allocation; adjust prepare.sh to your site's policy. Verify your launch command and scheduler resources before running. The launch command is trusted user-supplied shell code.\n\n## Simulation results
+}add('README.md',`# ${c.job_name}\n\nGenerated by simsForge v0.21.18.\n\nExtract the archive and open a terminal in this directory. Requires Python 3 and a compatible LAMMPS installation.\n\n${c.environment==='hpc'?`Run \`${'bash'} submit.sh\` on your HPC login node.`:'Run `python3 execute.py` (or `python execute.py` on Windows).'}\n\nHPC packages run a separate runtime preparation job before production. When no compatible runtime is available, preparation automatically attempts a user-local LAMMPS build. It never modifies a system installation. Automatic builds can be disabled on restricted systems with python3 configure.py --revoke-build. Preparation uses a two-hour allocation; adjust prepare.sh to your site's policy. Verify your launch command and scheduler resources before running. The launch command is trusted user-supplied shell code.\n\n## Simulation results
 
 If configuration/metadata.json includes mechanical boundary preparation, sims_file/mechanical_groups.in defines the upper, lower, grip and mobile groups by atom ID. Stress-controlled grips are integrated with NVE and retain unconstrained y velocities and forces. Applied force uses the face area at the start of each loading stage (lx*lz for periodic x; atomic x span times lz for nonperiodic x), then remains constant. Strain control prescribes grip displacement using reference separation. NPT controls only selected periodic normal axes; pressure includes any box vacuum. Nonperiodic x (m m p) may permit rigid-body rotation. Nonperiodic x/y boundaries use minimum shrink-wrap (m).
 
-All output is written to \`results/\`.${guidedNote}
+Scientific output is written to \`results/\`. SLURM scheduler stdout and stderr share one file per job or array task in \`logging/\`; download results/ directly.${guidedNote}
 
 - \`initialize.log\`: initialization and potential setup.
 - \`<stage>_NNN.log\`: thermodynamic log for stages with the Thermodynamics tool, numbered by execution order (e.g. minimize_001.log, equilibrate_002.log, nvt_003.log). Each log records the configured interval (iterations for minimization, timesteps for MD), plus LAMMPS start/end records. Step is cumulative and includes minimization iterations; do not interpret total step as elapsed MD time.
