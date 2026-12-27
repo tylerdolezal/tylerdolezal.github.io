@@ -87,7 +87,7 @@ function render(){
  });
  const plus=button(host,'＋ Add configuration',()=>{$('launcher').hidden=!$('launcher').hidden;if(!$('launcher').hidden)$('launcher').scrollIntoView({block:'nearest'})});plus.className='addcase';
  $('mapping').textContent=cases.length?'Shared model species: '+[...new Set(cases.flatMap(c=>Object.values(c.structure.types).map(t=>t.element)))].sort().join(', '):'';
- $('continue').disabled=busy||cases.length<2||!file;
+ $('continue').disabled=busy||cases.length<2||!file; $('comparePotentials').disabled=busy||cases.length<2;
  if(!busy)status(cases.length>=2&&file?'Ready to compile '+cases.length+' independent relaxations.':'Add at least two configurations and a potential.');
  refreshRelationships();persist();
 }
@@ -104,6 +104,7 @@ $('molecule').onclick=()=>{$('molForm').hidden=!$('molForm').hidden};
 $('addMol').onclick=()=>{try{if(cases.length>=80)throw Error('At most 80 structures.');const e=$('molElement').value,n=Number($('molCount').value);cases.push(defaults({label:n===2?e+'2 molecule':'Isolated '+e,structure:E.reference(e,massMap[e],n,Number($('molBox').value),Number($('molBond').value)),metadata:{geometry:n===2?'molecule':'atom',pbc:[false,false,false]},boundary:['f','f','f'],relax:'fixed'}));$('molForm').hidden=true;render()}catch(e){status(e.message,true)}};
 $('potential').onchange=e=>{file=e.target.files[0]||null;if(file?.name.toLowerCase().endsWith('.yace'))$('style').value='pace';$('potentialName').textContent=file?'Selected: '+file.name:'';render()};
 for(const id of ['style','ftol','iter','eval','ptol'])$(id).onchange=persist;
+$('comparePotentials').onclick=async()=>{if(busy||cases.length<2)return;busy=true;$('comparePotentials').disabled=true;$('continue').disabled=true;try{SFStage.assert();await persist();await SFPotential.launch('energy',structuredClone({cases,relationships,stacks,material:material(),settings:settings()}),SFPotential.prior($('style').value,file?[file]:[]))}catch(e){status(e.message,true);busy=false;$('comparePotentials').disabled=false;$('continue').disabled=cases.length<2||!file}};
 $('continue').onclick=async()=>{busy=true;$('continue').disabled=true;try{SFStage.assert();const saved=await DLStore.get(),s=settings(),p=E.compile(cases,file,await file.text(),$('style').value,cases[0].boundary,s);
  const map=Object.fromEntries(cases.map((c,i)=>[c.uid,p.energyComparison.cases[i].id]));
  p.energyComparison.manifest.relationships=relationships.map(r=>{const v=structuredClone(r);for(const k of ['a','b','c','d'])if(v[k])v[k]=map[v[k]];if(v.weights)v.weights=Object.fromEntries(Object.entries(v.weights).filter(([,n])=>n!==0).map(([id,n])=>[map[id],n]));SFEnergyRelationships.terms(p.energyComparison.manifest.cases,v);return v});
