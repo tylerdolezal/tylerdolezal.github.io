@@ -34,6 +34,33 @@ const dlPromise=page.waitForEvent('download');await page.getByRole('button',{nam
 const other=await browser.newContext();const p2=await other.newPage();await p2.goto(root+'workspace/index.html');await p2.locator('#import-file').setInputFiles(path.join(tmp,'workspace-test.json'));await p2.getByRole('heading',{name:'Interstitial engineering in Ni-Cr'}).waitFor();await p2.getByRole('button',{name:/^Structures/}).click();await p2.getByRole('heading',{name:'Bulk FCC Ni'}).waitFor();
 await p2.reload();await p2.getByRole('button',{name:/^Structures/}).click();await p2.getByRole('heading',{name:'Bulk FCC Ni'}).waitFor();
 await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(tmp,'mobile.png'),fullPage:true});
+// Confirm the same project context and explicit substitutional preset in every Lab.
+await page.goto(root+'workspace/index.html');
+await page.getByRole('button',{name:'+ New project',exact:true}).click();
+await page.getByLabel('Project name').fill('Fe Cr O study');
+for(const e of ['Fe','Cr','O'])await page.locator('#form [data-element="'+e+'"]').click();
+await page.locator('#form').getByRole('button',{name:'Create project',exact:true}).click();
+await page.getByRole('heading',{name:'Fe Cr O study'}).waitFor();
+await page.getByRole('button',{name:/^Chemistry/}).click();await page.getByRole('button',{name:'+ New preset'}).click();
+await page.getByLabel('Preset name').fill('Fe-30Cr');await page.getByLabel('Fe (at%)').fill('70');await page.getByLabel('Cr (at%)').fill('30');await page.getByRole('button',{name:'Save',exact:true}).click();
+await page.getByRole('heading',{name:'Fe-30Cr'}).waitFor();
+for(const [lab,dir,transfer] of [['CrystalLab','standard','#next'],['SlabLab','slablab','#next'],['PolyLab','polylab','#continue'],['DisloLab','builder','.continue-link']]){
+ await page.getByRole('button',{name:/^Structures/}).click();await page.getByRole('button',{name:lab,exact:true}).click();
+ await page.waitForURL('**/'+dir+'/index.html?rp=wp-**');await page.locator('#workspace-lab-chemistry').waitFor();
+ const host=await page.evaluate(dir=>dir==='polylab'?document.getElementById('element').value:dir==='builder'?document.getElementById('parentCrystal').value:document.getElementById('parent').value,dir);
+ assert.equal(host,dir==='polylab'?'Fe':'BCC',lab+' suggested initial host');
+ await page.getByLabel('Host composition preset').selectOption({label:'Fe-30Cr'});await page.getByRole('button',{name:'Apply to substitutional sites'}).click();
+ await page.getByText('Applied Fe-30Cr',{exact:false}).waitFor();
+ if(dir==='slablab')assert.equal(await page.locator('#reservoirSpecies').inputValue(),'');
+ await page.waitForFunction(sel=>{const x=document.querySelector(sel);return x&&!x.disabled&&x.getAttribute('aria-disabled')!=='true';},transfer,{timeout:30000});
+ await page.locator(transfer).click();
+ await page.waitForURL('**/simulation/index.html?rp=wp-**',{timeout:60000});
+ await page.locator('#projectChemistryPanel').getByText('Present:',{exact:false}).waitFor();
+ const populated=await page.evaluate(async()=>{const p=await DLStore.get();return SFWorkspaceModel.inspectData(await p.data.text(),p.metadata);});
+ assert.ok(populated.composition.Fe>0&&populated.composition.Cr>0,lab+' preset populated Fe and Cr');assert.equal(populated.composition.O,undefined,lab+' did not insert O');assert.ok(Math.abs(populated.composition.Cr/populated.atomCount-.3)<.04,lab+' realized Cr fraction');
+ console.log(lab+' project inheritance and transfer passed:',populated.composition);
+ await page.getByText('← Return to project').click();await page.waitForURL('**/workspace/index.html?project=wp-**');
+}
 // Standalone Lab is unchanged and never shows project chemistry.
 const standalone=await browser.newPage();await standalone.goto(root+'standard/index.html');await standalone.waitForFunction(()=>!!document.getElementById('next')&&!document.getElementById('next').disabled);assert.equal(await standalone.locator('#workspace-lab-chemistry').count(),0);
 assert.deepEqual(errors,[]);
