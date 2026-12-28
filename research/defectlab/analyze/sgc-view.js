@@ -23,8 +23,8 @@ function overlay(rows,fn,title,unit,name,note,options={}){
 }
 function knownPanel(d,into){
  const {rows,valid,s,system,c}=d,tag=c.id,failed=rows.some(r=>failStatus(r.status)||r.status==='Invalid'||r.status==='Incompatible'),complete=valid.length===rows.length;
- const diagnostics=S.conditionDiagnostics(d),stationary=complete&&diagnostics.every(v=>v.pass);
- const health=tile('Simulation Statistics & Health',valid.length+' / '+rows.length+' verified · '+(failed?'Execution or validation failure':complete?(stationary?'Late-window stationarity criteria satisfied':'Equilibration uncertain'):'Incomplete or unverified'),'♥',failed?'#b84d48':stationary?'#478568':'#b58a38');
+ const diagnostics=S.conditionDiagnostics(d),stationary=complete&&diagnostics.every(v=>v.pass),correlated=d.correlatedEvidence?.reliable===true;
+ const health=tile('Simulation Statistics & Health',valid.length+' / '+rows.length+' verified · '+(failed?'Execution or validation failure':complete?(stationary&&correlated?'Sampling screens passed; equilibrium unproven':stationary?'Late-window screen passed; correlation unresolved':'Equilibration uncertain'):'Incomplete or unverified'),'♥',failed?'#b84d48':stationary&&correlated?'#478568':'#b58a38');
  into.append(health.d);
  const h=health.body;
  if(!s){h.append(table(['Replica','Status','Note'],rows.map(r=>[r.id,r.status,r.note])));return;}
@@ -39,6 +39,10 @@ function knownPanel(d,into){
  heading('Replica results','Only compatible, complete, independently seeded stages enter ensemble statistics.'),
  table(['Replica','Status','Seed','Attempts','SGC accepted (%)','Swap accepted (%)','Final Y (eV/atom)','MPI ranks','Wall time','Notes'],rows.map(r=>{const q=r.result;return [r.id,r.status,q?.summary.seed??'—',q?.n??'—',q?fmt(q.acceptance('sgc',q.n,q.n)):'—',q?.families.canonical?fmt(q.acceptance('canonical',q.n,q.n)):'—',q?fmt(q.potential[q.n]/s.atom_count,8):'—',q?.summary.mpi_ranks??'—',q?fmt(q.summary.wall_seconds)+' s':'—',r.note];})));
  window.SFStatisticsView.mc(h,valid);
+ const ev=d.correlatedEvidence;
+ if(ev?.diagnostics)h.append(heading('Production correlation screen','Final-half attempted states for each species; used for Knowledge Library evidence, not a proof of equilibrium.'),table(['Species','Minimum chain ESS','Rank / folded R̂','Correlated MCSE (pp)','Sampling screen'],active.map(t=>{const v=ev.diagnostics[t];return [lab(t),fmt(v?.min_ess),fmt(v?.rhat),fmt(v?.correlated_standard_error==null?null:100*v.correlated_standard_error),v?.reliable?'Passed':'Unresolved'];})));
+ if(ev?.susceptibility_fraction_per_eV){const q=ev.susceptibility_fraction_per_eV;h.append(heading('Chemical susceptibility','Within-replica composition covariance × N/(kBT), relative to the reference species. Conditional fluctuation response; '+(q.sampling_screen_pass?'sampling screen passed.':'sampling unresolved; descriptive only.')),table(['Species',...q.types.map(lab)],q.matrix.map((v,i)=>[lab(q.types[i]),...v.map(x=>fmt(x,6))])));}
+
  if(d.initialization)h.append(heading('Target-centered initialization','Independent randomized labels on one relaxed cell. Late composition means must also agree within 1 percentage point across replicas for the stationarity screen.'),
  table(['Replica','Requested starting composition (at.%)','Actual starting composition (at.%)'],valid.map(r=>[r.id,fmt(100*r.result.summary.composition_initialization.fraction),fmt(r.result.compAt(d.initialization.solute_type,0))])));
  if(d.discovery){const q=d.discovery;h.append(heading('Discovery provenance',q.method==='dilute_energy_probe'?'Two-sided dilute estimates on fixed input geometry; not equilibrium chemical potentials.':'Compatible observed composition interpolation; not an equilibrium prediction.'),make('pre',JSON.stringify(q,null,2),'sgc-provenance'));}
@@ -66,13 +70,15 @@ function knownPanel(d,into){
 }
 function calibrationPanel(set,d,into,alive){
  const {result:r,raw,c}=d,tag=c.id;
- const health=tile('Simulation Statistics & Health',statusText(d.status)+(d.certified?' · Calibration confirmed':' · No certified Δμ'), '♥',d.certified?'#478568':failStatus(d.status)?'#b84d48':'#b58a38');
+ const health=tile('Simulation Statistics & Health',statusText(d.status)+(d.certified?(r?.correlated?' · Calibration confirmed':' · Legacy confirmation; correlation unresolved'):' · No certified Δμ'), '♥',d.certified&&r?.correlated?'#478568':failStatus(d.status)?'#b84d48':'#b58a38');
  into.append(health.d);
- health.body.append(make('p','Calibration confirmation currently uses its existing block-based criteria; per-attempt correlation and revised uncertainty gating are not yet available for calibration iterations.','ra-muted'));
+ health.body.append(make('p',r?.correlated?'Correlation-aware calibration: each species must pass effective sample and replica agreement screens before a chemical-potential update or independent confirmation.':'Legacy calibration: original block-based result; correlation-aware confirmation is not established.','ra-muted'));
  if(!r){health.body.append(make('p',d.note??'No final calibration report available.','warn'));return;}
  const best=r.bestIndex==null?null:r.records[r.bestIndex],relax=raw.initial_relaxation,metrics=make('div',null,'ra-metrics');
  metrics.append(metric('Temperature',fmt(r.temperature)+' K','Fixed-volume calibration'),metric('Iterations',String(r.records.length),'Required confirmations: '+r.required),metric('Composition tolerance',pct(r.tolerance),'Guarded error includes uncertainty'),metric(d.certified?'Calibrated Δμ':'Best candidate (not calibrated)',best?mapText(raw.best_candidate?.delta_mu_eV,raw.element_by_type,raw.reference_type):'—',d.certified?'Independent confirmations passed':'Not certified for downstream simulations'));
  health.body.append(metrics,make('p',r.reason??(d.certified?'Calibration satisfied its sampling and confirmation criteria.':'Calibration did not meet the confirmation criteria.')),table(['Species','Target (at.%)','Achieved (at.%)','Uncertainty half-width (pp)','Δμ (eV)'],r.species.map((s,i)=>[s.label,pct(s.target),best?pct(best.mean[i]):'—',best?fmt(100*best.band[i]):'—',best?fmt(best.dm[i],8):'—'])));
+ if(best&&raw.best_candidate?.sampling_diagnostics){const v=raw.best_candidate.sampling_diagnostics;health.body.append(heading('Correlated sampling evidence','Minimum per-chain ESS ≥ 50; rank-normalized folded split R̂ ≤ 1.01; diagnostic thresholds are not proof of equilibrium.'),table(['Species','Min ESS','R̂','MCSE (pp)','Screen'],r.species.map(s=>[s.label,fmt(v[s.type]?.min_ess),fmt(v[s.type]?.rhat),fmt(v[s.type]?.correlated_standard_error==null?null:100*v[s.type].correlated_standard_error),v[s.type]?.reliable?'Passed':'Unresolved'])));}
+ const response=raw.best_candidate?.susceptibility_fraction_per_eV;if(response)health.body.append(heading('Chemical susceptibility (fraction/eV)','Within-replica covariance response; '+(response.sampling_screen_pass?'conditional on stationary sampling.':'sampling not established; descriptive only.')),table(['Species',...response.types.map(t=>raw.element_by_type?.[t]??t)],response.matrix.map((v,i)=>[raw.element_by_type?.[response.types[i]]??response.types[i],...v.map(x=>fmt(x,6))])));
  if(d.raw?.initial_guess)health.body.append(heading('Initial chemical-potential estimate',d.raw.initial_guess.method.replaceAll('_',' ')),make('pre',JSON.stringify({seed_eV:d.raw.initial_delta_mu_eV,...d.raw.initial_guess},null,2),'sgc-provenance'));
  if(relax)health.body.append(heading('Initial CG relaxation','The calibration uses the relaxed, fixed-volume structure.'),make('pre',JSON.stringify(relax,null,2),'sgc-provenance'));
  const conv=tile('Calibration convergence','Chemical potentials, measured composition and uncertainty','↗','#527f9b');into.append(conv.d);
@@ -92,6 +98,7 @@ function calibrationPanel(set,d,into,alive){
   try{
    const data=await S.sampling(set,d,Number(iteration.s.value));if(!alive()||seq!==token)return;
    if(!data){content.replaceChildren(make('p','Sampling CSV or summary was not saved/imported for this iteration.','ra-muted'));return;}
+   if(data.every(q=>q.points.length===0)){content.replaceChildren(make('p','Watchdog stopped all chains before production samples were recorded. No equilibrium inference is available.','ra-muted'));return;}
    const plots=make('div',null,'ra-charts');
    for(const [i,sp] of r.species.entries()){
     const lines=data.map(q=>({label:'Chain '+q.replica,points:q.points.map(p=>({x:p.x,y:100*p.values[i]}))})),xs=[...new Set(data.flatMap(q=>q.points.map(p=>p.x)))].sort((a,b)=>a-b),maps=lines.map(l=>new Map(l.points.map(p=>[p.x,p.y])));
@@ -99,6 +106,8 @@ function calibrationPanel(set,d,into,alive){
     plots.append(lineChart(sp.label+' composition sampling','at.%',lines,mean,{xLabel:'Post-burn attempted moves',exportName:tag+'_iteration_'+iteration.s.value+'_type_'+sp.type,note:'Samples are aligned by post-burn attempt; spread is between independent sampling chains.'}));
    }
    content.replaceChildren(plots,table(['Chain','Seed','Samples','SGC acceptance (%)','Canonical acceptance (%)','Starting mixture'],data.map(q=>[q.replica,q.seed,q.samples,q.transmutation_attempts?fmt(100*q.accepted_transmutations_including_burn/q.transmutation_attempts):'—',q.canonical_attempts?fmt(100*q.accepted_swaps/q.canonical_attempts):'—',q.start])),make('p','Move-family acceptance is aggregated over burn-in plus production. The current calibration engine does not write potential-energy histories, per-attempt decisions or evolving atomic snapshots.','ra-footnote'));
+   if(data.length&&data.every(q=>q.points.length>=2))window.SFStatisticsView.mount(content,r.species.map((sp,i)=>[i,sp.label+' composition (at.%)']),(key,cut)=>data.map(q=>{const p=q.points.slice(Math.floor(q.points.length*cut/100)),stride=p[1]?.x-p[0]?.x;if(p.some((v,i)=>i&&v.x-p[i-1].x!==stride))throw Error('Irregular sampling cadence.');return {id:'Chain '+q.replica,seed:q.seed,first:p[0].x,stride,values:Float64Array.from(p,v=>100*v.values[Number(key)])};}),{unit:'attempts',method:'mc',cut:0});
+
   }catch(e){if(alive()&&seq===token)content.replaceChildren(make('p',e.message,'warn'));}
  }
  iteration.s.onchange=draw;draw();
@@ -188,10 +197,11 @@ async function render(set,into,alive){
   panel.append(continuation);shell.append(top,panel,progress,cards,compare,detail,archive);
  }else shell.append(top,progress,cards,compare,detail,archive);
  into.append(shell);
- const list=[];let first=null;
+ const list=[],evidence=new Map();let first=null;
  for(const [i,c] of set.conditions.entries()){
   const d=await S.read(set,c);if(!alive())return;
-  const summary=S.summarize(d);summary.healthFailed=d.rows?.some(r=>failStatus(r.status)||r.status==='Invalid'||r.status==='Incompatible')??false;list.push(summary);if(i===0)first=d;
+  if(d.mode==='known'&&d.valid?.length){d.correlatedEvidence=await S.correlatedSummary(d);if(!alive())return;evidence.set(c.id,d.correlatedEvidence);}
+  const summary=S.summarize(d);summary.correlationPassed=d.correlatedEvidence?.reliable===true;summary.healthFailed=d.rows?.some(r=>failStatus(r.status)||r.status==='Invalid'||r.status==='Incompatible')??false;list.push(summary);if(i===0)first=d;
   const K=window.SFKnowledge;if(K)K.saveQuiet(d.mode==='calibrate'?K.calibration(d):K.known(d,summary));
   progress.textContent='Checked '+(i+1)+' / '+set.conditions.length+' conditions.';
  }
@@ -204,7 +214,7 @@ async function render(set,into,alive){
  async function choose(i,d=null){
   const ticket=++seq;active=set.conditions[i].id;opts.forEach((b,j)=>b.setAttribute('aria-pressed',String(j===i)));window.SFReplicaView.clear();
   detail.replaceChildren(make('p','Reading '+active+'…','ra-muted'));
-  const value=d??await S.read(set,set.conditions[i]);if(!alive()||ticket!==seq)return;
+  const value=d??await S.read(set,set.conditions[i]);if(!alive()||ticket!==seq)return;value.correlatedEvidence=evidence.get(set.conditions[i].id)??null;
   detail.replaceChildren(heading(active+' · '+fmt(value.c.temperature_K??value.s?.temperature_K??value.raw?.temperature_K)+' K',set.mode==='known'?mapText(value.s?.delta_mu_eV??value.c.delta_mu_eV,value.system?.typeMap,value.s?.reference_type):targets(value.c.target_fractions,value.raw?.element_by_type)));
   if(value.mode==='known'&&value.rows)knownPanel(value,detail);
   else if(value.mode==='calibrate')calibrationPanel(set,value,detail,()=>alive()&&ticket===seq);
@@ -213,7 +223,7 @@ async function render(set,into,alive){
  list.forEach((q,i)=>{
   const b=make('button',null,'sgc-condition');b.type='button';b.setAttribute('aria-pressed','false');const label=make('span',q.id+' · '+fmt(q.temperature)+' K','sgc-condition-title'),summary=make('small',set.mode==='known'?mapText(q.mu,q.labels,q.reference):targets(q.target,q.raw?.element_by_type)),state=make('span',(set.mode==='known'&&q.verified!=null?q.verified+'/'+q.expected+' · ':'')+statusText(q.status),'sgc-state '+(failStatus(q.status)?'bad':(q.status==='verified'||q.certified)?'good':'pending'));
   const failed=failStatus(q.status)||q.healthFailed===true;
-  const healthy=set.mode==='known'?q.status==='verified'&&q.diagnostics?.length===q.expected&&q.expected>0&&q.diagnostics.every(d=>d.pass):q.certified===true;
+  const healthy=set.mode==='known'?q.status==='verified'&&q.diagnostics?.length===q.expected&&q.expected>0&&q.diagnostics.every(d=>d.pass)&&q.correlationPassed:q.certified===true&&q.raw?.statistical_policy==='simsforge.sgc-correlated-sampling.v1';
   const healthText=failed?'Execution or validation failure':healthy?(set.mode==='known'?'Stationarity criteria satisfied':'Calibration confirmed'):'Equilibration uncertain or incomplete';
   const heart=document.createElementNS('http://www.w3.org/2000/svg','svg');heart.setAttribute('viewBox','0 0 24 24');heart.style.cssText='position:absolute;right:12px;top:10px;width:19px;height:19px;color:'+(failed?'#b84d48':healthy?'#478568':'#b58a38');const shape=document.createElementNS('http://www.w3.org/2000/svg','path');shape.setAttribute('d','M12 21C10.8 21 2 14.7 2 8.8C2 2.7 8.8 1.6 12 6.2C15.2 1.6 22 2.7 22 8.8C22 14.7 13.2 21 12 21Z');shape.setAttribute('fill','currentColor');heart.append(shape);const tip=document.createElementNS('http://www.w3.org/2000/svg','title');tip.textContent=healthText;heart.append(tip);heart.setAttribute('role','img');heart.setAttribute('aria-label',healthText);
   b.style.position='relative';label.style.paddingRight='24px';b.append(label,summary,state,heart);b.onclick=()=>choose(i);opts.push(b);cards.append(b);

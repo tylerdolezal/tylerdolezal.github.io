@@ -28,7 +28,8 @@ function chart(curve,predictions,solute,ref){
     const dot=node('circle',{cx,cy:py(100*r.x),r:3.5,fill:color,opacity:.8,stroke:'#fff','stroke-width':.65});
     dot.append(node('title',{},p.mu.toPrecision(8)+' eV · '+pct(r.x)+' at.% · Replica '+r.id+' (seed '+r.seed+')'+provenance));svg.append(dot);
    }
-  }else{
+  }
+  if(!p.replica_points?.length||p.spread_kind==='correlated_mcse'){
    const cy=py(100*p.x);
    if(p.spread!=null){const a=py(100*Math.max(0,p.x-p.spread)),b=py(100*Math.min(1,p.x+p.spread));svg.append(node('line',{x1:cx,x2:cx,y1:a,y2:b,stroke:color,'stroke-width':1.5}));}
    const dot=node('circle',{cx,cy,r:4.5,fill:'#fff',stroke:color,'stroke-width':1.8});
@@ -71,7 +72,7 @@ function render(records,host){
     if(list.some((p,i)=>i&&p.delta_mu_eV<=list[i-1].delta_mu_eV))throw Error('Targets do not resolve distinct increasing chemical potentials.');
     predictions.push(...list);
    }catch(e){error=e.message;}
-   plot.append(chart(curve,predictions,solute,ref),make('p','Marker color identifies the campaign (hover for source and evidence). Filled circles: individual late-half replica means. Open circles: stored aggregate means, with reported replica SD or calibration uncertainty when available. Teal: replica-weighted monotonic least-squares fit with linear interpolation. Amber diamonds: requested targets.',{class:'ra-footnote'}));
+   plot.append(chart(curve,predictions,solute,ref),make('p','Marker color identifies the campaign (hover for source and evidence). Filled circles: individual late-half replica means. Open circles: aggregate means, with correlated MCSE when available; legacy aggregate-only records retain replica SD or calibration uncertainty. These error measures are not interchangeable. Teal: replica-weighted monotonic least-squares fit with linear interpolation. Amber diamonds: requested targets.',{class:'ra-footnote'}));
    if(error)out.append(make('p',error,{class:'iso-warning'}));
    if(predictions.length){
     out.append(make('h3',curve.mixed_geometries?'Exploratory chemical potential estimates':'Predicted chemical potentials'),make('p',(curve.mixed_geometries?'Combined-geometry estimates are for planning only; validate in a coherent bulk cell. ':'')+'Composition targets are evenly spaced. The observed bracket describes sampling resolution, not a confidence interval.',{class:'ra-footnote'}),

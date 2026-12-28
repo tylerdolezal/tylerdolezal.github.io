@@ -1,7 +1,7 @@
 """Policy checks for the job-to-bulk calibration binding (no LAMMPS needed)."""
 import copy
 import unittest
-from .calibration_runner import bind_config
+from .calibration_runner import bind_config, configure_statistics_sampling
 
 class Binding(unittest.TestCase):
     def setUp(self):
@@ -14,7 +14,9 @@ class Binding(unittest.TestCase):
         bound=bind_config(self.raw,self.d,{'geometry':'bulk'})
         self.assertEqual(bound['element_by_type'],{'1':'Al','2':'Ni'})
         self.assertEqual(bound['sampling']['replicas'],2)
-        self.assertEqual(bound['block_samples'],8)
+        self.assertEqual(bound['block_samples'],3)
+        self.assertEqual(configure_statistics_sampling(bound,4000),200)
+        self.assertEqual(bound['block_samples'],60)
 
     def test_wrong_ensemble_or_nonbulk(self):
         with self.assertRaisesRegex(ValueError,'fixed-volume'):
@@ -31,8 +33,8 @@ class Binding(unittest.TestCase):
     def test_target_or_sampling_is_invalid(self):
         with self.assertRaisesRegex(ValueError,'positive active-species fractions'):
             bind_config({**self.raw,'target_fractions':{'1':0,'2':1}},self.d,{'geometry':'bulk'})
-        with self.assertRaisesRegex(ValueError,'more production sweeps'):
-            bind_config({**self.raw,'sampling':{'production_sweeps':8}},self.d,{'geometry':'bulk'})
+        short=bind_config({**self.raw,'sampling':{'production_sweeps':8}},self.d,{'geometry':'bulk'})
+        self.assertEqual(short['sampling']['production_sweeps'],8) # accepted; optimizer refuses insufficient data
         with self.assertRaisesRegex(ValueError,'distinct chemical element'):
             d=copy.deepcopy(self.d);d['potential']['manual']['atom_type_mapping']=['Ni','Ni']
             bind_config(self.raw,d,{'geometry':'bulk'})

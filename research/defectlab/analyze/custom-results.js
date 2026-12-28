@@ -217,8 +217,12 @@ function calibration(report){
  if(tolerance<=0||tolerance>1||temperature<=0)fail('Invalid calibration temperature or composition tolerance.');
  if(!calibrationStatuses.includes(report.status)||!Array.isArray(report.records)||report.records.length>1000||
     report.iterations!==report.records.length||report.records.length===0)fail('Invalid calibration status or iteration history.');
+ const correlated=report.statistical_policy==='simsforge.sgc-correlated-sampling.v1';
+ if(report.statistical_policy!=null&&!correlated)fail('Unsupported calibration statistical policy.');
+ if(correlated&&(report.min_effective_samples_per_chain!==50||report.max_rank_split_rhat!==1.01||!Number.isFinite(report.uncertainty_z)||report.uncertainty_z<=0))fail('Invalid calibration screening policy.');
+ const usedSeeds=new Set();
  const records=report.records.map((record,i)=>{
-  if(record?.iteration!==i+1||!['sampled','sampling_failed','insufficient_sampling'].includes(record.status))
+  if(record?.iteration!==i+1||!['sampled','sampling_failed','insufficient_sampling','watchdog_rejected'].includes(record.status))
    fail('Invalid calibration iteration number or outcome.');
   const dm=vector(record.delta_mu_eV,'relative chemical potentials',{gauge:true});
   const error=typeof record.error==='string'?record.error.slice(0,450):null;
@@ -230,6 +234,21 @@ function calibration(report){
   const score=Math.max(...mean.map((v,j)=>Math.abs(v-target[j])+band[j]));
   if(!signed.every((v,j)=>near(v,mean[j]-target[j]))||!near(score,number(record.max_error_with_uncertainty))||
      typeof record.qualified!=='boolean'||record.qualified&&score>tolerance+1e-7)fail('Calibration statistics disagree with the reported target or tolerance.');
+  if(correlated){
+   const diag=record.sampling_diagnostics,seeds=record.replica_seeds;
+   if(!diag||Object.keys(diag).length!==active.length||!Array.isArray(seeds)||seeds.length!==record.independent_chains||seeds.length<2||seeds.some(s=>!Number.isSafeInteger(s)||s<0||usedSeeds.has(s))||new Set(seeds).size!==seeds.length)fail('Missing independent correlation evidence.');
+   seeds.forEach(s=>usedSeeds.add(s));
+   let reliable=true;
+   for(const [j,t] of active.entries()){
+    const d=diag[t];if(!d||!Array.isArray(d.chains)||d.chains.length!==seeds.length)fail('Invalid species correlation evidence.');
+    const chainOK=d.chains.every(c=>c.status==='estimated'&&Number.isFinite(c.ess)&&c.ess>=50&&Number.isFinite(c.g)&&c.g>0&&Number.isFinite(c.mcse)&&c.mcse>=0&&c.n===record.snapshots_used_per_chain&&near(c.ess,c.n/c.g)&&c.cutoff<c.n/4);
+    const ok=chainOK&&Number.isFinite(d.rhat)&&d.rhat<=1.01&&d.rhat>=0;
+    if(d.reliable!==ok)fail('Calibration diagnostic flags disagree with evidence.');
+    if(ok&&(!Number.isFinite(d.correlated_standard_error)||d.correlated_standard_error<0||!near(d.correlated_standard_error,Math.sqrt(d.chains.reduce((a,c)=>a+c.mcse*c.mcse,0))/seeds.length)||band[j]+1e-7<report.uncertainty_z*d.correlated_standard_error))fail('Reported uncertainty does not cover correlated MCSE.');
+    reliable&&=ok;
+   }
+   if(record.sampling_reliable!==reliable||record.qualified&&!reliable)fail('Calibration qualification bypassed sampling screen.');
+  }
   return {iteration:i+1,status:record.status,dm,mean,band,score,qualified:record.qualified,
     confirmations:int(record.confirmation_count),error};
  });
@@ -237,6 +256,7 @@ function calibration(report){
  const best=bestIndex==null?null:records[bestIndex];
  if(bestIndex!=null){
   if(best?.status!=='sampled')fail('The calibration best candidate does not identify a sampled evaluation.');
+  if(correlated){const rawBest=report.records[bestIndex];for(const k of ['sampling_diagnostics','sampling_reliable','susceptibility_fraction_per_eV','uncertainty_half_width','replica_seeds','confirmation_count'])if(JSON.stringify(rawBest[k])!==JSON.stringify(report.best_candidate[k]))fail('Best candidate correlation evidence differs from sampled evaluation.');}
   const bestMean=vector(report.best_candidate.mean_fractions,'best achieved composition',{fraction:true,normalized:true});
   const bestMu=vector(report.best_candidate.delta_mu_eV,'best chemical potentials',{gauge:true});
   const rawMu=report.status==='converged'?report.delta_mu_eV:(report.candidate_delta_mu_eV??report.delta_mu_eV);
@@ -246,6 +266,7 @@ function calibration(report){
    fail('The calibration best candidate does not match the corresponding evaluation.');
  }else if(report.delta_mu_eV!=null||records.some(r=>r.status==='sampled'))fail('The calibration is missing its sampled best candidate.');
  const required=int(report.required_confirmations,1);
+ if(correlated&&required<2)fail('Correlated calibration requires independent confirmation.');
  if(report.status==='converged'){
   if(!best||best!==records.at(-1)||!best.qualified||best.confirmations<required||
     records.length<required||!records.slice(-required).every(r=>r.qualified&&r.dm.every((v,j)=>v===best.dm[j])))
@@ -255,7 +276,7 @@ function calibration(report){
   reason:typeof report.reason==='string'?report.reason.slice(0,450):null,
   species:active.map((t,i)=>({type:t,label:speciesName(report.element_by_type,t),target:target[i],reference:t===ref})),
   activeCount:int(report.active_atom_count,1),temperature,tolerance,records,bestIndex,required,
-  frozenBulk:report.calibration_type==='fixed_volume_frozen_bulk_SGC'};
+  correlated,frozenBulk:report.calibration_type==='fixed_volume_frozen_bulk_SGC'};
 }
 function neb(text,summary=null){
  const cs=csv(text,['image','normalized_reaction_coordinate','energy_eV','energy_above_start_eV','climbing_image']);

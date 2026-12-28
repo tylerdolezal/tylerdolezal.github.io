@@ -93,10 +93,10 @@ class NumericalTests(unittest.TestCase):
             draws=np.random.default_rng(i+14).multinomial(64,[1/3,1/3,1/3,0.],size=(3,800))
             return draws/64
         r=calibrate(config,missing)
-        self.assertEqual(r['status'],'budget_exhausted')
+        self.assertEqual(r['status'],'insufficient_sampling')
         self.assertIn(5,r['records'][0]['unobserved_types'])
-        self.assertEqual(r['records'][0]['response']['method'],'exploratory_ideal_log_ratio')
-        self.assertGreater(r['records'][0]['next_delta_mu_eV']['5'],0.)
+        self.assertFalse(r['records'][0]['sampling_reliable'])
+        self.assertNotIn('next_delta_mu_eV',r['records'][0])
         self.assertFalse(r['records'][0]['qualified'])
 
     def test_one_independent_success_is_never_certified(self):
@@ -146,3 +146,37 @@ class NumericalTests(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+
+class CorrelatedTests(unittest.TestCase):
+    def test_persistent_and_offset_chains_are_not_calibrated(self):
+        config=defaults(active_types=[1,2],target_fractions={'1':.5,'2':.5})
+        rng=np.random.default_rng(12)
+        for x in [np.repeat(rng.binomial(64,.5,size=(4,10))/64,100,axis=1),
+                  np.stack([rng.binomial(64,p,1000)/64 for p in [.4,.6,.4,.6]])]:
+            a=np.stack([x,1-x],axis=2)
+            r=calibrate(config,lambda mu,i:a)
+            self.assertEqual(r['status'],'insufficient_sampling')
+            self.assertFalse(r['records'][0]['sampling_reliable'])
+            self.assertNotIn('next_delta_mu_eV',r['records'][0])
+    def test_correlated_uncertainty_and_response(self):
+        config=defaults(active_types=[1,2])
+        rng=np.random.default_rng(9)
+        x=np.repeat(rng.binomial(64,.5,size=(4,2000))/64,4,axis=1)
+        a=np.stack([x,1-x],axis=2)
+        r=_statistics(a,_config(config))
+        for d in r['sampling_diagnostics'].values():
+            self.assertTrue(d['reliable'])
+            self.assertTrue(2.5<d['chains'][0]['g']<6)
+            self.assertGreater(d['correlated_standard_error'],0)
+        self.assertAlmostEqual(r['J'][0,0],.25/(KB_EV_K*config['temperature_K']),delta=.3)
+        self.assertTrue(r['qualified'])
+    def test_uncertain_target_stops_without_adjustment(self):
+        config=defaults(active_types=[1,2],composition_tolerance=.00001)
+        rng=np.random.default_rng(7)
+        half=rng.binomial(64,.5,size=(2,1000))/64
+        x=np.concatenate([half,1-half],axis=0)
+        a=np.stack([x,1-x],axis=2)
+        r=calibrate(config,lambda mu,i:a)
+        self.assertEqual(r['status'],'insufficient_sampling')
+        self.assertTrue(r['records'][0]['sampling_reliable'])
+        self.assertNotIn('next_delta_mu_eV',r['records'][0])

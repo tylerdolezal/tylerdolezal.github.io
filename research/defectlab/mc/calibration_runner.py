@@ -15,6 +15,7 @@ import sys
 import numpy as np
 
 from .calibration import calibrate, KB_EV_K
+from .sampling_statistics import POLICY, MIN_ESS, MAX_RHAT
 from .engine import LammpsState, SemiGrandCanonical, CombinedMoves, SharedRandom
 
 SCHEMA='simsforge.sgc-calibration-input.v1'
@@ -243,6 +244,16 @@ def choose_initial_mu(config, initialize, fingerprints, comm=None):
     return estimate_initial_mu(config,initialize,comm)
 
 
+def configure_statistics_sampling(config, active_count):
+    p=config['sampling']
+    finish=p['production_sweeps']*active_count
+    legacy_stride=p['sample_every_sweeps']*active_count
+    stride=max(1,math.ceil(finish/10000),min(legacy_stride,max(1,active_count//20)))
+    p['sample_every_attempts']=stride
+    config['block_samples']=max(2,config['block_samples']*legacy_stride//stride)
+    return stride
+
+
 class BulkSampler:
     def __init__(self,config,output,active_count,comm=None,initialize=None):
         self.c=config;self.output=output;self.active_count=active_count;self.initialize=initialize
@@ -263,7 +274,9 @@ class BulkSampler:
         target=c['target_fractions'].get(str(solute),0)
         burn=p['burn_sweeps']*self.active_count
         finish=p['production_sweeps']*self.active_count
-        stride=p['sample_every_sweeps']*self.active_count
+        # Scalar composition histories: up to 20 observations per sweep,
+        # capped at 10,000 per replica per trial. No structures or move logs.
+        stride=p.get('sample_every_attempts') or max(1,math.ceil(finish/10000),min(p['sample_every_sweeps']*self.active_count,max(1,self.active_count//20)))
         for index in range(p['replicas']):
             seed=int(np.random.SeedSequence([p['seed'],nth,index]+([1] if full else [])).generate_state(1)[0])
             sample_rng=np.random.default_rng(seed ^ 0x5A77D113)
@@ -306,7 +319,7 @@ class BulkSampler:
                 traces.append(local);directions.append(direction)
                 summary.append({'replica':index+1,'seed':seed,'start':initial,'initial_counts':initial_counts,
                     'final_counts':{str(t):sgc.population[t] for t in self.active},'burn_attempts':min(n,burn),
-                    'production_attempts':max(0,n-burn),'watchdog_direction':direction,'attempts_completed':n,'samples':len(local),'accepted_transmutations_including_burn':sgc.accepted,
+                    'production_attempts':max(0,n-burn),'watchdog_direction':direction,'attempts_completed':n,'sample_every_attempts':stride,'samples':len(local),'accepted_transmutations_including_burn':sgc.accepted,
                     'canonical_attempts':getattr(strategy,'swap_attempts',0),'accepted_swaps':getattr(strategy,'swap_accepted',0),'transmutation_attempts':sgc.proposals,'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback})
         consensus=bool(directions and directions[0] and all(v==directions[0] for v in directions))
         if self.rank==0:
@@ -314,13 +327,13 @@ class BulkSampler:
                 writer=csv.writer(fh);writer.writerow(['replica','post_burn_attempt',*map(str,self.active)])
                 for r,trace in enumerate(traces,1):
                     for j,row in enumerate(trace,1):writer.writerow([r,j*stride,*row])
-            atomic_json(folder/'sampling.json',{'delta_mu_eV':delta_mu,'replicas':summary})
+            atomic_json(folder/'sampling.json',{'schema':'simsforge.calibration-sampling.v2','delta_mu_eV':delta_mu,'sample_every_attempts':stride,'replicas':summary})
         if consensus:
             return {'watchdog':'runaway','direction':directions[0],'replicas':summary}
         if any(directions):
             # Disagreement is not evidence for a directional update. Repeat without early exit.
             return self(delta_mu,iteration,full=True)
-        return np.asarray(traces,dtype=float)
+        return {'samples':np.asarray(traces,dtype=float),'replica_seeds':[r['seed'] for r in summary], 'sample_every_attempts':stride, 'sampling_folder':folder.name}
 
 
 def execute(job, config_path, out):
@@ -374,6 +387,8 @@ def execute(job, config_path, out):
         else:
             initialize,active_count,cell,relaxation=prepare_relaxed_bulk(config,work,out,comm)
         config['active_atom_count']=active_count
+        configure_statistics_sampling(config,active_count)
+        config.update(statistical_policy=POLICY,min_effective_samples_per_chain=MIN_ESS,max_rank_split_rhat=MAX_RHAT,uncertainty_z=config.get('uncertainty_z',2.0))
         config['initial_delta_mu_eV'],initial_guess=choose_initial_mu(config,initialize,fingerprints,comm)
         config['initial_guess']=initial_guess
         if rank==0:
@@ -414,6 +429,7 @@ def execute(job, config_path, out):
         result['temperature_K']=config['temperature_K']
         result['input_sha256']=fingerprints
         result['composition_tolerance']=config['composition_tolerance']
+        result['sample_every_attempts']=config['sampling']['sample_every_attempts']
         if result['status']=='converged':
             result['designer_parameters']={k:result[k] if k=='delta_mu_eV' else config[k]
                 for k in ['active_types','reference_type','temperature_K','delta_mu_eV']}

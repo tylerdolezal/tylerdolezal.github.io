@@ -23,6 +23,27 @@ const uniqueSeeds=(o,n)=>Array.isArray(o.source?.seeds)&&o.source.seeds.length==
 const completeReplicas=o=>Number.isSafeInteger(o.replicas)&&o.replicas>0&&o.replicas===o.expected&&uniqueSeeds(o,o.replicas);
 const bulkSystem=s=>s?.geometry==='bulk'&&Array.isArray(s.boundary)&&s.boundary.length===3&&s.boundary.every(b=>b==='p'||b===true)&&Number.isSafeInteger(s.atomCount)&&s.atomCount>0;
 function knownFractions(o){return Object.fromEntries(Object.entries(o.late_composition_at_percent??{}).map(([k,v])=>[k,Number.isFinite(v?.mean)&&v.n===o.replicas?v.mean/100:NaN]));}
+const correlationPolicy='simsforge.sgc-correlated-sampling.v1';
+function validCorrelation(e,keys,seeds=null,means=null){
+ if(e?.schema!==correlationPolicy||e.reliable!==true||!e.diagnostics||Object.keys(e.diagnostics).length!==keys.length)return false;
+ return keys.every(k=>{
+  const d=e.diagnostics[k],c=d?.chains;
+  if(!d?.reliable||!Number.isFinite(d.rhat)||d.rhat>1.01||d.rhat<0||!Array.isArray(c)||c.length<2||!c.every(q=>q.status==='estimated'&&Number.isFinite(q.ess)&&q.ess>=50&&Number.isFinite(q.g)&&q.g>0&&Number.isFinite(q.mcse)&&q.mcse>=0&&Number.isFinite(q.mean)&&q.mean>=0&&q.mean<=1&&Number.isSafeInteger(q.n)&&q.n>=32&&Math.abs(q.ess-q.n/q.g)<=1e-6*Math.max(1,q.ess)))return false;
+  if(seeds&&(c.length!==seeds.length||c.some(q=>!seeds.includes(q.seed))||new Set(c.map(q=>q.seed)).size!==c.length))return false;
+  if(means&&Math.abs(c.reduce((a,q)=>a+q.mean,0)/c.length-means[k])>1e-7)return false;
+  const se=Math.sqrt(c.reduce((a,q)=>a+q.mcse*q.mcse,0))/c.length;
+  return Number.isFinite(d.correlated_standard_error)&&Math.abs(se-d.correlated_standard_error)<1e-8;
+ });
+}
+function validCalibrationEvidence(o,keys){
+ const e=o.correlated_sampling;if(e?.schema!==correlationPolicy||!Array.isArray(e.confirmations)||e.confirmations.length<2)return false;
+ const seeds=new Set();
+ for(const c of e.confirmations){
+  if(!Array.isArray(c.seeds)||c.seeds.length<2||new Set(c.seeds).size!==c.seeds.length||c.seeds.some(s=>!Number.isSafeInteger(s)||s<0||seeds.has(s))||!validCorrelation(c,keys)||keys.some(k=>c.diagnostics[k].chains.length!==c.seeds.length))return false;
+  c.seeds.forEach(s=>seeds.add(s));
+ }
+ return true;
+}
 function confidence(r){
  const result=(level,reason)=>({level,label:labels[level],reason});
  if(!valid(r)||!fullModel(r.model))return result(0,'Complete potential and input fingerprints are required for numeric reuse.');
@@ -31,13 +52,13 @@ function confidence(r){
  if(r.kind==='sgc_known'){
   const keys=Object.keys(o.delta_mu_eV??{}), x=knownFractions(o);
   if(!['stationarity_screen_pass','execution_verified_only'].includes(r.quality)||!completeReplicas(o)||!finiteMu(o,keys)||keys.length<2||!fractions(x,keys)||!Number.isFinite(o.temperature_K)||o.temperature_K<=0)return result(0,'Incomplete independent replicas or missing/invalid thermodynamic observations.');
-  if(r.quality==='stationarity_screen_pass'&&o.replicas>=2&&Array.isArray(o.diagnostics)&&o.diagnostics.length===o.replicas&&new Set(o.diagnostics.map(d=>d.id)).size===o.replicas&&o.diagnostics.every(d=>d.pass===true))return result(2,'All independent replicas passed the recorded stationarity screen; this does not establish equilibrium.');
+  if(r.quality==='stationarity_screen_pass'&&o.replicas>=2&&Array.isArray(o.diagnostics)&&o.diagnostics.length===o.replicas&&new Set(o.diagnostics.map(d=>d.id)).size===o.replicas&&o.diagnostics.every(d=>d.pass===true))return validCorrelation(o.correlated_sampling,keys,o.source.seeds,x)?result(2,'Stationarity and correlated sampling screens passed; equilibrium is not proven.'):result(1,'Legacy or unresolved correlated sampling evidence; exploratory only.');
   return result(1,'Completed independent sampling; stationarity is unestablished. Useful for exploratory discovery only.');
  }
  if(r.kind==='sgc_calibration'){
   const keys=Object.keys(o.delta_mu_eV??{}),tol=o.composition_tolerance;
   if(r.quality!=='composition_confirmed'||!finiteMu(o,keys)||keys.length<2||!fractions(o.target_fractions,keys)||!fractions(o.mean_fractions,keys)||!Number.isFinite(o.temperature_K)||o.temperature_K<=0||!Number.isFinite(tol)||tol<=0||!vector(o.uncertainty_half_width,keys)||!keys.every(k=>o.uncertainty_half_width[k]>=0&&Math.abs(o.mean_fractions[k]-o.target_fractions[k])+o.uncertainty_half_width[k]<=tol+1e-10)||o.relaxation_status!=='converged'||o.calibration_type!=='fixed_volume_frozen_bulk_SGC'||!Number.isSafeInteger(o.confirmations)||o.confirmations<2)return result(0,'Missing confirmed composition, relaxation, uncertainty, or independent confirmation evidence.');
-  return result(3,'Independent calibration confirmations met the recorded composition tolerance; equilibrium is not proven.');
+  return validCalibrationEvidence(o,keys)?result(3,'Correlation-aware independent calibration confirmations met the recorded tolerance; equilibrium is not proven.'):result(1,'Legacy calibration confirmation without verified correlation evidence; exploratory only.');
  }
  if(r.kind==='neb')return r.quality==='force_converged'&&Number.isFinite(o.forward_barrier_eV)&&Number.isFinite(o.reverse_barrier_eV)?result(2,'NEB force convergence reported; path and mechanism still require review.'):result(0,'No verified barrier.');
  if(['canonical','csro'].includes(r.kind)&&r.quality==='execution_verified_only'&&completeReplicas(o))return result(1,'Execution verified; no independent physical convergence confirmation recorded.');
@@ -84,9 +105,9 @@ function candidates(records,identity,condition,minLevel=1){
  // scientific observations. Don't count the old and upgraded records twice.
  const distinct=new Map();
  for(const m of matches){
-  const {id,observations,...rest}=m.record,{late_replica_compositions,...original}=observations;
+  const {id,observations,...rest}=m.record,{late_replica_compositions,correlated_sampling,...original}=observations;
   const k=canonical({...rest,observations:original});
-  if(!distinct.has(k)||late_replica_compositions&&!distinct.get(k).record.observations.late_replica_compositions)distinct.set(k,m);
+  if(!distinct.has(k)||m.sourceLevel>distinct.get(k).sourceLevel||m.sourceLevel===distinct.get(k).sourceLevel&&(correlated_sampling&&!distinct.get(k).record.observations.correlated_sampling||late_replica_compositions&&!distinct.get(k).record.observations.late_replica_compositions))distinct.set(k,m);
  }
  return [...distinct.values()];
 }
@@ -137,11 +158,11 @@ async function calibration(d){
  if(!d.certified||!d.raw)return null;const r=d.raw;
  const m=model(r.energy_model,r.input_sha256);
  return record('sgc_calibration',{quality:'composition_confirmed',model:m,system:system({typeMap:r.element_by_type,atomCount:r.active_atom_count,geometry:r.configuration?.geometry??(r.calibration_type?'bulk':null),parent:r.configuration?.parent,latticeParameterA:r.configuration?.lattice_parameter,boundary:r.cell?.pbc}),
-  observations:{temperature_K:r.temperature_K,reference_type:r.reference_type,target_fractions:r.target_fractions,delta_mu_eV:r.delta_mu_eV,mean_fractions:r.best_candidate.mean_fractions,uncertainty_half_width:r.best_candidate.uncertainty_half_width,composition_tolerance:r.composition_tolerance,relaxation_status:r.initial_relaxation?.status??null,initial_relaxation:r.initial_relaxation??null,calibration_type:r.calibration_type??null,confirmations:r.best_candidate.confirmation_count,move_families:r.move_families??[],lammps_version:r.cell?.lammps_version??null,source:{seed:d.config?.sampling?.seed??null,records:r.records.map(q=>({iteration:q.iteration,delta_mu_eV:q.delta_mu_eV,mean_fractions:q.mean_fractions??null,score:q.max_error_with_uncertainty??null}))}}});
+  observations:{...(d.result?.correlated?{correlated_sampling:{schema:correlationPolicy,confirmations:r.records.slice(-r.required_confirmations).map(q=>({schema:correlationPolicy,reliable:q.sampling_reliable,seeds:q.replica_seeds,diagnostics:q.sampling_diagnostics})),susceptibility_fraction_per_eV:r.best_candidate.susceptibility_fraction_per_eV??null}}:{}),temperature_K:r.temperature_K,reference_type:r.reference_type,target_fractions:r.target_fractions,delta_mu_eV:r.delta_mu_eV,mean_fractions:r.best_candidate.mean_fractions,uncertainty_half_width:r.best_candidate.uncertainty_half_width,composition_tolerance:r.composition_tolerance,relaxation_status:r.initial_relaxation?.status??null,initial_relaxation:r.initial_relaxation??null,calibration_type:r.calibration_type??null,confirmations:r.best_candidate.confirmation_count,move_families:r.move_families??[],lammps_version:r.cell?.lammps_version??null,source:{seed:d.config?.sampling?.seed??null,records:r.records.map(q=>({iteration:q.iteration,delta_mu_eV:q.delta_mu_eV,mean_fractions:q.mean_fractions??null,score:q.max_error_with_uncertainty??null}))}}});
 }
 async function known(d,q,meta){
  if(!d.valid?.length)return null;
- return record('sgc_known',{quality:q.status==='verified'&&q.diagnostics.every(x=>x.pass)?'stationarity_screen_pass':'execution_verified_only',model:model(d.study?.energy_model??fromMeta(meta??d.metadata)),system:system(d.system),observations:{temperature_K:q.temperature,reference_type:q.reference,delta_mu_eV:q.mu,...(d.discovery?{discovery:d.discovery}:{}),...(d.initialization?{composition_initialization:d.initialization,initialization_reports:d.valid.map(r=>r.result.summary.composition_initialization),move_budgets:d.valid.map(r=>{const q=r.result;return {id:r.id,sgc_attempts:q.families.sgc.attempts[q.n],canonical_attempts:q.families.canonical?.attempts[q.n]??0,active_atom_count:q.summary.active_atom_count};})}:{}),...(d.initial_relaxation?{initial_relaxation:d.initial_relaxation}:{}),late_composition_at_percent:q.composition,late_replica_compositions:d.valid.map(r=>({id:r.id,seed:r.result.summary.seed,at_percent:Object.fromEntries(q.types.map(t=>[t,r.result.late(x=>r.result.compAt(t,x))]))})),late_potential_eV_per_atom:q.potential,diagnostics:q.diagnostics,replicas:q.verified,expected:q.expected,active_types:q.types,active_atom_count:d.s.active_atom_count,atom_count:d.s.atom_count,source:{exportId:d.study?.exportId??null,seeds:d.valid.map(r=>r.result.summary.seed)}}});
+ return record('sgc_known',{quality:q.status==='verified'&&q.diagnostics.every(x=>x.pass)?'stationarity_screen_pass':'execution_verified_only',model:model(d.study?.energy_model??fromMeta(meta??d.metadata)),system:system(d.system),observations:{...(d.correlatedEvidence?{correlated_sampling:d.correlatedEvidence}:{}),temperature_K:q.temperature,reference_type:q.reference,delta_mu_eV:q.mu,...(d.discovery?{discovery:d.discovery}:{}),...(d.initialization?{composition_initialization:d.initialization,initialization_reports:d.valid.map(r=>r.result.summary.composition_initialization),move_budgets:d.valid.map(r=>{const q=r.result;return {id:r.id,sgc_attempts:q.families.sgc.attempts[q.n],canonical_attempts:q.families.canonical?.attempts[q.n]??0,active_atom_count:q.summary.active_atom_count};})}:{}),...(d.initial_relaxation?{initial_relaxation:d.initial_relaxation}:{}),late_composition_at_percent:q.composition,late_replica_compositions:d.valid.map(r=>({id:r.id,seed:r.result.summary.seed,at_percent:Object.fromEntries(q.types.map(t=>[t,r.result.late(x=>r.result.compAt(t,x))]))})),late_potential_eV_per_atom:q.potential,diagnostics:q.diagnostics,replicas:q.verified,expected:q.expected,active_types:q.types,active_atom_count:d.s.active_atom_count,atom_count:d.s.atom_count,source:{exportId:d.study?.exportId??null,seeds:d.valid.map(r=>r.result.summary.seed)}}});
 }
 function canonicalData(data){
  const {g,rows}=data,valid=rows.filter(r=>r.eligible);
@@ -205,9 +226,9 @@ function fitCohort(eligible,condition,display=false){
  for(const m of eligible){
   const x=m.source[solute],mu=m.mu[solute],o=m.record.observations;
   if(!Number.isFinite(mu)||!Number.isFinite(x))continue;
-  const sd=o.late_composition_at_percent?.[solute]?.sd,spread=m.record.kind==='sgc_known'?(Number.isFinite(sd)?sd/100:null):o.uncertainty_half_width?.[solute];
+  const sd=o.late_composition_at_percent?.[solute]?.sd,mcse=validCorrelation(o.correlated_sampling,keys,o.source?.seeds,knownFractions(o))?o.correlated_sampling.diagnostics[solute].correlated_standard_error:null,spread=m.record.kind==='sgc_known'?(mcse??(Number.isFinite(sd)?sd/100:null)):o.uncertainty_half_width?.[solute];
   const at=groups.get(mu)??[];
-  at.push({mu,x,level:m.level,source_level:m.sourceLevel,id:m.record.id,spread:Number.isFinite(spread)&&spread>=0?spread:null,spread_kind:m.record.kind==='sgc_known'?'replica_sd':'calibration_half_width',replicas:o.replicas??null,passed:o.diagnostics?.filter(d=>d.pass===true).length??null,source_kind:m.record.kind,...(display?{replica_points:replicaPoints(m.record,solute),campaign:o.source?.exportId??null,geometry:cohortKey(m)}:{}),prediction_target:o.discovery?.target_fraction??null,prediction_solute:String(o.discovery?.active_types?.find(t=>String(t)!==String(o.discovery?.reference_type))??'')});
+  at.push({mu,x,level:m.level,source_level:m.sourceLevel,id:m.record.id,spread:Number.isFinite(spread)&&spread>=0?spread:null,spread_kind:m.record.kind==='sgc_known'?(mcse!==null?'correlated_mcse':'replica_sd'):'calibration_half_width',replicas:o.replicas??null,passed:o.diagnostics?.filter(d=>d.pass===true).length??null,source_kind:m.record.kind,...(display?{replica_points:replicaPoints(m.record,solute),campaign:o.source?.exportId??null,geometry:cohortKey(m)}:{}),prediction_target:o.discovery?.target_fraction??null,prediction_solute:String(o.discovery?.active_types?.find(t=>String(t)!==String(o.discovery?.reference_type))??'')});
   groups.set(mu,at);
  }
  const raw=[...groups.values()].flat().sort((a,b)=>a.mu-b.mu||a.id.localeCompare(b.id));
@@ -238,7 +259,7 @@ function fitCohort(eligible,condition,display=false){
  if(transferable&&!display)warnings.push('Transferred from a different bulk starting configuration. Fixed-volume chemistry may depend on the relaxed volume and ordering; validate the predicted composition in the new cell.');
  if(nonmonotonic)warnings.push('Nonmonotonic observations were pooled; exploratory guidance only. Original observations are retained.');
  if(points.some(p=>p.max_x-p.min_x>0.01))warnings.push('Repeated chemical potentials differ by more than 1 percentage point; independent sampling needs review.');
- if(raw.some(p=>p.source_level===1))warnings.push('Some observations did not pass all stationarity checks; these are not equilibrium isotherms.');
+ if(raw.some(p=>p.source_level===1))warnings.push('Some observations have unresolved or legacy correlation or stationarity evidence; these are exploratory, not equilibrium isotherms.');
  if(!display)for(const b of fit)delete b.fitWeight;
  return {schema:'simsforge.sgc-isotherm.v1',method:display?'replica_weighted_monotonic_piecewise_linear_v1':'monotonic_piecewise_linear_v1',temperature_K:condition.temperature_K,reference_type:condition.reference_type,solute_type:Number(solute),raw,points,fit,nonmonotonic,warnings,match:transferable?'transferable':'exact',source_fingerprints:fingerprints(eligible[0].record.model.fingerprints),source_system:eligible[0].record.system,relaxed_structure_sha256:[...geometries][0]??null};
 }

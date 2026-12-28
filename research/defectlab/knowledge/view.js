@@ -22,6 +22,7 @@ function render(){
   d.append(make('p',evidence.reason));
   if(['sgc_known','sgc_calibration'].includes(r.kind))d.append(make('p',evidence.level===0?'Archival only.':evidence.level===1?'Exploratory sweep guidance only, subject to exact input compatibility.':'May seed calibration or guide discovery, subject to exact input compatibility.'));
   if(r.kind==='sgc_known')d.append(make('p','Δμ (eV): '+JSON.stringify(o.delta_mu_eV)+' · Late composition (at.%): '+Object.entries(o.late_composition_at_percent??{}).map(([k,v])=>(system.typeMap?.[k]??k)+' '+(Number.isFinite(v.mean)?v.mean.toFixed(2):'—')).join(', ')));
+  if(r.kind==='sgc_known'&&o.correlated_sampling?.diagnostics)d.append(make('p','Correlated sampling (final half): '+Object.entries(o.correlated_sampling.diagnostics).map(([k,v])=>(system.typeMap?.[k]??k)+' · min ESS '+(Number.isFinite(v.min_ess)?v.min_ess.toFixed(1):'—')+' · R̂ '+(Number.isFinite(v.rhat)?v.rhat.toFixed(3):'—')+' · MCSE '+(Number.isFinite(v.correlated_standard_error)?(100*v.correlated_standard_error).toFixed(3)+' pp':'—')).join('; ')));
   if(r.kind==='sgc_calibration')d.append(make('p','Δμ (eV): '+JSON.stringify(o.delta_mu_eV)+' · Target fractions: '+JSON.stringify(o.target_fractions)));
   if(r.kind==='neb')d.append(make('p','Forward: '+o.forward_barrier_eV+' eV · Reverse: '+o.reverse_barrier_eV+' eV'));
   d.append(make('pre',JSON.stringify(r,null,2)));

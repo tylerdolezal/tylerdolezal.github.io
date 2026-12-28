@@ -11,6 +11,8 @@ import math
 
 import numpy as np
 
+from .sampling_statistics import POLICY, MIN_ESS, MAX_RHAT, diagnose
+
 KB_EV_K = 8.617333262145e-5
 
 
@@ -129,7 +131,12 @@ def _statistics(samples,s):
     # Replica SEM provides a separate check against persistent chain offsets.
     replica_means=x.mean(axis=1)
     replica_se=replica_means.std(axis=0,ddof=1)/math.sqrt(R)
-    se=np.maximum(block_se,replica_se)
+    diagnostics=diagnose(x,s['keys'])
+    reliable=all(v['reliable'] for v in diagnostics.values())
+    # Missing correlated uncertainty is explicitly non-certifying. Keep the
+    # finite legacy descriptive band for plotting, not as evidence of mixing.
+    correlated_se=np.array([v['correlated_standard_error'] if v['correlated_standard_error'] is not None else 0. for v in diagnostics.values()])
+    se=np.maximum(np.maximum(block_se,replica_se),correlated_se)
     err=mean-s['target']
     band=s['uncertainty_z']*se
     selected=x[:,:,s['nonref']]
@@ -150,7 +157,8 @@ def _statistics(samples,s):
         'observed_min':observed_min,'observed_max':observed_max,'score':score,
         'replicas':R,'snapshots':m,'used':used,'blocks':R*B,'blocks_per_replica':B,
         'unobserved':absent,'no_fluctuations':flat,'flat_replicas':flat_replicas,
-        'qualified':bool(score<=s['tolerance'] and not np.any(absent) and not flat),
+        'qualified':bool(reliable and score<=s['tolerance'] and not np.any(absent) and not flat),
+        'sampling_diagnostics':diagnostics,'sampling_reliable':reliable,
     }
 
 
@@ -210,7 +218,7 @@ def binary_bracket(s, records, mu):
             continue
         error = r['error_fractions'][key]
         band = r['uncertainty_half_width'][key]
-        if r.get('no_measured_composition_fluctuations') or r.get('unobserved_types'):
+        if not r.get('sampling_reliable') or r.get('no_measured_composition_fluctuations') or r.get('unobserved_types'):
             continue
         if error + band < 0:
             bounds.append((r['delta_mu_eV'][key], error, 'low'))
@@ -247,6 +255,7 @@ def calibrate(config,sampler,on_iteration=None):
     last_qualified_mu=None
     confirmations=0
     prior=None
+    used_seeds=set()
     status='budget_exhausted'
     reason='Iteration budget ended before independent tolerance confirmation.'
 
@@ -286,6 +295,14 @@ def calibrate(config,sampler,on_iteration=None):
                     break
                 mu=next_mu
                 continue
+            if isinstance(samples,dict):
+                seeds=samples.get('replica_seeds')
+                a=samples.get('samples')
+                if not isinstance(seeds,list) or len(seeds)!=len(a) or any(type(v) is not int or v<0 for v in seeds) or len(set(seeds))!=len(seeds) or used_seeds.intersection(seeds):
+                    raise ValueError('Sampling replica seed collision or missing provenance.')
+                used_seeds.update(seeds)
+                record.update(replica_seeds=seeds,sample_every_attempts=samples['sample_every_attempts'],sampling_folder=samples['sampling_folder'])
+                samples=a
             stats=_statistics(samples,s)
         except InsufficientSampling as exc:
             status,reason='insufficient_sampling',str(exc)
@@ -310,6 +327,8 @@ def calibrate(config,sampler,on_iteration=None):
             last_qualified_mu=None
         R,m,used=(stats[k] for k in ('replicas','snapshots','used'))
         record.update({
+            'sampling_diagnostics':stats['sampling_diagnostics'],'sampling_reliable':stats['sampling_reliable'],
+            'susceptibility_fraction_per_eV':{'types':[t for t in s['active'] if t!=s['ref']], 'matrix':stats['J'].tolist(), 'conditional':True, 'sampling_screen_pass':stats['sampling_reliable']},
             'status':'sampled','mean_fractions':_named(keys,stats['mean']),
             'error_fractions':_named(keys,stats['error']),
             'standard_error':_named(keys,stats['se']),
@@ -325,12 +344,12 @@ def calibrate(config,sampler,on_iteration=None):
             'flat_replica_indices':[int(i) for i in stats['flat_replicas']],
             'snapshots_used_per_chain':used,'total_blocks':stats['blocks'],'blocks_per_chain':stats['blocks_per_replica'],
         })
-        if best is None or (not qualifies,stats['score'])<(not best['qualified'],best['max_error_with_uncertainty']):
+        if best is None or (not qualifies,not stats['sampling_reliable'],stats['score'])<(not best['qualified'],not best.get('sampling_reliable',False),best['max_error_with_uncertainty']):
             best=record
         if qualifies:
             if confirmations>=s['required_confirmations']:
                 status='converged'
-                reason='Composition and uncertainty fit tolerance on consecutive independent evaluations at the same chemical potentials.'
+                reason='Correlated sampling and replica agreement screens passed, and composition with uncertainty fit tolerance on consecutive independent evaluations at the same chemical potentials.'
                 record['decision']='confirmed'
                 best=record
                 publish(record)
@@ -339,6 +358,18 @@ def calibrate(config,sampler,on_iteration=None):
             prior=None
             publish(record)
             continue
+        # Never change a chemical potential based on a chain whose mixing
+        # screen failed, or when uncertainty makes the target decision ambiguous.
+        if not stats['sampling_reliable']:
+            status,reason='insufficient_sampling','Composition mixing is unestablished: extend burn-in and production or investigate metastability and replica disagreement. No chemical-potential update inferred.'
+            record.update(decision=status,error=reason)
+            publish(record)
+            break
+        if not np.any(np.abs(stats['error'])>stats['band']):
+            status,reason='insufficient_sampling','Target is statistically unresolved and the guarded tolerance is not met. Extend production at the same chemical potentials rather than infer an update.'
+            record.update(decision=status,error=reason)
+            publish(record)
+            break
         if iteration==s['iterations']:
             record['decision']='budget_end'
             publish(record)
@@ -406,6 +437,7 @@ def calibrate(config,sampler,on_iteration=None):
         'required_confirmations':s['required_confirmations'],'max_iterations':s['iterations'],
         'max_step_eV':s['max_step'],'block_samples':s['block_samples'],'min_blocks':s['min_blocks'],
         'iterations':len(records),'records':records,
-        'uncertainty_method':'Maximum of nonoverlapping block SEM and independent-replica SEM, multiplied by uncertainty_z. Approximate diagnostic, not a guaranteed confidence interval.',
+        'statistical_policy':POLICY,'min_effective_samples_per_chain':MIN_ESS,'max_rank_split_rhat':MAX_RHAT,
+        'uncertainty_method':'Maximum of Geyer correlated MCSE of independent chain means, nonoverlapping block SEM, and independent-replica SEM, multiplied by uncertainty_z. Approximate diagnostic, not a guaranteed confidence interval.',
         'response_method':'Plain SGC: Within-replica pooled Cov(active fractions) × active_atom_count/(k_B T), restricted to nonreference types. Bounded regularized coupled updates; no variance constraint.',
     }

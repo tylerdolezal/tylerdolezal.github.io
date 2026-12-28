@@ -221,14 +221,18 @@ async function readCalibration(set,c){
 }
 async function read(set,c){try{return set.mode==='known'?await readKnown(set,c):await readCalibration(set,c);}catch(e){return {mode:set.mode,c,status:'invalid',note:e.message};}}
 async function sampling(set,d,iteration){
- const base=d.base+'iteration-'+String(iteration).padStart(3,'0')+'/',f=set.index.get(base+'occupancy.csv'),meta=await json(set.index.get(base+'sampling.json')),types=d.result.species.map(s=>s.type),rec=d.raw.records[iteration-1];
+ const rec=d.raw.records[iteration-1],prefix='iteration-'+String(iteration).padStart(3,'0'),folder=rec.sampling_folder??(set.index.has(d.base+prefix+'-full/sampling.json')?prefix+'-full':prefix);
+ check(folder===prefix||folder===prefix+'-full','Invalid sampling folder provenance.');
+ const base=d.base+folder+'/',f=set.index.get(base+'occupancy.csv'),meta=await json(set.index.get(base+'sampling.json')),types=d.result.species.map(s=>s.type);
  if(!f||!meta)return null;
  check(f.size<=64*1024*1024&&same(meta.delta_mu_eV,rec.delta_mu_eV)&&Array.isArray(meta.replicas)&&meta.replicas.length>0,'Invalid calibration sampling metadata.');
  const map=new Map();
- for(const r of meta.replicas){check(integer(r.replica,1)&&!map.has(r.replica)&&integer(r.samples,1)&&integer(r.production_attempts,1)&&integer(r.burn_attempts)&&integer(r.seed)&&integer(r.transmutation_attempts)&&integer(r.accepted_transmutations_including_burn)&&r.accepted_transmutations_including_burn<=r.transmutation_attempts&&integer(r.canonical_attempts)&&integer(r.accepted_swaps)&&r.accepted_swaps<=r.canonical_attempts&&r.transmutation_attempts+r.canonical_attempts===r.burn_attempts+r.production_attempts,'Invalid sampling replica counts.');map.set(r.replica,{...r,points:[]});}
- const cs=csv(await f.text(),['replica','post_burn_attempt',...types.map(String)]);
+ for(const r of meta.replicas){check(integer(r.replica,1)&&!map.has(r.replica)&&integer(r.samples,0)&&integer(r.production_attempts,0)&&integer(r.burn_attempts)&&integer(r.seed)&&integer(r.transmutation_attempts)&&integer(r.accepted_transmutations_including_burn)&&r.accepted_transmutations_including_burn<=r.transmutation_attempts&&integer(r.canonical_attempts)&&integer(r.accepted_swaps)&&r.accepted_swaps<=r.canonical_attempts&&r.transmutation_attempts+r.canonical_attempts===r.burn_attempts+r.production_attempts,'Invalid sampling replica counts.');map.set(r.replica,{...r,points:[]});}
+ const source=await f.text();if([...map.values()].every(r=>r.samples===0)&&source.trim().split(/\r?\n/).length===1)return [...map.values()];
+ const cs=csv(source,['replica','post_burn_attempt',...types.map(String)]);
  for(const [i,line] of cs.rows.entries()){const r=cs.read(line,i),q=map.get(num(r('replica'))),x=num(r('post_burn_attempt')),values=types.map(t=>num(r(String(t))));check(q&&integer(x,1)&&x<=q.production_attempts&&x>(q.points.at(-1)?.x??0)&&values.every(v=>finite(v)&&v>=0&&v<=1)&&near(sum(values),1),'Invalid calibration occupancy record.');q.points.push({x,values});}
  const rows=[...map.values()];
+ if(meta.schema==='simsforge.calibration-sampling.v2'){check(integer(meta.sample_every_attempts,1)&&rows.every(r=>r.sample_every_attempts===meta.sample_every_attempts&&r.points.every((p,i)=>p.x===(i+1)*meta.sample_every_attempts)),'Calibration sample cadence differs from metadata.');if(rec.replica_seeds)check(rec.replica_seeds.length===rows.length&&rows.every((r,i)=>r.seed===rec.replica_seeds[i])&&rec.sample_every_attempts===meta.sample_every_attempts,'Calibration sample seeds or cadence differ from report.');}
  check(rows.every(r=>r.points.length===r.samples)&&new Set(rows.map(r=>r.seed)).size===rows.length,'Calibration sampling counts or independent seeds disagree.');
  if(rec.status==='sampled'){
   const used=rec.snapshots_used_per_chain??rows[0].samples;
@@ -237,11 +241,27 @@ async function sampling(set,d,iteration){
  }
  return rows;
 }
+async function correlatedSummary(d){
+ const rows=d.valid??[],s=d.s,types=s?.active_types??[];
+ if(!rows.length||!types.length)return null;
+ // Bound memory without thinning or replacing missing history by invented samples.
+ const total=rows.reduce((n,r)=>n+Math.ceil(r.result.n/2),0);
+ if(total*types.length>8000000||total>500000||types.length>16)return {schema:'simsforge.sgc-correlated-sampling.v1',window:'final_half_post_attempts',reliable:false,reason:'History exceeds browser correlation budget; use per-observable statistics.'};
+ if(rows.some(r=>r.result.n<2))return {schema:'simsforge.sgc-correlated-sampling.v1',window:'final_half_post_attempts',reliable:false,reason:'Insufficient retained observations.'};
+ const chains=rows.map(r=>{const q=r.result,start=Math.floor(q.n/2)+1;return {id:r.id,seed:q.summary.seed,arrays:types.map(t=>Float64Array.from({length:q.n-start+1},(_,i)=>q.compAt(t,start+i)/100))};});
+ return new Promise(resolve=>{
+  let worker;try{worker=new Worker('statistics-worker.js?v=2');}catch(e){resolve(null);return;}
+  const finish=v=>{clearTimeout(timer);worker.terminate();resolve(v);};
+  const timer=setTimeout(()=>finish(null),120000);
+  worker.onerror=()=>finish(null);worker.onmessage=({data})=>finish(data.error?null:data);
+  worker.postMessage({sgc:{chains,types,temperature:s.temperature_K,activeCount:s.active_atom_count,reference:s.reference_type}},chains.flatMap(c=>c.arrays.map(a=>a.buffer)));
+ });
+}
 function summarize(d){
  if(d.mode==='calibrate')return {id:d.c.id,status:d.status,certified:!!d.certified,temperature:d.c.temperature_K??d.raw?.temperature_K,target:d.c.target_fractions??d.raw?.target_fractions,raw:d.raw,note:d.note};
  const v=d.valid??[],s=d.s;
  return {id:d.c.id,status:d.status??(v.length===d.rows.length?'verified':v.length?'partial':d.rows.some(r=>r.status==='Invalid'||r.status==='failed')?'failed':'missing'),verified:v.length,expected:d.rows?.length??d.c.replicaCount??0,temperature:s?.temperature_K??d.c.temperature_K,mu:s?.delta_mu_eV??d.c.delta_mu_eV,reference:s?.reference_type??null,types:s?.active_types??[],labels:d.system?.typeMap??{},composition:Object.fromEntries((s?.active_types??[]).map(t=>[t,stats(v.map(r=>r.result.late(x=>r.result.compAt(t,x))))])),potential:stats(v.map(r=>r.result.late(x=>r.result.potential[x]/s.atom_count))),diagnostics:conditionDiagnostics(d),discovery:d.discovery??undefined,note:d.note};
 }
-const api={discover,read,parse,sampling,summarize,stats,label,conditionDiagnostics,validateInitialization};
+const api={discover,read,parse,sampling,summarize,correlatedSummary,stats,label,conditionDiagnostics,validateInitialization};
 root.SFSGCResults=api;if(typeof module!=='undefined')module.exports=api;
 })(globalThis);
