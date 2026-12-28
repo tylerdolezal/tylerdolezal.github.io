@@ -60,7 +60,6 @@ function renderList(){
  const host=$('project-list');host.replaceChildren();host.className='project-list-grid';
  const visible=projects.filter(p=>!!p.archived===showArchived);
  const toggle=node('div','actions');toggle.style.gridColumn='1 / -1';toggle.append(button('Active projects ('+projects.filter(p=>!p.archived).length+')',showArchived?'secondary':'primary',()=>{showArchived=false;renderList()}),button('Archived ('+projects.filter(p=>p.archived).length+')',showArchived?'primary':'secondary',()=>{showArchived=true;renderList()}));host.append(toggle);
- try{if(JSON.parse(localStorage.getItem('simsforge:workspace:v1')||'[]').length){const a=node('a','secondary','Open previously created workspace preview projects');a.href='../workspace/index.html';toggle.append(a)}}catch{}
  if(!visible.length&&showArchived){host.append(node('p','subtle','No archived projects.'));return}
  if(!visible.length){const box=node('article','card empty');box.append(node('h2','','Create your first research project'),node('p','','Define the study, then add research stages and their prerequisites.'),button('+ Create project','primary',()=>editProject(true)));host.append(box);return}
  for(const p of visible){const box=node('article','card project-tile');box.append(node('h2','',p.title));if(p.objective)box.append(node('p','',p.objective.length>160?p.objective.slice(0,157)+'…':p.objective));
