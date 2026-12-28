@@ -45,7 +45,7 @@ function stationarity(rows){
  });
  return {method:'Heuristic: last three fifths energy block mean range ≤1 meV/atom; last two fifths acceptance difference ≤2 percentage points and nonzero acceptance',energyTolerance_eV_per_atom:tolerance,records,pass:records.length>0&&records.every(r=>r.pass)};
 }
-function lineChart(title,units,lines,mean,{bounded=null,xBounds=null,zero=false,xLabel='Attempted MC moves',yLabel=null,exportName='plot',note='',groups=[],breakMissing=false}={}){
+function lineChart(title,units,lines,mean,{bounded=null,xBounds=null,zero=false,xLabel='Attempted MC moves',yLabel=null,exportName='plot',note='',groups=[],breakMissing=false,replicaLegend=false,referenceX=[],xInteger=null,xRange=null}={}){
  const fig=make('figure',null,'ra-chart'),head=make('div',null,'ra-chart-head');
  head.append(make('figcaption',title));fig.append(head);
  const all=lines.flatMap(l=>l.points).concat(groups.flatMap(g=>g.points.flatMap(p=>p.n>1?[{x:p.x,y:p.mean-p.sd},{x:p.x,y:p.mean+p.sd}]:[{x:p.x,y:p.mean}]))).concat(mean.flatMap(p=>p.n>1?[{x:p.x,y:p.mean-p.sd},{x:p.x,y:p.mean+p.sd}]:[{x:p.x,y:p.mean}])).filter(p=>Number.isFinite(p.y)&&Number.isFinite(p.x));
@@ -54,14 +54,21 @@ function lineChart(title,units,lines,mean,{bounded=null,xBounds=null,zero=false,
  for(const p of all){min=Math.min(min,p.y);max=Math.max(max,p.y);xmin=Math.min(xmin,p.x);xmax=Math.max(xmax,p.x);}
  const bounds=bounded??A.unitBounds(units),xBound=xBounds??(/\(at\.%\)|\(%\)/.test(xLabel)?[0,100]:null);
  const ya=A.axis(min,max,{bounds,includeZero:zero,integer:units==='moves'||units==='atoms',nonnegative:units==='moves'||units==='atoms',target:zero?10:5});
- const xa=A.axis(xmin,xmax,{bounds:xBound,integer:A.countAxis(xLabel),nonnegative:A.countAxis(xLabel),target:7});
+ const xa=A.axis(xRange?.[0]??xmin,xRange?.[1]??xmax,{bounds:xBound,integer:xInteger??A.countAxis(xLabel),nonnegative:A.countAxis(xLabel),target:7});
  const yl=yLabel??A.labelWithUnit(title,units);
  const g=A.layout(xa,ya,yl,xLabel),{W,H,left,right,top,bottom,px,py:scaleY}=g;
  // A statistical band may extend outside a physical fraction domain.
  // Keep mean/SD values intact and cap only the drawn interval at the domain boundary.
  const py=y=>scaleY(bounds?Math.max(ya.min,Math.min(ya.max,y)):y);
  const clipped=!!bounds&&(min<bounds[0]-1e-9||max>bounds[1]+1e-9);
- const s=svgNode('svg',{viewBox:'0 0 '+W+' '+(H+(clipped?20:0)),role:'img','aria-label':title,xmlns:NS,class:'sf-scientific-plot',style:'font-family:system-ui,sans-serif;min-width:400px'});
+ const colorFor=(l,i)=>l.color||(lines.length===1&&mean.length===0?'#267d83':palette[i%palette.length]);
+ // Opt-in legend inside the SVG so exported figures retain replica identity.
+ const keys=replicaLegend?lines.map((l,i)=>({label:l.label,color:colorFor(l,i)})):[];
+ if(replicaLegend&&referenceX.length)keys.push({label:'Dashed: '+referenceX[0].kind,color:'#536575',dash:true});
+ let kx=left,ky=H+(clipped?20:0)+16;
+ for(const k of keys){const w=36+A.widthOf(k.label);if(kx>left&&kx+w>W-12){kx=left;ky+=23;}k.x=kx;k.y=ky;kx+=w;}
+ const extra=keys.length?ky-H+13:clipped?20:0;
+ const s=svgNode('svg',{viewBox:'0 0 '+W+' '+(H+extra),role:'img','aria-label':title,xmlns:NS,class:'sf-scientific-plot',style:'font-family:system-ui,sans-serif;min-width:400px'});
  A.axes(s,xa,ya,g,{xLabel,yLabel:yl,zero});
  if(clipped)s.append(A.text((left+right)/2,H+9,'Uncertainty clipped to physical bounds','middle',{style:'font-family:system-ui,sans-serif;font-size:12px;fill:#536575'}));
  const xy=(x,y)=>px(x).toFixed(2)+','+py(y).toFixed(2);
@@ -75,7 +82,7 @@ function lineChart(title,units,lines,mean,{bounded=null,xBounds=null,zero=false,
   else s.append(svgNode('line',{x1:px(b[0].x),x2:px(b[0].x),y1:py(b[0].mean-b[0].sd),y2:py(b[0].mean+b[0].sd),stroke:'#267d83','stroke-opacity':.5,'stroke-width':3}));
  }
  for(const [i,l] of lines.entries()){
-  const color=l.color||(lines.length===1&&mean.length===0?'#267d83':palette[i%palette.length]);
+  const color=colorFor(l,i);
   for(const p of breakMissing?split(l.points,p=>Number.isFinite(p.y)):[l.points.filter(p=>Number.isFinite(p.y))]){
    if(p.length>1){const line=poly(p,color,1.15);line.setAttribute('opacity',l.opacity??1);line.append(svgNode('title',{},l.label));s.append(line);}
    if(p.length===1)s.append(svgNode('circle',{cx:px(p[0].x),cy:py(p[0].y),r:3.2,fill:color}));
@@ -92,12 +99,19 @@ function lineChart(title,units,lines,mean,{bounded=null,xBounds=null,zero=false,
   const p=mean.filter(p=>p.n).map(p=>({x:p.x,y:p.mean}));
   if(p.length>1)s.append(poly(p,'#176e75',2.9));else if(p.length)s.append(svgNode('circle',{cx:px(p[0].x),cy:py(p[0].y),r:4,fill:'#176e75'}));
  }
+ for(const ref of referenceX){
+  if(!Number.isFinite(ref.x)||ref.x<xa.min||ref.x>xa.max)continue;
+  const i=lines.findIndex(l=>l.label===ref.label);if(i<0)continue;
+  const line=svgNode('line',{x1:px(ref.x),x2:px(ref.x),y1:top,y2:bottom,stroke:colorFor(lines[i],i),'stroke-width':2,'stroke-dasharray':'6 4','data-reference':ref.kind});
+  line.append(svgNode('title',{},ref.label+' · '+ref.kind+': '+fmt(ref.x,12)));s.append(line);
+ }
+ for(const k of keys){s.append(svgNode('line',{x1:k.x,x2:k.x+19,y1:k.y-4,y2:k.y-4,stroke:k.color,'stroke-width':2,...(k.dash?{'stroke-dasharray':'6 4'}:{})}),A.text(k.x+24,k.y,k.label,'start',{style:'font-family:system-ui,sans-serif;font-size:13px;fill:#536575'}));}
  fig.append(s);
  head.append(button('SVG',()=>{const hovering=probe.parentNode===s;if(hovering)probe.remove();try{save(exportName+'.svg',new XMLSerializer().serializeToString(s),'image/svg+xml');}finally{if(hovering)s.append(probe);}}));
  const legend=make('div',null,'ra-legend');
- if(lines.length)legend.append(make('span',lines.length===1?lines[0].label:'Individual replicas','ra-key individual'));
+ if(lines.length&&!replicaLegend)legend.append(make('span',lines.length===1?lines[0].label:'Individual replicas','ra-key individual'));
  if(mean.length){legend.append(make('span','Replica mean','ra-key average'));if(mean.some(p=>p.n>1))legend.append(make('span','±1 sample SD','ra-key spread'));}
- if(lines.length||mean.length)fig.append(legend);
+ if((lines.length&&!replicaLegend)||mean.length)fig.append(legend);
  // Inspect the nearest actual displayed sample without modifying the data.
  const description=(note||'Move over the plot to inspect samples.')+(clipped?' Intervals extending beyond the physical range are visually capped; exported data retain the full uncertainties.':'');
  const info=make('p',description,'ra-chart-note');fig.append(info);
@@ -406,4 +420,5 @@ function captureExports(container,files){
 }
 window.SFReplicaView={clear,render,tools:{make,fmt,plus,button,table,heading,metric,lineChart,tile,select,csvCell,save,zipFiles,csroPanel,captureExports,palette}};
 })();
+
 

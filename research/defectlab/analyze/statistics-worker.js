@@ -1,4 +1,4 @@
-importScripts('statistics.js?v=1');
+importScripts('statistics.js?v=2');
 onmessage=({data:d})=>{
  try{
   if(d.sgc){
@@ -20,9 +20,10 @@ onmessage=({data:d})=>{
    postMessage({schema:'simsforge.sgc-correlated-sampling.v1',window:'final_half_post_attempts',cadence_attempts:1,reliable,diagnostics,susceptibility_fraction_per_eV:susceptibility});return;
   }
   if(d.covariance){postMessage({covariances:d.covariance.map(c=>({id:c.id,n:c.arrays[0].length,matrix:SFStatistics.covariance(c.arrays)}))});return;}
-  const chains=d.chains.map(c=>c.values),results=chains.map(a=>SFStatistics.analyze(a,d.method));
+  const chains=d.chains.map(c=>c.values),results=chains.map(a=>SFStatistics.analyze(a,d.method,{fullACF:!d.suggest}));
   const agreement=SFStatistics.rhat(chains);
   const suggestions=d.suggest?chains.map(a=>SFStatistics.suggest(a,d.method)):null;
-  postMessage({results,agreement,suggestions});
+  postMessage({results,agreement,suggestions},results.flatMap(r=>r.fullACF?[r.fullACF.buffer]:[]));
  }catch(e){postMessage({error:e.message});}
 };
+

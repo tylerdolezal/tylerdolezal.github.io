@@ -49,3 +49,43 @@ test('MD NPT target metadata only certifies fixed logged pressure schedules',()=
  assert.equal(M.parse(log(0),s).constantPressure,true);
  assert.equal(M.parse(log(10),s).constantPressure,false);
 });
+
+
+test('full ACF option does not alter validated summaries or calibration callers',()=>{
+ const a=ar(60000,.998,44);
+ for(const method of ['mc','md']){
+  const baseline=S.analyze(a,method),{fullACF,...summary}=S.analyze(a,method,{fullACF:true});
+  assert.deepEqual(summary,baseline);assert.equal(fullACF.length,a.length);assert.equal(baseline.acf.length,256);
+  assert.deepEqual(Array.from(fullACF.slice(0,256)),baseline.acf);
+  const r={...summary,rho:fullACF,stride:1};
+  assert.ok(V.lagLimits([r],method).automatic>256);
+  const points=V.cumulative(r,method,r.cutoff);
+  if(method==='mc'){assert.equal(points.at(-1).x,r.cutoff);assert.equal(points.at(-1).y,r.g);}
+  else {const expected=1+2*Array.from(fullACF.slice(1,r.cutoff+1)).reduce((a,b)=>a+b,0);assert.ok(Math.abs(points.at(-1).y-expected)<1e-9);}
+ }
+ assert.equal(S.analyze(new Float64Array(40),'mc',{fullACF:true}).fullACF,undefined);
+});
+test('adaptive lag range covers truncations, full range and strided cadence',()=>{
+ const a=S.analyze(ar(50000,.997),'mc',{fullACF:true}),r={...a,rho:a.fullACF,stride:10};
+ const lim=V.lagLimits([r],'mc');
+ assert.equal(lim.maximum,499990);assert.ok(lim.automatic>=r.cutoff*10);assert.ok(lim.automatic<=lim.maximum);
+ const p=V.displayPoints(r.rho,49999,1,0,r.cutoff,10);
+ assert.ok(p.length<=3001);assert.equal(p.at(-1).x,499990);
+ assert.ok(p.some(v=>v.x===r.cutoff*10&&v.y===r.rho[r.cutoff]));
+ assert.equal(V.cumulative(r,'mc',lim.maximum,1/4000).at(-1).x,r.cutoff*10/4000);
+ assert.deepEqual(V.lagLimits([{rho:[1,.1],stride:3}],'mc'),{minimum:3,maximum:3,automatic:3});
+});
+test('extrema and endpoint preserved at full range without thinning the estimator',()=>{
+ const rho=new Float64Array(10000);rho[99]=1;rho[100]=-.8;rho[2345]=.9;
+ const points=V.displayPoints(rho,9999,1,0,1234);
+ for(const i of [0,99,100,1234,2345,9999])assert.ok(points.some(p=>p.x===i&&p.y===rho[i]));
+});
+test('sweep normalization uses verified fixed population and never guesses GC or missing metadata',()=>{
+ const c=V.sweepBasis({summary:{kind:'canonical_swap',atom_count:4000}});
+ const s=V.sweepBasis({summary:{kind:'hybrid_c_sgc',active_atom_count:2000,atom_count:4000}});
+ assert.equal(c.count,4000);assert.equal(s.count,2000);
+ assert.equal(V.sweepScale([{sweep:s},{sweep:s}]),s);
+ assert.equal(V.sweepScale([{sweep:c},{sweep:s}]),null);
+ assert.equal(V.sweepBasis({summary:{kind:'hybrid_sgc_gcmc',atom_count:4000},occupancy:[]}),null);
+ assert.equal(V.sweepBasis({summary:{}}),null);
+});

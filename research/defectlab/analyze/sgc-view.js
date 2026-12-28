@@ -106,7 +106,7 @@ function calibrationPanel(set,d,into,alive){
     plots.append(lineChart(sp.label+' composition sampling','at.%',lines,mean,{xLabel:'Post-burn attempted moves',exportName:tag+'_iteration_'+iteration.s.value+'_type_'+sp.type,note:'Samples are aligned by post-burn attempt; spread is between independent sampling chains.'}));
    }
    content.replaceChildren(plots,table(['Chain','Seed','Samples','SGC acceptance (%)','Canonical acceptance (%)','Starting mixture'],data.map(q=>[q.replica,q.seed,q.samples,q.transmutation_attempts?fmt(100*q.accepted_transmutations_including_burn/q.transmutation_attempts):'—',q.canonical_attempts?fmt(100*q.accepted_swaps/q.canonical_attempts):'—',q.start])),make('p','Move-family acceptance is aggregated over burn-in plus production. The current calibration engine does not write potential-energy histories, per-attempt decisions or evolving atomic snapshots.','ra-footnote'));
-   if(data.length&&data.every(q=>q.points.length>=2))window.SFStatisticsView.mount(content,r.species.map((sp,i)=>[i,sp.label+' composition (at.%)']),(key,cut)=>data.map(q=>{const p=q.points.slice(Math.floor(q.points.length*cut/100)),stride=p[1]?.x-p[0]?.x;if(p.some((v,i)=>i&&v.x-p[i-1].x!==stride))throw Error('Irregular sampling cadence.');return {id:'Chain '+q.replica,seed:q.seed,first:p[0].x,stride,values:Float64Array.from(p,v=>100*v.values[Number(key)])};}),{unit:'attempts',method:'mc',cut:0});
+   if(data.length&&data.every(q=>q.points.length>=2))window.SFStatisticsView.mount(content,r.species.map((sp,i)=>[i,sp.label+' composition (at.%)']),(key,cut)=>data.map(q=>{const p=q.points.slice(Math.floor(q.points.length*cut/100)),stride=p[1]?.x-p[0]?.x;if(p.some((v,i)=>i&&v.x-p[i-1].x!==stride))throw Error('Irregular sampling cadence.');return {id:'Chain '+q.replica,seed:q.seed,first:p[0].x,stride,sweep:Number.isSafeInteger(raw.active_atom_count)&&raw.active_atom_count>0?{count:raw.active_atom_count,label:'active substitutional sites'}:null,values:Float64Array.from(p,v=>100*v.values[Number(key)])};}),{unit:'attempts',method:'mc',cut:0});
 
   }catch(e){if(alive()&&seq===token)content.replaceChildren(make('p',e.message,'warn'));}
  }
@@ -234,5 +234,6 @@ async function render(set,into,alive){
 }
 window.SFSGCView={render};
 })();
+
 
 

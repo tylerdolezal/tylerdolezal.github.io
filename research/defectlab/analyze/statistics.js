@@ -20,11 +20,13 @@ function acf(a,mean){
  fft(re,im,false);for(let i=0;i<n;i++){re[i]=re[i]**2+im[i]**2;im[i]=0;}fft(re,im,true);
  const v=re[0],out=new Float64Array(a.length);for(let i=0;i<a.length;i++)out[i]=re[i]/v;return out;
 }
-function analyze(a,method='mc'){
+function analyze(a,method='mc',{fullACF=false}={}){
  const m=moments(a),base={...m,method,ess:null,g:null,tau:null,mcse:null,acf:[],status:'insufficient',reason:''};
  if(m.n<32)return {...base,reason:'Fewer than 32 observations.'};
  if(!(m.variance>0))return {...base,status:'constant',reason:'No observed variation; mixing and uncertainty cannot be inferred.'};
  const rho=acf(a,m.mean);base.acf=Array.from(rho.subarray(0,Math.min(256,rho.length)));
+ // Optional plotting data only; the legacy summary and estimator remain unchanged.
+ if(fullACF)base.fullACF=rho;
  let g,cutoff=0,blocks=null;
  if(method==='md'){
   const b=Math.floor(Math.sqrt(m.n)),k=Math.floor(m.n/b);blocks=k;
@@ -75,3 +77,4 @@ function covariance(arrays){
 }
 root.SFStatistics={analyze,suggest,rhat,covariance,moments};if(typeof module!=='undefined')module.exports=root.SFStatistics;
 })(globalThis);
+

@@ -9,11 +9,20 @@ function history(q){
  if(q.occupancy){let j=0;options.push({id:'occupancy',label:'Interstitial occupancy (atoms)',value:i=>{if(i<q.occupancy[j].x)j=0;while(j+1<q.occupancy.length&&q.occupancy[j+1].x<=i)j++;return q.occupancy[j].y;}});}
  return options;
 }
+// A sweep is a stated normalization, not an independent sample. Do not
+// invent a denominator for variable-population or unknown legacy ensembles.
+function sweepBasis(q){
+ const s=q.summary;
+ if(!s||q.occupancy||q.families?.gcmc)return null;
+ if(['sgc_transmute','hybrid_c_sgc'].includes(s.kind)&&Number.isSafeInteger(s.active_atom_count)&&s.active_atom_count>0)return {count:s.active_atom_count,label:'active substitutional sites'};
+ if(s.kind==='canonical_swap'&&Number.isSafeInteger(s.atom_count)&&s.atom_count>0)return {count:s.atom_count,label:'fixed total atoms (nominal sweep)'};
+ return null;
+}
 function mc(into,rows){
  if(!rows.length)return;
  const opts=history(rows[0].result);
  mount(into,opts.map(o=>[o.id,o.label]),(id,cut)=>rows.map(r=>{const q=r.result,o=history(q).find(x=>x.id===id),start=Math.floor(q.n*cut/100)+1;
-  return {id:r.id,seed:q.summary?.seed,stage:q.summary?.id,first:start,stride:1,values:Float64Array.from({length:q.n-start+1},(_,j)=>o.value(start+j))};}),{unit:'attempts',method:'mc'});
+  return {id:r.id,seed:q.summary?.seed,stage:q.summary?.id,first:start,stride:1,sweep:sweepBasis(q),values:Float64Array.from({length:q.n-start+1},(_,j)=>o.value(start+j))};}),{unit:'attempts',method:'mc'});
  populationCovariance(into,rows);
 }
 function populationCovariance(into,rows){
@@ -29,7 +38,7 @@ function populationCovariance(into,rows){
   const chains=rows.map(r=>{const q=r.result,start=Math.floor(q.n*Number(cut.value)/100)+1,n=q.n-start+1;let j=0;
    const arrays=types.map(t=>Float64Array.from({length:n},(_,i)=>q.countAt(t,start+i)));
    if(gc)arrays.push(Float64Array.from({length:n},(_,i)=>{const x=start+i;while(j+1<q.occupancy.length&&q.occupancy[j+1].x<=x)j++;return q.occupancy[j].y;}));return {id:r.id,arrays};});
-  try{active=new Worker('statistics-worker.js?v=1');}catch(e){out.append(make('p',e.message,'ra-warning'));return;}
+  try{active=new Worker('statistics-worker.js?v=3');}catch(e){out.append(make('p',e.message,'ra-warning'));return;}
   run.disabled=true;const discard=Number(cut.value);cut.disabled=true;
   active.onerror=e=>{active?.terminate();active=null;run.disabled=cut.disabled=false;out.append(make('p',e.message||'Worker failed.','ra-warning'));};
   active.onmessage=({data:d})=>{active?.terminate();active=null;run.disabled=cut.disabled=false;if(!host.isConnected)return;if(d.error){out.append(make('p',d.error,'ra-warning'));return;}
@@ -55,26 +64,95 @@ function mount(into,options,source,config){
   if(!cut.checkValidity()||cut.value==='')return;reset();let chains,gen=++token;
   try{chains=source(obs.s.value,suggest?0:Number(cut.value));if(!chains.length)throw Error('No eligible observations.');if(chains.reduce((n,c)=>n+c.values.length,0)>8000000)throw Error('Retained histories exceed memory budget. Increase discard or select one replica.');if(chains.some(c=>!(c.stride>0)))throw Error('Irregular or missing sample cadence; correlation estimates withheld.');}
   catch(e){status.textContent=e.message;return;}
-  try{worker=new Worker('statistics-worker.js?v=1');}catch(e){status.textContent=e.message;return;}
+  try{worker=new Worker('statistics-worker.js?v=3');}catch(e){status.textContent=e.message;return;}
   run.disabled=advice.disabled=true;cancel.hidden=false;status.textContent='Calculating from retained samples…';
   worker.onerror=e=>{if(gen!==token)return;worker?.terminate();worker=null;run.disabled=advice.disabled=false;cancel.hidden=true;status.textContent=e.message||'Worker failed.';};
-  const metadata=chains.map(({id,seed,stage,first,stride,values})=>({id,seed,stage,first,stride,n:values.length}));
+  const metadata=chains.map(({id,seed,stage,first,stride,sweep,values})=>({id,seed,stage,first,stride,sweep,n:values.length}));
   worker.onmessage=({data:d})=>{
    if(gen!==token)return;worker?.terminate();worker=null;run.disabled=advice.disabled=false;cancel.hidden=true;
    if(!section.isConnected)return;if(d.error){status.textContent=d.error;return;}
    if(suggest){status.textContent='Advisory only: maximizes estimated ESS over candidate suffixes (0–50% discard). Review traces and other observables before adopting.';
     output.append(table(['Replica','Suggested first sample ('+config.unit+')','Estimated ESS'],metadata.map((m,i)=>[m.id,d.suggestions[i]?fmt(m.first+d.suggestions[i].start*m.stride):'No reliable cutoff',fmt(d.suggestions[i]?.ess)])));return;}
    status.textContent='Estimates conditional on a stationary interval. Constant or short histories are flagged.';
-   report={schema:'simsforge.correlated-statistics.v1',observable:obs.s.value,discardPercent:Number(cut.value),unit:config.unit,method:config.method,chains:metadata.map((m,i)=>({...m,...d.results[i]})),agreement:d.agreement};
+   report={schema:'simsforge.correlated-statistics.v1',observable:obs.s.value,discardPercent:Number(cut.value),unit:config.unit,method:config.method,chains:metadata.map((m,i)=>{const {fullACF,...summary}=d.results[i];return {...m,...summary};}),agreement:d.agreement};
    if(report.chains.length>1&&d.agreement.value!==null&&d.agreement.value<=1.01&&report.chains.every(r=>r.status==='estimated')){const n=report.chains.length;report.replicaMean={mean:report.chains.reduce((s,r)=>s+r.mean,0)/n,mcse:Math.sqrt(report.chains.reduce((s,r)=>s+r.mcse**2,0))/n,weighting:'equal independent replica means; conditional on stationarity'};}
    output.append(table(['Replica','Samples','Mean','Sample SD','g','τint ('+config.unit+')','ESS','MCSE','Diagnostic'],report.chains.map(r=>[r.id,r.n,fmt(r.mean,8),fmt(r.sd),fmt(r.g),fmt(r.tau===null?null:r.tau*r.stride),fmt(r.ess),fmt(r.mcse,8),r.reason])));
    output.append(make('p','g = variance inflation factor; τint = g/2 × sample spacing; MCSE = correlated standard error of the mean. '+(config.method==='mc'?'Initial monotone positive sequence for reversible MC.':'Nonoverlapping batch means for stationary MD.')+' No confidence interval is certified.','ra-muted'));
    output.append(make('p','Replica agreement: '+(d.agreement.value===null?'Not established':fmt(d.agreement.value,5))+' · '+d.agreement.reason,'ra-muted'));
    if(report.replicaMean)output.append(make('p','Equal-weight replica mean: '+fmt(report.replicaMean.mean,8)+' ± '+fmt(report.replicaMean.mcse,8)+' MCSE (conditional on stationarity and independence).','ra-muted'));
-   if(d.results.some(r=>r.acf.length))output.append(lineChart('Autocorrelation','ρ',report.chains.filter(r=>r.acf.length).map(r=>({label:r.id,points:r.acf.map((y,i)=>({x:i*r.stride,y}))})),[],{xLabel:'Lag ('+config.unit+')',exportName:'correlated_acf',note:'First 256 lags at original sampling cadence.'}));
+   const curves=report.chains.map((r,i)=>({...r,rho:d.results[i].fullACF??r.acf})).filter(r=>r.rho.length);
+   if(curves.length){report.acfExportNote='acf contains the first 256 lags for backwards compatibility; visualizations use the full available ACF at original cadence.';plotDiagnostics(output,curves,config);}
    output.append(button('Export statistics JSON',()=>T().save('correlated_'+obs.s.value+'_statistics.json',JSON.stringify(report,null,2),'application/json')));
   };
   worker.postMessage({chains,method:config.method,suggest},chains.map(c=>c.values.buffer));
+ }
+}
+
+// The full ACF stays in memory as a typed array. SVGs use extrema-preserving
+// display sampling only, with the real lag and the cutoff retained exactly.
+function displayPoints(values,end,spacing=1,offset=0,marker=-1,scale=1){
+ end=Math.min(end,values.length-1);if(end<0)return [];
+ const stride=Math.max(1,Math.ceil((end+1)/750)),indices=new Set();
+ for(let a=0;a<=end;a+=stride){
+  const b=Math.min(a+stride-1,end);let lo=a,hi=a;
+  for(let i=a+1;i<=b;i++){if(values[i]<values[lo])lo=i;if(values[i]>values[hi])hi=i;}
+  for(const i of [a,lo,hi,b])indices.add(i);
+ }
+ if(Number.isInteger(marker)&&marker>=0&&marker<=end)indices.add(marker);
+ return [...indices].sort((a,b)=>a-b).map(i=>({x:(offset+i*spacing)*scale,y:values[i]}));
+}
+function lagLimits(curves,method){
+ let maximum=0,automatic=0,minimum=Infinity;
+ for(const r of curves){
+  const n=r.rho.length-1,base=Math.max(256,Math.ceil(1.5*(r.cutoff??0)),Math.ceil(2*(r.g??0)));
+  maximum=Math.max(maximum,n*r.stride);automatic=Math.max(automatic,Math.min(n,base)*r.stride);minimum=Math.min(minimum,r.stride);
+ }
+ return {maximum,automatic,minimum:Math.min(minimum,maximum)};
+}
+function sweepScale(curves){
+ const first=curves[0]?.sweep;
+ return first&&Number.isSafeInteger(first.count)&&first.count>0&&curves.every(r=>r.sweep?.count===first.count&&r.sweep?.label===first.label)?first:null;
+}
+function cumulative(r,method,limit,scale=1){
+ const last=Math.min(r.rho.length-1,Math.floor(limit/r.stride+1e-9));
+ if(method==='mc'){
+  // Exactly the paired, monotone positive sequence used by the MC estimator.
+  // No continuation after truncation and no fabricated plateau.
+  if(!Number.isFinite(r.g)||!Number.isInteger(r.cutoff)||r.cutoff<1)return [];
+  const n=Math.floor((Math.min(last,r.cutoff)+1)/2),values=new Float64Array(n);
+  let prev=Infinity,total=0;
+  for(let j=0;j<n;j++){const i=2*j,p=Math.min(prev,r.rho[i]+r.rho[i+1]);if(!(p>0))throw Error('Inconsistent MC estimator window.');total+=p;prev=p;values[j]=2*total-1;}
+  return [{x:0,y:1},...displayPoints(values,n-1,2,1,n-1,r.stride*scale)];
+ }
+ // MD's actual g is from batch means, not this exploratory ACF sum.
+ let sum=1;const values=new Float64Array(last+1);values[0]=1;
+ for(let j=1;j<=last;j++){sum+=2*r.rho[j];values[j]=sum;}
+ return displayPoints(values,last,1,0,-1,r.stride*scale);
+}
+function plotDiagnostics(into,curves,config){
+ const {make,button,select,lineChart,fmt,palette}=T(),limits=lagLimits(curves,config.method),sweep=config.unit==='attempts'?sweepScale(curves):null;
+ const host=make('div'),controls=make('div',null,'ra-controls'),charts=make('div',null,'ra-charts'),detail=make('p','','ra-muted');
+ const unit=sweep?select('Lag units',[['attempts','Attempts'],['sweeps','Sweeps']],'attempts'):null;
+ const label=make('label','Maximum lag','ra-field'),lag=make('input');lag.type='number';lag.step='any';label.append(lag);
+ let native=limits.automatic,scale=1;
+ const set=()=>{lag.min=String(limits.minimum*scale);lag.max=String(limits.maximum*scale);lag.value=String(native*scale);};
+ const auto=button('Auto range',()=>{native=limits.automatic;set();draw();});
+ const full=button('Full range',()=>{native=limits.maximum;set();draw();});
+ const apply=()=>{if(lag.value===''||!lag.checkValidity())return;native=Math.min(limits.maximum,Math.max(limits.minimum,Number(lag.value)/scale));set();draw();};
+ lag.onchange=apply;lag.addEventListener('keydown',e=>{if(e.key==='Enter')apply();});
+ if(unit){unit.s.onchange=()=>{scale=unit.s.value==='sweeps'?1/sweep.count:1;set();draw();};controls.append(unit.l);}
+ controls.append(label,auto,full);host.append(controls,detail,charts);into.append(host);set();draw();
+ function draw(){
+  const method=config.method,displayUnit=unit?.s.value??config.unit,xLabel='Lag ('+displayUnit+')',common={xLabel,xInteger:displayUnit==='attempts',xRange:[0,native*scale],replicaLegend:true,zero:true};
+  const all=curves.map((r,i)=>({...r,color:curves.length===1?'#267d83':palette[i%palette.length]}));
+  const references=all.filter(r=>Number.isFinite(r.g)&&r.cutoff>0&&r.cutoff*r.stride<=native).map(r=>({label:r.id,x:r.cutoff*r.stride*scale,kind:method==='mc'?'MC truncation':'MD batch length (not ACF cutoff)'}));
+  const acf=all.map(r=>({label:r.id,color:r.color,points:displayPoints(r.rho,Math.floor(native/r.stride+1e-9),1,0,Number.isFinite(r.g)?r.cutoff:-1,r.stride*scale)}));
+  const running=all.map(r=>({label:r.id,color:r.color,points:cumulative(r,method,native,scale)})).filter(r=>r.points.length);
+  const warning=all.some(r=>r.rho.length<r.n)?' Only a partial ACF is available; reload the analyzer for the full range.':'';
+  const markers=all.filter(r=>Number.isFinite(r.g)&&r.cutoff>0).map(r=>r.id+' '+fmt(r.cutoff*r.stride*scale,8)).join(' · ');
+  detail.textContent='Displayed through '+fmt(native*scale,9)+' '+displayUnit+' of '+fmt(limits.maximum*scale,9)+' available. '+(sweep?'One sweep = '+sweep.count+' attempted moves ('+sweep.label+'). ':'')+(markers?(method==='mc'?'MC truncation: ':'MD batch length: ')+markers+'. ':'')+warning;
+  charts.replaceChildren(lineChart('Autocorrelation','ρ',acf,[],{...common,referenceX:references,exportName:'correlated_acf',note:'Original-cadence ACF; display preserves bin extrema. Dashed markers identify '+(method==='mc'?'the last included lag of the MC estimator.':'the MD batch length, not an ACF truncation.')+' Large-lag estimates are noisy.'}));
+  if(running.length)charts.append(lineChart(method==='mc'?'Cumulative statistical inefficiency':'Cumulative ACF sum (exploratory)','g',running,[],{...common,referenceX:method==='mc'?references:[],exportName:'correlated_cumulative_g',note:method==='mc'?'Running initial monotone positive sequence; each curve ends at its own truncation, where it equals the reported g. Lag zero is shown as the uncorrelated baseline g = 1.':'Raw 1 + 2Σρ through each lag; this noisy diagnostic is NOT the MD batch-means estimate reported above.'}));
  }
 }
 // CSRO recorder emits a scalar series at fixed sweep cadence, at job result root.
@@ -114,7 +192,8 @@ async function csro(into,g,rows){
  host.append(button('Export recorded CSRO CSV',()=>save('recorded_csro.csv',['replica,attempt,alpha',...good.flatMap(r=>r.points.map(p=>[r.id,p.x,p.y].map(csvCell).join(',')))].join('\n')+'\n')));
 
  const stride=obj.sampleEveryAttempts??good[0].n*obj.sampleEverySweeps;
- mount(host,[['csro','Warren–Cowley α']],(_,cut)=>good.map(r=>{const p=r.points.slice(Math.floor(r.points.length*cut/100));return {id:r.id,seed:r.seed,stage:r.stage,first:p[0]?.x,stride,values:Float64Array.from(p,x=>x.y)};}),{unit:'attempts',method:'mc',cut:0});
+ mount(host,[['csro','Warren–Cowley α']],(_,cut)=>good.map(r=>{const p=r.points.slice(Math.floor(r.points.length*cut/100));return {id:r.id,seed:r.seed,stage:r.stage,first:p[0]?.x,stride,sweep:{count:r.n,label:'fixed total atoms (nominal sweep)'},values:Float64Array.from(p,x=>x.y)};}),{unit:'attempts',method:'mc',cut:0});
 }
-root.SFStatisticsView={mc,mount,history,csro,parseCSRO};
+root.SFStatisticsView={mc,mount,history,csro,parseCSRO,sweepBasis,sweepScale,lagLimits,displayPoints,cumulative};
 })(globalThis);
+
