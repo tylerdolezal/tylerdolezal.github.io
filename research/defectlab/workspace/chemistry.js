@@ -2,7 +2,7 @@
 (function(root){
 'use strict';
 const M=root.SFWorkspaceModel??(typeof module==='object'&&module.exports?require('./model.js'):null);
-const context=()=>root.SFStage?.workspace&&root.SFStage?.valid?root.SFStage.get():null;
+const context=()=>{if(!root.SFStage?.valid)return null;const c=root.SFStage.get();return root.SFStage.workspace||c?.plan.scientificContext?c:null;};
 function initialHost(elements,registry,current='FCC'){
  if(!Array.isArray(elements)||!elements.length)return null;
  // Prefer a listed prototype, respecting questionnaire element order. No new alloy or ordering is inferred.
@@ -17,7 +17,7 @@ function presetRecipe(preset,domain){
  return {host,composition:Object.fromEntries([[host,preset.composition[host]],...entries.filter(([e])=>e!==host)])};
 }
 function present(plan,parsed){M.domainCheck(plan,parsed.declaredElements);return parsed;}
-async function checkData(data,metadata){const c=context();if(!c)return null;if(!(data instanceof Blob))throw Error('Missing atomic configuration.');return present(c.plan,M.inspectData(await data.text(),metadata));}
+async function checkData(data,metadata){const c=context();if(!c||!root.SFStage.workspace)return null;if(!(data instanceof Blob))throw Error('Missing atomic configuration.');return present(c.plan,M.inspectData(await data.text(),metadata));}
 function mass(element){const item=root.PolyLabElements?.option('FCC',element,true);if(!item?.mass)throw Error('No atomic mass available for '+element+'.');return item.mass;}
 /* Append zero-population types to an independent atomic input copy. Atom positions,
    counts, type IDs, and site catalog are unmodified. Reject unsupported sections. */
@@ -47,7 +47,7 @@ function element(tag,text){const n=document.createElement(tag);if(text!==undefin
 function mountLab({apply,host,lab}){
  const c=context();if(!c)return;
  const box=element('section');box.className='sf-project-chemistry';box.style.cssText='border:1px solid #c8d9e2;border-radius:8px;padding:13px;margin:12px 0;background:#f7fafb;color:#253447';
- box.id='workspace-lab-chemistry';box.append(element('strong','Project chemistry'),element('p',c.plan.elements.length?c.plan.elements.join(' · ')+' — available species, not initial populations.':'No chemical domain defined. Set project chemistry before transferring.'));
+ box.id='workspace-lab-chemistry';box.append(element('strong','Project chemistry'),element('p',c.plan.elements.length?c.plan.elements.join(' · ')+' — available species, not initial populations.':'No chemical domain defined. Chemistry can be set later in Project settings.'));
  const jump=element('a','Project settings');jump.href=root.SFStage.back()+'&settings=1';box.append(jump);
  if(c.plan.presets.length){const label=element('label','Host composition preset (optional)'),sel=element('select');sel.setAttribute('aria-label','Host composition preset');sel.add(new Option('Choose preset',''));for(const p of c.plan.presets)sel.add(new Option(p.title,p.id));sel.value=c.task.presetId||'';label.append(sel);const b=element('button','Apply to substitutional sites');b.type='button';b.className='secondary';const status=element('small','No preset is applied automatically. Interstitial occupancy and lattice ordering are separate decisions.');status.setAttribute('role','status');status.style.display='block';b.onclick=()=>{try{const latest=context(),preset=latest?.plan.presets.find(x=>x.id===sel.value);const recipe=presetRecipe(preset,latest?.plan.elements||[]);apply(recipe);status.textContent='Applied '+preset.title+' to host sites. Review the chosen crystal and realized composition.';}catch(e){status.textContent=e.message;}};box.append(label,b,status);}
  (host||document.querySelector('main')).prepend(box);

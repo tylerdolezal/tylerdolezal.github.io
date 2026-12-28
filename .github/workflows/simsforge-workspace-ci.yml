@@ -16,6 +16,7 @@ jobs:
       - name: Workspace model and geometry tests
         run: |
           for test in research/defectlab/dev/tests/workspace-{model,context,storage,chemistry}.cjs; do node "$test" || exit 1; done
+          node research/defectlab/dev/tests/project-context.cjs
       - name: Install browser test runner
         run: |
           npm install --no-save --package-lock=false playwright@1.62.1
@@ -25,3 +26,4 @@ jobs:
           python3 -m http.server 8765 >/tmp/simsforge-http.log 2>&1 &
           trap 'kill $!' EXIT
           node research/defectlab/dev/tests/workspace-browser.cjs
+          node research/defectlab/dev/tests/project-settings-browser.cjs

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>simsForge | Projects</title><link rel="icon" type="image/svg+xml" href="../brand-mark.svg" sizes="any">
-<link rel="stylesheet" href="../quickstart/view.css"><link rel="stylesheet" href="../brand.css?v=1"><link rel="stylesheet" href="projects.css?v=2">
-<script defer src="../project-stage.js?v=workspace2"></script><script defer src="../project-store.js?v=workspace2"></script><script defer src="projects.js?v=5"></script>
+<link rel="stylesheet" href="../quickstart/view.css"><link rel="stylesheet" href="../brand.css?v=1"><link rel="stylesheet" href="../periodic-table.css"><link rel="stylesheet" href="projects.css?v=context1">
+<script defer src="../project-stage.js?v=context1"></script><script defer src="../project-store.js?v=context1"></script><script defer src="../workspace/model.js?v=workspace2"></script><script defer src="../periodic-table.js?v=context1"></script><script defer src="context.js?v=1"></script><script defer src="settings-ui.js?v=1"></script><script defer src="projects.js?v=context1"></script>
 </head>
 <body>
 <header class="sf-header"><div class="wrap top"><a class="sf-brand" href="../index.html">simsForge</a><nav aria-label="Main navigation"><a href="../custom/index.html">Build</a><a href="../analyze/index.html">Analyze</a><a href="../knowledge/index.html">Knowledge Library</a></nav></div></header>
@@ -15,10 +15,10 @@
   <section id="project-view" hidden>
     <div class="overview card" id="overview"></div>
     <section id="project-editor" class="card editor" hidden aria-labelledby="project-editor-title">
-      <h2 id="project-editor-title">Project details</h2>
+      <h2 id="project-editor-title">Project settings</h2>
       <form id="project-form">
         <div class="form-grid"><label class="wide">Project name<input name="title" required maxlength="160" placeholder="Co–Fe–O interstitial thermodynamics"></label><label class="wide">Research objective<textarea name="objective" rows="3" maxlength="2000" placeholder="What scientific question are you investigating?"></textarea></label></div>
-        <div class="actions"><button class="primary" type="submit">Save project</button><button class="secondary" type="button" id="cancel-project">Cancel</button></div>
+        <div id="scientific-context"></div><div class="actions"><button class="primary" type="submit">Save project</button><button class="secondary" type="button" id="cancel-project">Cancel</button></div>
       </form>
     </section>
     <div class="section-head"><div><h2>Research stages</h2><p>Drag the handle to reorder stages. Prerequisites must remain before their dependent stages.</p></div><button class="primary" id="add-stage">+ Add stage</button></div>
@@ -40,7 +40,7 @@
       <form id="review-form"><label>Review notes and evidence<textarea name="evidence" required maxlength="4000" rows="4" placeholder="Results folder, conditions checked, diagnostics, and conclusion"></textarea></label><div class="actions"><button class="primary" type="submit">Accept stage</button><button class="secondary" id="needs-work" type="button">Needs more work</button><button class="secondary" id="cancel-review" type="button">Cancel</button></div></form>
     </section>
   </section>
-  <p class="storage-note">Projects and saved simulation packages stay in this browser. Export project JSON to back up the plan and review notes; download each simulation ZIP separately. Result review and upstream input transfer are currently manual.</p>
+  <p class="storage-note">Projects and saved simulation packages stay in this browser. Export project JSON to back up the plan, settings and review notes; downloadable simulation ZIPs and uploaded model files remain separate. Result review and upstream input transfer are currently manual.</p>
 </main>
 <footer class="wrap footer">simsForge · Project Designer</footer>
 </body>

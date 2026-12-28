@@ -4,3 +4,16 @@
 @media(max-width:580px){.stage-grid,.project-list-grid,.form-grid{grid-template-columns:1fr}.wide{grid-column:auto}.overview{padding:17px}.editor{padding:17px}.page-top{padding-top:24px}.section-head{align-items:flex-start;flex-wrap:wrap}.top{flex-wrap:wrap;padding-block:12px}.top nav{font-size:13px}.stage{min-height:0}.overview-head .actions{justify-content:flex-start}.progress-line{flex-wrap:wrap}.metric strong{font-size:14px}}
 
 .stage-order{display:flex;align-items:center;gap:6px;min-width:0}.stage-grip,.stage-nudge{border:0;background:transparent;color:#647587;padding:1px 4px;border-radius:4px;font:inherit;line-height:1.2}.stage-grip{cursor:grab;font-size:24px;touch-action:none}.stage-grip:active{cursor:grabbing}.stage-grip:hover,.stage-nudge:hover{background:#e3edf5;color:#245b78}.stage-grip:focus-visible,.stage-nudge:focus-visible{outline:2px solid #467c99;outline-offset:2px}.stage-nudges{display:none;gap:2px}.stage-nudge{cursor:pointer;font-size:16px}.stage-nudge:disabled{opacity:.3;cursor:default}.stage.dragging{opacity:.45}.stage.drop-target{outline:2px solid #467c99;outline-offset:3px;background:#edf5fa}.stage.drop-invalid{outline:2px dashed #b56c59;outline-offset:3px}.stage-head{flex-wrap:wrap;gap:7px;align-items:center}@media(pointer:coarse){.stage-nudges{display:inline-flex}.stage-grip{display:none}}
+
+#scientific-context{display:grid;gap:15px;margin-top:20px}
+#scientific-context fieldset{border:1px solid var(--line);border-radius:8px;padding:14px;min-width:0;margin:0}
+#scientific-context legend{font-size:15px;font-weight:650;padding:0 6px}
+#scientific-context .sf-ptable-wrap{max-width:100%;overflow-x:auto}
+#scientific-context .dependency-options button{min-height:36px}
+.project-model{display:grid;gap:7px;border:1px solid var(--line);border-radius:7px;padding:12px;margin:8px 0;background:#f8fafb;overflow-wrap:anywhere}
+.project-model label{display:grid;gap:4px}
+.project-model button{justify-self:start}
+.project-model p{margin:0}
+#scientific-context details{margin-top:12px}
+#scientific-context summary{cursor:pointer;font-weight:600}
+#scientific-context select,#scientific-context input{max-width:100%;min-width:0}

@@ -56,7 +56,7 @@ function mount(host,{label='Select elements',onPick,id,describedBy,symbols=root.
  };
  if(state.left)wrapper.scrollLeft=state.left;
  function refresh(stateFor,{centerOn}={}){
-  const domain=root.SFStage?.workspace&&root.SFStage?.valid?root.SFStage.get()?.plan?.elements:[];
+  const domain=root.SFStage?.valid?root.SFStage.get()?.plan?.elements:[];
   for(const [symbol,button] of buttons){
    const s=stateFor(symbol)??{};
    button.disabled=!!s.disabled;
