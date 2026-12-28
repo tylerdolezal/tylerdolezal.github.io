@@ -1,0 +1,120 @@
+/* Existing health tiles host the diagnostics; no global styling changes. */
+(function(root){
+'use strict';
+const T=()=>root.SFReplicaView.tools;
+function history(q){
+ const options=[{id:'energy',label:'Potential energy (eV)',value:i=>q.energy[i]}];
+ if(q.potential&&q.families&&(q.families.sgc||q.families.gcmc))options.push({id:'potential',label:'Ensemble potential (eV)',value:i=>q.potential[i]});
+ for(const t of q.summary?.active_types??[])if(q.compAt)options.push({id:'type_'+t,label:'Type '+t+' composition (at.%)',value:i=>q.compAt(t,i)});
+ if(q.occupancy){let j=0;options.push({id:'occupancy',label:'Interstitial occupancy (atoms)',value:i=>{if(i<q.occupancy[j].x)j=0;while(j+1<q.occupancy.length&&q.occupancy[j+1].x<=i)j++;return q.occupancy[j].y;}});}
+ return options;
+}
+function mc(into,rows){
+ if(!rows.length)return;
+ const opts=history(rows[0].result);
+ mount(into,opts.map(o=>[o.id,o.label]),(id,cut)=>rows.map(r=>{const q=r.result,o=history(q).find(x=>x.id===id),start=Math.floor(q.n*cut/100)+1;
+  return {id:r.id,seed:q.summary?.seed,stage:q.summary?.id,first:start,stride:1,values:Float64Array.from({length:q.n-start+1},(_,j)=>o.value(start+j))};}),{unit:'attempts',method:'mc'});
+ populationCovariance(into,rows);
+}
+function populationCovariance(into,rows){
+ const first=rows[0].result,types=first.summary?.active_types??[],gc=!!first.occupancy;
+ if(types.length+(gc?1:0)<2||types.length>16||!first.countAt&&types.length)return;
+ const {make,heading,button,table,fmt}=T(),host=make('div',null,'ra-panel'),out=make('div');
+ into.append(host);host.append(heading('Joint population fluctuations','Aligned post-attempt populations, including rejected and unavailable proposals. Sample covariance in atoms² is a descriptive fluctuation, not uncertainty of the mean or a certified susceptibility.'));
+ const label=make('label','Discard initial (%)','ra-field'),cut=make('input');cut.type='number';cut.min=0;cut.max=90;cut.step=1;cut.value=50;label.append(cut);
+ let active=null;const run=button('Calculate population covariance',()=>{
+  if(!cut.checkValidity()||cut.value==='')return;active?.terminate();out.replaceChildren();
+  const names=[...types.map(t=>'Type '+t),...(gc?['Interstitial']:[])],size=rows.reduce((s,r)=>s+r.result.n-Math.floor(r.result.n*Number(cut.value)/100),0)*names.length;
+  if(size>8000000){out.append(make('p','Population matrix exceeds memory budget. Choose a smaller retained interval.','ra-warning'));return;}
+  const chains=rows.map(r=>{const q=r.result,start=Math.floor(q.n*Number(cut.value)/100)+1,n=q.n-start+1;let j=0;
+   const arrays=types.map(t=>Float64Array.from({length:n},(_,i)=>q.countAt(t,start+i)));
+   if(gc)arrays.push(Float64Array.from({length:n},(_,i)=>{const x=start+i;while(j+1<q.occupancy.length&&q.occupancy[j+1].x<=x)j++;return q.occupancy[j].y;}));return {id:r.id,arrays};});
+  try{active=new Worker('statistics-worker.js?v=1');}catch(e){out.append(make('p',e.message,'ra-warning'));return;}
+  run.disabled=true;const discard=Number(cut.value);cut.disabled=true;
+  active.onerror=e=>{active?.terminate();active=null;run.disabled=cut.disabled=false;out.append(make('p',e.message||'Worker failed.','ra-warning'));};
+  active.onmessage=({data:d})=>{active?.terminate();active=null;run.disabled=cut.disabled=false;if(!host.isConnected)return;if(d.error){out.append(make('p',d.error,'ra-warning'));return;}
+   for(const r of d.covariances)out.append(heading(r.id+' · '+r.n+' samples'),table(['Population',...names],r.matrix.map((v,i)=>[names[i],...v.map(x=>fmt(x,7))])));
+   out.append(button('Export population covariance JSON',()=>T().save('population_covariance.json',JSON.stringify({schema:'simsforge.population-covariance.v1',discardPercent:discard,units:'atoms²',names,replicas:d.covariances},null,2),'application/json')));
+  };
+  active.postMessage({covariance:chains},chains.flatMap(c=>c.arrays.map(a=>a.buffer)));
+ });
+ cut.onchange=()=>out.replaceChildren();host.append(label,run,out);
+}
+function mount(into,options,source,config){
+ const {make,heading,select,button,table,fmt,lineChart}=T();
+ const section=make('div',null,'ra-panel');into.append(section);
+ section.append(heading('Correlated sampling & uncertainty','Observable-specific estimates from the original retained samples, never the display-decimated curve. Choose a defensible stationary interval; no diagnostic proves equilibrium.'));
+ const controls=make('div',null,'ra-controls'),obs=select('Observable',options,options[0][0]),cutLabel=make('label','Discard initial (%)','ra-field'),cut=make('input');
+ cut.type='number';cut.min=0;cut.max=90;cut.step=1;cut.value=config.cut??50;cutLabel.append(cut);
+ const status=make('p','','ra-muted'),output=make('div');let worker=null,token=0,report=null;
+ const run=button('Calculate statistics',()=>calculate(false),true),advice=button('Suggest cutoff',()=>calculate(true)),cancel=button('Cancel',()=>reset());
+ const reset=()=>{token++;worker?.terminate();worker=null;run.disabled=advice.disabled=false;cancel.hidden=true;report=null;output.replaceChildren();status.textContent='Calculate for the selected observable and interval.';};
+ obs.s.onchange=cut.onchange=reset;controls.append(obs.l,cutLabel,run,advice,cancel);
+ section.append(controls,status,output);reset();
+ function calculate(suggest){
+  if(!cut.checkValidity()||cut.value==='')return;reset();let chains,gen=++token;
+  try{chains=source(obs.s.value,suggest?0:Number(cut.value));if(!chains.length)throw Error('No eligible observations.');if(chains.reduce((n,c)=>n+c.values.length,0)>8000000)throw Error('Retained histories exceed memory budget. Increase discard or select one replica.');if(chains.some(c=>!(c.stride>0)))throw Error('Irregular or missing sample cadence; correlation estimates withheld.');}
+  catch(e){status.textContent=e.message;return;}
+  try{worker=new Worker('statistics-worker.js?v=1');}catch(e){status.textContent=e.message;return;}
+  run.disabled=advice.disabled=true;cancel.hidden=false;status.textContent='Calculating from retained samples…';
+  worker.onerror=e=>{if(gen!==token)return;worker?.terminate();worker=null;run.disabled=advice.disabled=false;cancel.hidden=true;status.textContent=e.message||'Worker failed.';};
+  const metadata=chains.map(({id,seed,stage,first,stride,values})=>({id,seed,stage,first,stride,n:values.length}));
+  worker.onmessage=({data:d})=>{
+   if(gen!==token)return;worker?.terminate();worker=null;run.disabled=advice.disabled=false;cancel.hidden=true;
+   if(!section.isConnected)return;if(d.error){status.textContent=d.error;return;}
+   if(suggest){status.textContent='Advisory only: maximizes estimated ESS over candidate suffixes (0–50% discard). Review traces and other observables before adopting.';
+    output.append(table(['Replica','Suggested first sample ('+config.unit+')','Estimated ESS'],metadata.map((m,i)=>[m.id,d.suggestions[i]?fmt(m.first+d.suggestions[i].start*m.stride):'No reliable cutoff',fmt(d.suggestions[i]?.ess)])));return;}
+   status.textContent='Estimates conditional on a stationary interval. Constant or short histories are flagged.';
+   report={schema:'simsforge.correlated-statistics.v1',observable:obs.s.value,discardPercent:Number(cut.value),unit:config.unit,method:config.method,chains:metadata.map((m,i)=>({...m,...d.results[i]})),agreement:d.agreement};
+   if(report.chains.length>1&&d.agreement.value!==null&&d.agreement.value<=1.01&&report.chains.every(r=>r.status==='estimated')){const n=report.chains.length;report.replicaMean={mean:report.chains.reduce((s,r)=>s+r.mean,0)/n,mcse:Math.sqrt(report.chains.reduce((s,r)=>s+r.mcse**2,0))/n,weighting:'equal independent replica means; conditional on stationarity'};}
+   output.append(table(['Replica','Samples','Mean','Sample SD','g','τint ('+config.unit+')','ESS','MCSE','Diagnostic'],report.chains.map(r=>[r.id,r.n,fmt(r.mean,8),fmt(r.sd),fmt(r.g),fmt(r.tau===null?null:r.tau*r.stride),fmt(r.ess),fmt(r.mcse,8),r.reason])));
+   output.append(make('p','g = variance inflation factor; τint = g/2 × sample spacing; MCSE = correlated standard error of the mean. '+(config.method==='mc'?'Initial monotone positive sequence for reversible MC.':'Nonoverlapping batch means for stationary MD.')+' No confidence interval is certified.','ra-muted'));
+   output.append(make('p','Replica agreement: '+(d.agreement.value===null?'Not established':fmt(d.agreement.value,5))+' · '+d.agreement.reason,'ra-muted'));
+   if(report.replicaMean)output.append(make('p','Equal-weight replica mean: '+fmt(report.replicaMean.mean,8)+' ± '+fmt(report.replicaMean.mcse,8)+' MCSE (conditional on stationarity and independence).','ra-muted'));
+   if(d.results.some(r=>r.acf.length))output.append(lineChart('Autocorrelation','ρ',report.chains.filter(r=>r.acf.length).map(r=>({label:r.id,points:r.acf.map((y,i)=>({x:i*r.stride,y}))})),[],{xLabel:'Lag ('+config.unit+')',exportName:'correlated_acf',note:'First 256 lags at original sampling cadence.'}));
+   output.append(button('Export statistics JSON',()=>T().save('correlated_'+obs.s.value+'_statistics.json',JSON.stringify(report,null,2),'application/json')));
+  };
+  worker.postMessage({chains,method:config.method,suggest},chains.map(c=>c.values.buffer));
+ }
+}
+// CSRO recorder emits a scalar series at fixed sweep cadence, at job result root.
+function parseCSRO(text,objective,q){
+ const lines=text.trimEnd().split(/\r?\n/),header=lines.shift();
+ if(header!=='attempt,sweep,alpha,central_count,neighbor_fraction')throw Error('Unexpected CSRO header.');
+ const n=q.summary.atom_count,pair=objective.pair,burn=objective.burnInSweeps,every=objective.sampleEveryAttempts??objective.sampleEverySweeps*n;
+ if(!Number.isSafeInteger(n)||n<2||!Array.isArray(pair)||pair.length!==2||pair[0]===pair[1]||!Number.isSafeInteger(burn)||burn<0||!Number.isSafeInteger(every)||every<1)throw Error('Invalid recording metadata.');
+ const central=q.summary.type_populations_initial?.[pair[0]],fraction=q.summary.type_populations_initial?.[pair[1]]/n;
+ if(!(central>0&&fraction>0&&fraction<1))throw Error('Invalid recorded species population.');
+ const expected=Math.max(0,Math.floor((q.n-burn*n)/every));
+ if(!expected||lines.length!==expected)throw Error('CSRO record length differs from planned attempts and cadence.');
+ return lines.map((line,i)=>{
+  const v=line.split(','),[attempt,sweep,alpha,count,xb]=v.map(Number);
+  if(v.length!==5||v.some(x=>!x.trim())||!v.map(Number).every(Number.isFinite)||attempt!==burn*n+every*(i+1)||Math.abs(sweep-attempt/n)>1e-10*Math.max(1,sweep)||count!==central||Math.abs(xb-fraction)>1e-12||alpha>1+1e-12||alpha<1-1/fraction-1e-12)throw Error('CSRO observation differs from planned sampling or physical range.');
+  return {x:attempt,y:alpha};
+ });
+}
+async function csro(into,g,rows){
+ const obj=g.ctx?.study?.objective;
+ if(obj?.id!=='csro'||String(obj.stageId)!==String(g.stage)||!rows.length)return;
+ const {make,heading,lineChart,button,save,csvCell}=T(),host=make('div',null,'ra-panel');into.append(host);
+ host.append(heading('In-run CSRO','Warren–Cowley α; fixed periodic bulk lattice, recorded directly without saving intermediate structures.'));
+ const good=[];
+ for(const r of rows){
+  const path=(r.dir??'').replace(/mc_\d+\/$/,'')+'csro.csv';
+  // A shared root file is permissible only for a single nonreplicated job.
+  const exact=g.indexed?.get(path)??r.source?.get('csro.csv')??(!g.replicated?g.indexed?.get(g.base+'csro.csv'):null);
+  if(!exact){host.append(make('p',r.id+': scalar record not imported.','ra-muted'));continue;}
+  try{if(exact.size>32*1024*1024)throw Error('Scalar file exceeds browser limit.');good.push({id:r.id,seed:r.result.summary.seed,stage:r.result.summary.id,points:parseCSRO(await exact.text(),obj,r.result),n:r.result.summary.atom_count});}
+  catch(e){host.append(make('p',r.id+': '+e.message,'ra-warning'));}
+ }
+ if(!host.isConnected||!good.length)return;
+ host.append(make('p','Pair types '+obj.pair.join(' → ')+' · shell '+obj.shell+' · every '+(obj.sampleEveryAttempts!=null?obj.sampleEveryAttempts+' attempt(s)':obj.sampleEverySweeps+' sweep(s)')+' · recorded after '+obj.burnInSweeps+' burn-in sweep(s).','ra-muted'));
+ const display=p=>{const a=[],stride=Math.max(1,Math.ceil(p.length/1000));for(let i=0;i<p.length;i+=stride){const end=Math.min(i+stride-1,p.length-1);let lo=i,hi=i;for(let j=i+1;j<=end;j++){if(p[j].y<p[lo].y)lo=j;if(p[j].y>p[hi].y)hi=j;}for(const j of [...new Set([i,lo,hi,end])].sort((a,b)=>a-b))a.push(p[j]);}return a;};
+ host.append(lineChart('Recorded chemical short-range order','α',good.map(r=>({label:r.id,points:display(r.points)})),[],{exportName:'recorded_csro',note:'Scalar post-attempt observations; no structures required. Display preserves bin extrema; CSV includes all recorded samples.'}));
+ host.append(button('Export recorded CSRO CSV',()=>save('recorded_csro.csv',['replica,attempt,alpha',...good.flatMap(r=>r.points.map(p=>[r.id,p.x,p.y].map(csvCell).join(',')))].join('\n')+'\n')));
+
+ const stride=obj.sampleEveryAttempts??good[0].n*obj.sampleEverySweeps;
+ mount(host,[['csro','Warren–Cowley α']],(_,cut)=>good.map(r=>{const p=r.points.slice(Math.floor(r.points.length*cut/100));return {id:r.id,seed:r.seed,stage:r.stage,first:p[0]?.x,stride,values:Float64Array.from(p,x=>x.y)};}),{unit:'attempts',method:'mc',cut:0});
+}
+root.SFStatisticsView={mc,mount,history,csro,parseCSRO};
+})(globalThis);

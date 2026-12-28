@@ -154,6 +154,7 @@ function renderMC(r,into){
  const label=make('label');label.className='chart-control';label.append(toggle,document.createTextNode(' Show change from first sample'));
  const plot=make('div');const paint=()=>plot.replaceChildren(chart(r,toggle.checked));toggle.onchange=paint;paint();
  into.append(headline,box(metrics),label,plot,make('p',r.note+' A trace is a sampling diagnostic, not a free energy or proof of equilibration.'));
+ if(r.exactHistory&&r.confirmed){const h=window.SFReplicaView.tools.tile("Simulation Statistics & Health","Correlated sampling from verified states","♥","#b58a38");into.append(h.d);window.SFStatisticsView.mc(h.body,[{id:"Run",result:r.exactHistory}]);}
  if(r.composition)renderComposition(r,into);
  if(r.occupancy)into.append(make('h3','Interstitial occupancy'),chart({type:'occupancy',
   yLabel:r.interstitial+' occupancy (atoms)',symbol:'N',unit:'atoms',step:true,points:r.occupancy}));

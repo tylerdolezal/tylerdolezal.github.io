@@ -40,6 +40,16 @@ async function render(dataset,into,isCurrent=()=>true){
  table(holder,['Observable','Samples','Mean','Sample SD','Min','Max','Slope / ps','Last − first'],data,'Interval statistics');
  if(stage.ensemble==='NVE')node('p','For NVE, examine the total-energy slope and last-minus-first change for integration drift.',holder);
  node('p','Sample SD measures instantaneous fluctuations, not uncertainty of the mean. Samples may be correlated. The selected window does not certify equilibration.',holder);
+ const fixed=r.complete&&['equilibration','dynamics','relaxation'].includes(stage.kind)&&(['NVE'].includes(stage.ensemble)||(r.target&&r.target[0]===r.target[1]))&&(stage.ensemble!=='NPT'||r.constantPressure);
+ if(fixed){
+  const samples=rows.filter(v=>v.time>=a&&v.time<=b),eligible=statsKeys.filter(([k])=>samples.every(v=>Number.isFinite(v[k])));
+  if(eligible.length&&samples.length>1)root.SFStatisticsView.mount(holder,eligible,(key,cut)=>{
+   const v=samples.slice(Math.floor(samples.length*cut/100)),dt=v[1]?.time-v[0]?.time;
+   if(!(dt>0)||v.some((x,i)=>i&&Math.abs((x.time-v[i-1].time)-dt)>1e-8*Math.max(1,dt)))throw Error('Irregular thermo sampling cadence; choose a regularly sampled interval.');
+   return [{id:'Run',first:v[0].time,stride:dt,values:Float64Array.from(v,x=>x[key])}];
+  },{unit:'ps',method:'md',cut:0});
+ }else node('p','Correlation-based equilibrium uncertainty is withheld for incomplete stages, loading, annealing, variable targets, or NPT without verified constant pressure targets.',holder);
+
  button(holder,'Export interval CSV',()=>S.download('md-stage-'+dataset.index+'-statistics.csv',S.csv([['Observable','Samples','Mean','Sample SD','Min','Max','Slope / ps','Last − first'],...data]),'text/csv'));
  }
  start.onchange=stop.onchange=paint;button(ctrl,'Full stage',()=>{start.value=0;stop.value=end;paint()});paint();

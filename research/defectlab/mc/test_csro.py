@@ -46,3 +46,21 @@ class TestCSRO(unittest.TestCase):
             trace.finish()
             with path.open() as handle:
                 self.assertEqual([int(row['sweep']) for row in csv.DictReader(handle)],[3,5,7])
+
+    def test_attempt_cadence_fractional_sweep_and_rejected_states(self):
+        xyz=fcc(2);n=len(xyz)
+        h=SimpleNamespace(coords=xyz,ids=np.arange(n),types=[1,2],
+                          state=SimpleNamespace(box=(np.zeros(3),np.full(3,2.),np.ones(3))))
+        labels=np.tile([2,1,1,1],8)
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'csro.csv'
+            trace=Trace(h,{'pair':[2,1],'parent':'FCC','latticeParameterA':1.,'shell':1,
+                           'burnInSweeps':0,'sampleEveryAttempts':3,'output':str(path)})
+            with ExitStack() as stack:
+                trace.attach(stack)
+                for a in range(1,10): trace.sample(a,labels)
+            trace.finish()
+            with path.open() as handle: rows=list(csv.DictReader(handle))
+            self.assertEqual([int(row['attempt']) for row in rows],[3,6,9])
+            self.assertAlmostEqual(float(rows[0]['sweep']),3/n)
+            self.assertEqual(len({row['alpha'] for row in rows}),1)

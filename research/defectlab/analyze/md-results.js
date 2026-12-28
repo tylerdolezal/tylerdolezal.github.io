@@ -9,13 +9,18 @@ const finite=Number.isFinite, number=/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i
 const fields={Temp:['temperature','Temperature (K)'],PotEng:['pe','Potential energy (eV/atom)'],KinEng:['ke','Kinetic energy (eV/atom)'],TotEng:['total','Total energy (eV/atom)'],Press:['pressure','Pressure (GPa)'],Pxx:['sxx','σxx (GPa)'],Pyy:['syy','σyy (GPa)'],Pzz:['szz','σzz (GPa)'],Pxy:['sxy','σxy (GPa)'],Pxz:['sxz','σxz (GPa)'],Pyz:['syz','σyz (GPa)'],Volume:['volume','Volume (Å³)'],Lx:['lx','Lx (Å)'],Ly:['ly','Ly (Å)'],Lz:['lz','Lz (Å)']};
 function parse(text,stage){
  const expected=Number(stage.steps??Math.round(stage.duration*1000/stage.dt));
- let dt=Number(stage.dt)/1000, target=null, cols=null, rows=[], run=null, footer=null, warning=[], tableCount=0, secs=null,ranks=null,performance=null,dangerous=null, units='metal';
+ let dt=Number(stage.dt)/1000, target=null, constantPressure=false, cols=null, rows=[], run=null, footer=null, warning=[], tableCount=0, secs=null,ranks=null,performance=null,dangerous=null, units='metal';
  for(const raw of text.split(/\r?\n/)){
   const l=raw.trim(); if(!l)continue;
   let m;
   if((m=l.match(/^units\s+(\S+)/)))units=m[1];
   if((m=l.match(/^timestep\s+(\S+)/))&&!rows.length){const t=Number(m[1]);if(finite(t)&&t>0)dt=t;}
   if((m=l.match(/^fix\s+\S+\s+\S+\s+(?:nvt|npt|langevin)\s+(?:temp\s+)?(\S+)\s+(\S+)\s+/i))&&!rows.length){const t=[Number(m[1]),Number(m[2])];if(t.every(v=>finite(v)&&v>0))target=t;}
+  if(!rows.length&&/^fix\s+\S+\s+\S+\s+npt\s+/.test(l)){
+   const words=l.split(/\s+/),controls=[];
+   for(let i=4;i<words.length;i++)if(['iso','aniso','tri','x','y','z','xy','xz','yz'].includes(words[i]))controls.push([Number(words[i+1]),Number(words[i+2])]);
+   constantPressure=controls.length>0&&controls.every(([a,b])=>finite(a)&&finite(b)&&a===b);
+  }
   if((m=l.match(/^run\s+(\d+)(?:\s|$)/))) {run=Number(m[1]);cols=null;continue;}
   if(/^ERROR\b|^WARNING:.*Lost atoms/i.test(l))warning.push(l);
   if((m=l.match(/^Loop time of (\S+) on (\d+) procs? for (\d+) steps? with (\d+) atoms/))){if(cols&&run!==0){secs=Number(m[1]);ranks=Number(m[2]);footer=Number(m[3]);}cols=null;continue;}
@@ -55,7 +60,7 @@ function parse(text,stage){
   target=[stage.temp,stage.kind==='annealing'||stage.ensemble==='Langevin'?Number(stage.endTemp):stage.temp];if(!target.every(finite))target=null;
  }
  const complete=warning.length===0&&footer===expected&&recorded===expected;
- return {stage,rows,dt,target,expected,recorded,complete,warning,secs,ranks,performance,dangerous};
+ return {stage,rows,dt,target,constantPressure,expected,recorded,complete,warning,secs,ranks,performance,dangerous};
 }
 async function discover(files){
  const all=new Map(files.map(f=>[path(f),f])),sets=[];

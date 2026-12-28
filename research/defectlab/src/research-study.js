@@ -27,12 +27,12 @@ function validate(p){
  if(step.site_permissions)return ['The runtime CSRO objective is unavailable for site-aware MC. Use the Data Analyzer for supported host-only structures.'];
  if(!Array.isArray(s.pair)||s.pair.length!==2||s.pair[0]===s.pair[1]||!s.pair.every(t=>integer(t,1,10000)&&m[t]&&allowed?.includes(t))||m[s.pair[0]]===m[s.pair[1]])
   return ['Choose two distinct species matching the canonical swap types.'];
- if(!integer(s.shell,1,3)||!integer(s.burnInSweeps,0,1000000)||!integer(s.sampleEverySweeps,1,1000000))
-  return ['Choose shell 1–3, a nonnegative integer burn-in, and positive sampling cadence in sweeps.'];
- const first=(s.burnInSweeps+s.sampleEverySweeps)*n;
+ if(!integer(s.shell,1,3)||!integer(s.burnInSweeps,0,1000000)||!(s.sampleEveryAttempts==null?integer(s.sampleEverySweeps,1,1000000):integer(s.sampleEveryAttempts,1,1000000)))
+  return ['Choose shell 1–3, a nonnegative integer burn-in, and positive sampling cadence.'];
+ const stride=s.sampleEveryAttempts??s.sampleEverySweeps*n,first=s.burnInSweeps*n+stride;
  if(!integer(step.attempts,1,Number.MAX_SAFE_INTEGER)||first>step.attempts)
   return ['The MC stage is too short for a post-burn-in CSRO sample at this cadence. One sweep is '+n+' attempted moves.'];
- if(Math.floor((step.attempts-first)/(n*s.sampleEverySweeps))+1>100000)
+ if(Math.floor((step.attempts-first)/stride)+1>100000)
   return ['Choose a coarser CSRO cadence to keep the study below 100,001 samples per replica.'];
  return [];
 }
@@ -50,7 +50,7 @@ function create(p,exportId){
    ...(q.ensemble?{ensemble:q.ensemble}:{}),outputs:(q.tokens??[]).map(t=>t.kind)
   }))};
  if(s.intent==='csro')Object.assign(study.objective,{stageId:stageId(d.protocol.length-1),observable:'Warren–Cowley short-range order',
-  pair:s.pair.slice(),shell:s.shell,burnInSweeps:s.burnInSweeps,sampleEverySweeps:s.sampleEverySweeps});
+  pair:s.pair.slice(),shell:s.shell,burnInSweeps:s.burnInSweeps,...(s.sampleEveryAttempts==null?{sampleEverySweeps:s.sampleEverySweeps}:{sampleEveryAttempts:s.sampleEveryAttempts})});
  return study;
 }
 const api={defaults:def,validate,create,mapping,eligible};root.SFResearchStudy=api;if(typeof module!=='undefined')module.exports=api;

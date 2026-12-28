@@ -59,10 +59,13 @@ class Trace:
         if center==neighbor or set((center,neighbor))!=set(handler.types):
             raise ValueError('CSRO species must match the canonical swap types.')
         burn,sample=spec.get('burnInSweeps'),spec.get('sampleEverySweeps')
-        if type(burn) is not int or burn<0 or type(sample) is not int or sample<=0:
+        attempt_stride=spec.get('sampleEveryAttempts')
+        if (type(burn) is not int or burn<0 or
+                (attempt_stride is None and (type(sample) is not int or sample<=0)) or
+                (attempt_stride is not None and (type(attempt_stride) is not int or attempt_stride<=0))):
             raise ValueError('Invalid CSRO sampling plan.')
-        self.first=(burn+sample)*len(handler.ids)
-        self.stride=sample*len(handler.ids)
+        self.stride=attempt_stride if attempt_stride is not None else sample*len(handler.ids)
+        self.first=burn*len(handler.ids)+self.stride
         self.n=len(handler.ids)
         self.central=center
         self.neighbor=neighbor
@@ -80,7 +83,7 @@ class Trace:
     def sample(self, attempt, labels):
         if attempt>=self.first and (attempt-self.first)%self.stride==0:
             a,n,x=observe(labels,self.neighbors,self.central,self.neighbor)
-            self.writer.writerow([attempt,attempt//self.n,format(a,'.16g'),n,format(x,'.16g')])
+            self.writer.writerow([attempt,format(attempt/self.n,'.16g'),format(a,'.16g'),n,format(x,'.16g')])
             self.rows+=1
 
     def finish(self):

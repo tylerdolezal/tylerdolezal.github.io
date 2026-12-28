@@ -780,7 +780,7 @@ const nextLinks=[...document.querySelectorAll(".job-next")]; const nextLink=next
 let compiling=false,lastDraftSnapshot;
 function studySettings(){return !SF.guided&&SF.neb===null?window.SFResearchUI?.settings?.():undefined;}
 function draftSnapshot(){return {structure:{atom_count:structure?.n??null,atom_types:structure?.m||{},boundary:activeBoundary()},potential:potentialSettings(),protocol:protocolData(),logicalWorkflow:logicalProtocol(),mcSiteManifest,mcSiteManifestName,studySettings:studySettings()}}
-window.SFDesignerState={snapshot:()=>({draftDesign:draftSnapshot(),structure,metadata:meta,nebPaths,guided:SF.guided,neb:SF.neb,hasConfiguration:!!structure,potentialValid:!!commands,protocolErrors:protocolErrors()})};
+window.SFDesignerState={researchContext:()=>({draftDesign:{structure:{atom_count:structure?.n??null,boundary:activeBoundary()},potential:potentialSettings(),protocol:stages},metadata:meta,nebPaths}),snapshot:()=>({draftDesign:draftSnapshot(),structure,metadata:meta,nebPaths,guided:SF.guided,neb:SF.neb,hasConfiguration:!!structure,potentialValid:!!commands,protocolErrors:protocolErrors()})};
 async function compileDesign(advance){
  if(compiling)return; if(window.SFStage?.valid)SFStage.invalidate(); compiling=true; $('compileInputs').disabled=true; nextLinks.forEach(a=>a.setAttribute('aria-disabled','true'));
  $('compiledFiles').replaceChildren(); $('compiledPreview').textContent=''; $('compileStatus').textContent='Compiling…';
@@ -826,5 +826,5 @@ $('compileInputs').onclick=()=>compileDesign(false);nextLinks.forEach(a=>a.addEv
 $('comparePotentials').onclick=async()=>{const b=$('comparePotentials');if(compiling)return;b.disabled=true;try{SFStage.assert();if(!structure||!sourceFile||SF.read('pendingGeometry'))throw Error('Import or transfer the configuration first.');if(SF.guided)throw Error('Open Custom Build to plan a potential comparison.');if(!stages.length)throw Error('Add a simulation protocol first.');const design=draftSnapshot();const errs=protocolErrors();if(errs.length)throw Error(errs.join(' '));await saveDesignerDraft();await SFPotential.launch('simulation',structuredClone({design,metadata:meta,configuration:sourceFile,nebPaths,mcSiteManifest,mcSiteManifestName}),SFPotential.prior(design.potential?.manual?.pair_style,loaded().map(x=>x.file)))}catch(e){$('status').textContent=e.message;$('status').className='error';b.disabled=false}};
 SF.setOverviewProvider(()=>({metadata:meta,design:{structure:structure?{atom_count:structure.n,atom_types:structure.m}:null,potential:potentialSettings(),logicalWorkflow:stages},studySettings:studySettings()}));
 window.addEventListener('DOMContentLoaded',()=>{restoreProject().then(()=>{lastDraftSnapshot=JSON.stringify(draftSnapshot());SF.setup(saveDesignerDraft);mountProjectPotentialPicker().catch(e=>{$('manualStatus').textContent=e.message});});});
-</script><script defer src="../src/research-study.js?v=0200&amp;brand=1"></script><script defer src="research-workflow.js?v=workspace2"></script></body></html>
+</script><script defer src="../src/research-study.js?v=02118&amp;brand=1"></script><script defer src="research-workflow.js?v=02118"></script></body></html>
 

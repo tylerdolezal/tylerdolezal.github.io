@@ -164,6 +164,7 @@ function csroPanel(data,selection,into){
  const tileCSRO=tile('Chemical Short-Range Order','Warren–Cowley parameters · evolution and final states','◇','#527f9b');
  const panel=tileCSRO.body;panel.className='ra-csro';into.append(tileCSRO.d);
  panel.append(make('p','Negative unlike-pair α indicates preferential unlike neighbors; zero is the random-mixing reference.'));
+ window.SFStatisticsView.csro(panel,g,verified);
  const info=g.ctx?.meta?.configuration?.interstitials??null;
  const mixed=!!info&&Number.isSafeInteger(info.host_atom_count)&&info.host_atom_count<Math.max(0,...verified.map(r=>r.result.summary?.atom_count??0));
  const reportsMixed=verified.some(r=>Object.keys(r.result.summary?.interstitial_site_counts??{}).length||r.result.summary?.interstitial_type!=null);
@@ -171,7 +172,7 @@ function csroPanel(data,selection,into){
  const families=mixed?['host','oct','tet']:['host'];
  const names={host:'Substitutional → substitutional',oct:'Octahedral → substitutional',tet:'Tetrahedral → substitutional'};
  if(mixed)panel.append(make('p','Each interstitial is the central atom; neighbors and random-mixing concentrations are counted only on the host lattice. Occupied octahedral and tetrahedral sites are resolved independently in each snapshot. These sublattice-specific results are included in the analysis ZIP, not the legacy CSRO Knowledge Library records.','ra-muted'));
- if(!available.length){panel.append(make('p','No verified stage structures or snapshots are available. Import the complete results folder, including mc_'+g.stage+'/end.data, final.data or snapshot_*.dump.','ra-muted'));return;}
+ if(!available.length){panel.append(make('p','No structures are available for optional snapshot-based CSRO. For that calculation, import mc_'+g.stage+'/end.data, final.data or snapshot_*.dump.','ra-muted'));return;}
  if(system.geometry&&system.geometry!=='bulk'){panel.append(make('p','Bulk shell CSRO is not enabled for this geometry. A grain boundary, surface, defect or multiphase structure needs a spatially resolved method.','ra-muted'));return;}
  if(Array.isArray(system.boundary)&&system.boundary.join(' ')!=='p p p'){panel.append(make('p','Bulk shell CSRO requires periodic boundaries in all three directions.','ra-muted'));return;}
  const tools=make('div',null,'ra-controls'), shell=select('Neighbor shell',[[1,'1st shell'],[2,'2nd shell'],[3,'3rd shell'],['all','All three shells']],1);
@@ -336,6 +337,7 @@ function render(data,into){
   const healthy=selected.length>0&&selected.every(r=>r.eligible),eq=stationarity(valid);
   const health=tile('Simulation Statistics & Health',valid.length+' / '+selected.length+' verified · '+(failed?'Execution or validation failure':healthy?(eq.pass?'Execution verified; stationarity criteria satisfied':'Execution verified; equilibration uncertain'):'Incomplete or unverified results'),'♥',failed?'#b84d48':healthy&&eq.pass?'#478568':'#b58a38');
   out.append(health.d);const statsBody=health.body;statsBody.append(metrics,heading('Equilibration diagnostic',eq.method+'. This is not proof of equilibrium.'),table(['Replica','Late energy range (meV/atom)','Diagnostic'],eq.records.map(r=>[r.id,fmt(r.range_eV_per_atom*1000),r.pass?'Stationary':'Uncertain'])));
+  window.SFStatisticsView.mc(statsBody,valid);
   if(valid.some(r=>r.result.moveFamilies)){
    const entries=valid.flatMap(r=>Object.entries(r.result.moveFamilies??{}).filter(([,v])=>v.attempts).map(([f,v])=>[r.id,f,fmt(v.attempts,12),fmt(v.accepted,12),fmt(v.rejected,12),fmt(v.unavailable,12),fmt(100*v.accepted/v.attempts,5)+'%']));
    statsBody.append(heading('Acceptance by move family','Unavailable proposals are counted separately; acceptance uses all attempted moves.'),table(['Replica','Family','Attempts','Accepted','Rejected','Unavailable','Acceptance'],entries));
@@ -402,6 +404,6 @@ function captureExports(container,files){
  try{for(const b of container.querySelectorAll('button'))if(b.textContent.startsWith('Export ')||b.textContent==='SVG')b.click();
  if(archiveErrors.length)throw Error(archiveErrors.join('; '));}finally{archiveCapture=prior;}
 }
-window.SFReplicaView={clear,render,tools:{make,fmt,plus,button,table,heading,metric,lineChart,tile,select,csvCell,zipFiles,csroPanel,captureExports,palette}};
+window.SFReplicaView={clear,render,tools:{make,fmt,plus,button,table,heading,metric,lineChart,tile,select,csvCell,save,zipFiles,csroPanel,captureExports,palette}};
 })();
 

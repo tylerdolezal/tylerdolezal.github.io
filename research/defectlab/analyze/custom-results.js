@@ -409,7 +409,7 @@ async function read(dataset){
    for(let j=i+1;j<=end;j++){if(r.potential[j]<r.potential[low])low=j;if(r.potential[j]>r.potential[high])high=j;}
    for(const j of [...new Set([i,low,high,end])].sort((a,b)=>a-b))points.push({x:j,y:r.potential[j]});
   }
-  return {type:'mc',label:[...(canonical?['Canonical']:[]),...(sgc?['SGC']:[]),...(gc?['GC']:[])].join(' / ')+' Monte Carlo',symbol,yLabel:'Ensemble potential '+symbol+' (eV)',points,attempts:r.n,accepted:r.accepted[r.n],excluded:r.excluded,confirmed:r.verified,logged:r.n,stage:meta.id,temperature:meta.temperature_K,composition,occupancy:r.occupancy,interstitial:speciesName(meta.element_by_type,meta.interstitial_type),
+  return {type:'mc',label:[...(canonical?['Canonical']:[]),...(sgc?['SGC']:[]),...(gc?['GC']:[])].join(' / ')+' Monte Carlo',symbol,yLabel:'Ensemble potential '+symbol+' (eV)',points,attempts:r.n,accepted:r.accepted[r.n],excluded:r.excluded,confirmed:r.verified,exactHistory:r,logged:r.n,stage:meta.id,temperature:meta.temperature_K,composition,occupancy:r.occupancy,interstitial:speciesName(meta.element_by_type,meta.interstitial_type),
    ...(sgc&&gc?{kernels:{sgc:r.families.sgc.attempts[r.n],gc:r.families.gcmc.attempts[r.n],trans:r.families.sgc.accepted[r.n],insert:r.insert,del:r.del}}:{}),
    statusSummary:r.verified?'Scientific state history agrees with the completed stage summary.':'Partial stage history.',
    note:'Exact accepted-state energies, decisions and composition or occupancy transitions. Raw trial energies, proposal atom IDs and random variates are not retained in Scientific mode.'};

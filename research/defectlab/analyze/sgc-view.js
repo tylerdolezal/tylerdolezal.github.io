@@ -38,6 +38,7 @@ function knownPanel(d,into){
  table(['Replica','Late Y range (meV/atom)','Largest composition range (pp)','SGC acceptance change (pp)','Diagnostic'],diagnostics.map(r=>[r.id,fmt(r.potentialRange*1000),fmt(r.compositionRange),fmt(r.acceptanceChange),r.pass?'Stationary':r.reason??'Uncertain'])),
  heading('Replica results','Only compatible, complete, independently seeded stages enter ensemble statistics.'),
  table(['Replica','Status','Seed','Attempts','SGC accepted (%)','Swap accepted (%)','Final Y (eV/atom)','MPI ranks','Wall time','Notes'],rows.map(r=>{const q=r.result;return [r.id,r.status,q?.summary.seed??'—',q?.n??'—',q?fmt(q.acceptance('sgc',q.n,q.n)):'—',q?.families.canonical?fmt(q.acceptance('canonical',q.n,q.n)):'—',q?fmt(q.potential[q.n]/s.atom_count,8):'—',q?.summary.mpi_ranks??'—',q?fmt(q.summary.wall_seconds)+' s':'—',r.note];})));
+ window.SFStatisticsView.mc(h,valid);
  if(d.initialization)h.append(heading('Target-centered initialization','Independent randomized labels on one relaxed cell. Late composition means must also agree within 1 percentage point across replicas for the stationarity screen.'),
  table(['Replica','Requested starting composition (at.%)','Actual starting composition (at.%)'],valid.map(r=>[r.id,fmt(100*r.result.summary.composition_initialization.fraction),fmt(r.result.compAt(d.initialization.solute_type,0))])));
  if(d.discovery){const q=d.discovery;h.append(heading('Discovery provenance',q.method==='dilute_energy_probe'?'Two-sided dilute estimates on fixed input geometry; not equilibrium chemical potentials.':'Compatible observed composition interpolation; not an equilibrium prediction.'),make('pre',JSON.stringify(q,null,2),'sgc-provenance'));}
@@ -67,6 +68,7 @@ function calibrationPanel(set,d,into,alive){
  const {result:r,raw,c}=d,tag=c.id;
  const health=tile('Simulation Statistics & Health',statusText(d.status)+(d.certified?' · Calibration confirmed':' · No certified Δμ'), '♥',d.certified?'#478568':failStatus(d.status)?'#b84d48':'#b58a38');
  into.append(health.d);
+ health.body.append(make('p','Calibration confirmation currently uses its existing block-based criteria; per-attempt correlation and revised uncertainty gating are not yet available for calibration iterations.','ra-muted'));
  if(!r){health.body.append(make('p',d.note??'No final calibration report available.','warn'));return;}
  const best=r.bestIndex==null?null:r.records[r.bestIndex],relax=raw.initial_relaxation,metrics=make('div',null,'ra-metrics');
  metrics.append(metric('Temperature',fmt(r.temperature)+' K','Fixed-volume calibration'),metric('Iterations',String(r.records.length),'Required confirmations: '+r.required),metric('Composition tolerance',pct(r.tolerance),'Guarded error includes uncertainty'),metric(d.certified?'Calibrated Δμ':'Best candidate (not calibrated)',best?mapText(raw.best_candidate?.delta_mu_eV,raw.element_by_type,raw.reference_type):'—',d.certified?'Independent confirmations passed':'Not certified for downstream simulations'));
