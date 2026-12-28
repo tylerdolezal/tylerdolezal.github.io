@@ -51,6 +51,7 @@ const asText=x=>Array.isArray(x)?x.join(' '):String(x??'');
 const setNumber=(key,value)=>{form.elements.namedItem(key).value=value;};
 const setOutputs=ok=>{for(const button of outputButtons)button.disabled=!ok||!exporter;};
 const markDraft=()=>{
+  if(window.SFStage?.workspace)localStorage.setItem(SFStage.draftKey()+':pendingGeometry','true');
   if(!model||changed)return;
   changed=true;setOutputs(false);clearSiteResult(true);
   say('Settings changed. Update the preview before exporting.');
@@ -290,7 +291,9 @@ function describe(){
 }
 let buildTimer;
 function queueBuild(){markDraft();clearTimeout(buildTimer);buildTimer=setTimeout(()=>{if(form.checkValidity())build();},300);}
+let workspaceInitialized=false;
 function build(){
+  if(workspaceInitialized&&window.SFStage?.workspace)localStorage.setItem(SFStage.draftKey()+':pendingGeometry','true');
   clearTimeout(buildTimer);
   if(!form.reportValidity())return;
   setOutputs(false);
@@ -570,6 +573,7 @@ async function submit(kind){
     }else if(kind==='diffusion'){
       setOutputs(false);
       const out=exporter.serialize(model,builtElement,options);
+      await SFProjectChemistry.checkData(new File([out.data],out.name+'.data'),out.metadata);
       await window.DLStore.putDiffusion({data:new File([out.data],out.name+'.data',{type:'text/plain'}),metadata:out.metadata,configuration_origin:'polyLab bicrystal'});
       location.href=window.SFStage?.valid?SFStage.href('diffusion/index.html?handoff=1'):new URL('../diffusion/index.html?handoff=1',location.href).href;
     }else await exporter.download(kind,model,builtElement,options);
@@ -583,8 +587,16 @@ if(inherited?.drafts&&Array.isArray(inherited.drafts)){
  for(const entry of inherited.drafts)if(Array.isArray(entry)&&typeof entry[0]==='string'&&entry[1]?.values)drafts.set(entry[0],entry[1]);
  allowCustom.checked=!!inherited.allowCustom;
 }
-setParent(['FCC','BCC','HCP'].includes(inherited?.parent)?inherited.parent:'FCC');
+const projectHost=!inherited&&SFProjectChemistry.context()?SFProjectChemistry.initialHost(SFProjectChemistry.context().plan.elements,materials):null;
+setParent(['FCC','BCC','HCP'].includes(inherited?.parent)?inherited.parent:projectHost?.parent||'FCC',projectHost?.element);
+SFProjectChemistry.mountLab({apply(recipe){
+ if(!Array.from(el.options).some(o=>o.value===recipe.host))throw Error('Choose a compatible parent element and lattice in PolyLab before applying this preset.');
+ if(Object.keys(recipe.composition).some(e=>chemistry.interstitial.includes(e)))throw Error('Remove overlapping reserved interstitial species before applying this preset.');
+ markDraft();const changedHost=el.value!==recipe.host;el.value=recipe.host;chemistry.alloy=Object.fromEntries(Object.entries(recipe.composition).filter(([e])=>e!==recipe.host));
+ if(changedHost)el.onchange();else{renderChem();refreshElementTable();build();}
+}});
 if(inherited?.mode==='custom')setMode('custom');
+workspaceInitialized=true;
 if(research){
  const remember=()=>{try{saveDraft();localStorage.setItem(SFStage.draftKey()+':polylab',JSON.stringify({parent:activeParent,mode,allowCustom:allowCustom.checked,drafts:[...drafts]}))}catch(e){say('Could not save polyLab settings: '+e.message)}};
  remember();document.addEventListener('input',remember);document.addEventListener('change',remember);document.addEventListener('click',()=>queueMicrotask(remember));window.addEventListener('pagehide',remember);

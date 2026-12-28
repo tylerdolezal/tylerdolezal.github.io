@@ -23,6 +23,7 @@ function render(card,s,{typeName,refresh,update,manualBulk,atomCount,replicas}){
   ['guided','Knowledge-guided sweep','Predict Δμ for evenly spaced target compositions'],
   ['calibrate','Target composition','Adaptive calibration with independent confirmation']
  ])tile(tiles,o.mode===mode,title,desc,()=>chooseMode(mode),['probe','guided'].includes(mode)&&names.length!==1);
+ el('small',cal?'Initialization: the first replica uses the relaxed input configuration; remaining replicas are randomized toward the target composition.':guided?'Initialization: compatible knowledge-guided conditions can start replicas around predicted compositions. This is an initial guess, not an equilibrium constraint.':'Initialization: each replica starts from the supplied composition. The chemical potential controls subsequent transmutation, not a fixed target composition.');
  if(names.length!==1)el('small','Automatic discovery is currently binary only. Prescribed multicomponent vectors and calibration remain available.');
  const known=o.mode==='known',body=known?el('details',''):d;
  if(known){body.open=!!(o.temperatures||o.values||o.entry==='range');el('summary','Temperature / Δμ sweep (optional)',body)}

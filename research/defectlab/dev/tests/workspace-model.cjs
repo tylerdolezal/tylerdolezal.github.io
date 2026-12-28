@@ -24,7 +24,7 @@ M.validate(p);assert.equal(p.structures.length,0);
 M.addPreset(p,'Pure Fe',{Fe:100});M.addPotential(p,'Fe model','ACE / PACE','1',['Fe']);
 const a=await M.asset(p,{title:'Clean slab',data:new File([atomic()],'structure.data'),metadata:{count:2,composition:{Fe:2},geometry:'slab'},sites:{sites:[{id:'S1'}]}});
 p.structures.push(a.record);const i=M.addInvestigation(p,{title:'O adsorption',method:'Reservoir-coupled MC',structureId:a.record.id,potentialId:p.potentials[0].id});M.validate(p);
-assert.deepEqual(a.record.composition,{Fe:2});assert.equal(a.record.atomCount,2);assert.ok(M.compatibility(p,i).some(x=>x.includes('O')));
+assert.deepEqual(a.record.composition,{Fe:2});assert.equal(a.record.atomCount,2);assert.ok(M.compatibility(p,i).some(x=>x.includes('additional evolving species')));
 await M.verified(a.record,a.payload);
 await assert.rejects(M.verified(a.record,{...a.payload,data:new File([atomic('Ni')],'structure.data')}),/checksum/);
 await assert.rejects(M.verified(a.record,{...a.payload,sites:{sites:[]}}),/checksum/);

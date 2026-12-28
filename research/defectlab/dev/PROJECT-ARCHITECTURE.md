@@ -90,3 +90,11 @@ Set `CHROMIUM_PATH` if using a system executable; `SIMFORGE_TEST_URL` can point 
 - Exact metadata schema for potential versions and files, reusable initialization policies, analyses and resource compatibility. Model identities alone are not sufficient.
 - Solution to user study dependencies and branching without a rigid linear wizard.
 - Full build-from-project chemistry prepopulation, NEB path bundles, energy comparison project hooks, results lineage and Computational Methodology Report.
+
+## Phase 2: chemistry inheritance preview
+
+- Project chemical domain lists possible species; it does not populate atomic sites. Fresh Lab sessions suggest the first listed element with a known lattice prototype. Existing drafts take precedence. Presets are applied only on explicit request to substitutional sites, and do not add interstitials or set a reservoir.
+- All four Lab inputs use the project domain at transfer. The Designer includes the whole domain in potential discovery while retaining exact atom-type mappings. Project potential coverage is a declared compatibility check, not proof of potential file coverage or runtime suitability.
+- The Designer can explicitly declare an unpopulated element in a simple orthogonal atomic data file. Declaration appends a new type and mass, without changing coordinates, IDs, counts, site catalog, or MC permissions. Immutable original files are preserved; pinned structures accept only an exact replay of the recorded declaration chain. Files with additional sections are intentionally rejected by this action.
+- SGC UI documents the existing prescribed/probe, knowledge-guided and calibration initialization semantics. No runtime acceptance, sampling, thermodynamics, or compiler algorithms changed. Workspace execution packaging remains disabled.
+- Deterministic adsorption/void scans, local-neighbor decoration, reusable protocol templates, potential file identity, and production provenance binding remain subsequent work.

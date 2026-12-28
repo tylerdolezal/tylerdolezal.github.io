@@ -133,6 +133,7 @@ async function continueToDesigner(model,element,options){
   if(new URLSearchParams(location.search).has('qs'))throw Error('Open polyLab from Custom Build, not a guided Quick Start project.');
   if(!root.DLStore)throw Error('Shared project storage is unavailable. Download the data and JSON and import them in Simulation Designer.');
   const out=serialize(model,element,options);
+  await root.SFProjectChemistry?.checkData(new File([out.data],out.name+'.data'),out.metadata);
   if(root.SFEnergyHandoff?.active){
     await root.SFEnergyHandoff.receive({data:new File([out.data],out.name+'.data',{type:'text/plain'}),metadata:out.metadata,mcSiteManifest:options?.mcSiteManifest});
     location.href=root.SFEnergyHandoff.href('energy/index.html');return true;

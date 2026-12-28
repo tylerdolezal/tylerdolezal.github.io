@@ -313,7 +313,7 @@ $('next').onclick=async()=>{
   const p={schema_version:1,id:crypto.randomUUID(),data:new File([model.data()],'structure.data',{type:'text/plain'}),metadata:model.metadata};
   if(slabLab){const current=model,catalog=siteCatalog;const selected=await selectedAdsorptionCatalog(current,catalog);if(current!==model||catalog!==siteCatalog)throw Error('Slab changed; regenerate and transfer again.');const name=selected?'slablab-adsorption-sites.json':'';const old=await DLStore.get();Object.assign(p,{mcSiteManifest:selected,mcSiteManifestName:name,...(old?.draftDesign?{draftDesign:{...old.draftDesign,mcSiteManifest:selected,mcSiteManifestName:name}}:{})});}
   if(!slabLab){const old=await DLStore.get();Object.assign(p,{mcSiteManifest:null,mcSiteManifestName:'',...(old?.draftDesign?{draftDesign:{...old.draftDesign,mcSiteManifest:null,mcSiteManifestName:''}}:{})});}
-  await SF.transfer(p);location.href=SF.href('simulation');
+  await SFProjectChemistry.checkData(p.data,p.metadata);await SF.transfer(p);location.href=SF.href('simulation');
  }catch(e){alert(e.message)}
 };
 $('restoreLattice').onclick=()=>{updateReference(true);schedule()};
@@ -327,6 +327,15 @@ const former=SF.read('standard'),wasSlab=former?.fields?.some(f=>f.id==='mode'&&
 if(!SF.guided&&wasSlab&&!SF.read('slablab'))SF.write('slablab',former);
 const draft=SF.read(labKey);
 if(draft){$('parent').value=draft.parent;parentChange();$('prototype').value=draft.prototype;composition=draft.composition;ordered=draft.ordered;order=draft.order;interstitials=I?{oct:{...draft.interstitials?.oct},tet:{...draft.interstitials?.tet}}:{oct:{},tet:{}};compositionMode=draft.mode;balanceElement=draft.balance;chemistry();updateSurfaceOptions();for(const f of draft.fields??[]){if(!f.id||f.id==='mode')continue;const input=$(f.id);if(input){input.value=f.value;if(['checkbox','radio'].includes(input.type))input.checked=f.checked;}}schedule();}
+if(!draft&&SFProjectChemistry.context()){
+ const h=SFProjectChemistry.initialHost(SFProjectChemistry.context().plan.elements,PolyLabElements,$('parent').value);
+ if(h){$('parent').value=h.parent;composition={[h.element]:100};balanceElement=h.element;parentChange();}
+}
+SFProjectChemistry.mountLab({apply(recipe){
+ if($('prototype').value)throw Error('Select Random substitutional before applying a composition preset.');
+ if(recipe.composition[$('reservoirSpecies')?.value])throw Error('Remove the corresponding reserved insertion species before applying this host preset.');
+ composition={...recipe.composition};balanceElement=recipe.host;compositionMode='balance';chemistry();schedule();SF.pending();
+}});
 const draftValue=()=>({parent:$('parent').value,prototype:$('prototype').value,composition,ordered,order,...(I?{interstitials}:{}),mode:compositionMode,balance:balanceElement,fields:SF.fields().filter(f=>!['siteHeight','siteHeightSlider'].includes(f.id)&&!f.id.startsWith('interstitial-exact-'))});
 let lastDraft=JSON.stringify(draftValue());if(!draft){SF.write(labKey,draftValue());SF.pending();}
 if(!SF.guided)DLStore.get().then(active=>{if(active?.metadata?.geometry&&active.metadata.geometry!==(slabLab?'slab':'bulk')&&SF.read('lab')===labKey)SF.pending();}).catch(()=>{});
@@ -339,6 +348,7 @@ if(!SF.guided&&!slabLab){
  const b=document.createElement('button');b.type='button';b.id='crystallab-diffusion';b.textContent='Explore in diffusionLab';b.disabled=$('next').disabled||!model;$('next').after(b);
  b.onclick=async()=>{try{
   if(!model)throw Error('Generate a crystal before opening diffusionLab.');
+  await SFProjectChemistry.checkData(new File([model.data()],'structure.data'),model.metadata);
   await DLStore.putDiffusion({data:new File([model.data()],'structure.data',{type:'text/plain'}),metadata:model.metadata,configuration_origin:'crystalLab configuration'});
   location.href=SF.href('diffusion')+(SFStage.valid?'&':'?')+'handoff=1';
  }catch(e){alert(e.message);}};
