@@ -56,12 +56,15 @@ function mount(host,{label='Select elements',onPick,id,describedBy,symbols=root.
  };
  if(state.left)wrapper.scrollLeft=state.left;
  function refresh(stateFor,{centerOn}={}){
+  const domain=root.SFStage?.workspace&&root.SFStage?.valid?root.SFStage.get()?.plan?.elements:[];
   for(const [symbol,button] of buttons){
    const s=stateFor(symbol)??{};
    button.disabled=!!s.disabled;
    button.setAttribute('aria-pressed',String(!!s.selected));
    button.dataset.phase=s.phase??'';
-   button.title=s.title??'';
+   const suggested=Array.isArray(domain)&&domain.includes(symbol);
+   button.style.boxShadow=suggested&&!s.selected&&!s.disabled?'inset 0 -3px #388878':'';
+   button.title=[s.title,suggested?'Project chemical domain':''].filter(Boolean).join(' · ');
    if(s.title)button.setAttribute('aria-description',s.title);else button.removeAttribute('aria-description');
    if(s.selected&&s.color)button.style.setProperty('--sf-element-selected',s.color);
    else button.style.removeProperty('--sf-element-selected');

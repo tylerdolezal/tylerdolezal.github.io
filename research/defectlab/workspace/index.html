@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>simsForge | Research workspace</title><link rel="icon" href="../brand-mark.svg"><link rel="stylesheet" href="../brand.css"><link rel="stylesheet" href="../periodic-table.css"><link rel="stylesheet" href="style.css">
+<script defer src="../project-stage.js?v=workspace1"></script><script defer src="../project-store.js?v=workspace1"></script><script defer src="../periodic-table.js?v=workspace1"></script><script defer src="model.js"></script><script defer src="store.js"></script><script defer src="view.js"></script></head>
+<body><header><div class="top"><a class="sf-brand" href="../index.html">simsForge</a><nav><a href="../custom/index.html">Standalone Labs</a><a href="../projects/index.html">Existing projects</a><a href="../knowledge/index.html">Knowledge Library</a></nav></div></header>
+<main>
+<div class="notice"><strong>Development preview</strong><span>Project design and structure reuse are enabled. Production job exports remain in the existing workflows.</span></div>
+<div id="message" role="status" aria-live="polite" hidden></div>
+<section id="home">
+<div class="heading"><div><h1>Research projects</h1><p>Define your scientific context once.</p></div><div class="actions"><button id="import-project" class="secondary">Import workspace</button><button id="new-project">+ New project</button><input id="import-file" type="file" accept=".json,application/json" hidden></div></div>
+<div id="project-list" class="cards"></div>
+</section>
+<section id="workspace" hidden>
+<button class="link" id="back">← All projects</button>
+<div class="heading"><div><h1 id="title"></h1><p id="objective"></p><div id="context" class="chips"></div></div><div class="actions"><button class="secondary" id="edit">Project settings</button><button class="secondary" id="export-project">Export workspace</button></div></div>
+<div class="layout"><aside id="tabs" aria-label="Workspace sections"></aside><section id="panel" aria-live="polite"></section></div>
+</section>
+<section id="editor" class="editor" hidden><div class="heading"><h2 id="editor-title"></h2><button class="link" id="cancel">Cancel</button></div><form id="form"></form></section>
+<p class="footnote">Workspace records and structure payloads are saved in this browser. Export a portable workspace bundle to back up the scientific context, references and saved structures. Active Lab/Designer drafts and executable packages are not included in this first preview.</p>
+</main><footer>simsForge · Design · Simulate · Discover</footer></body></html>
