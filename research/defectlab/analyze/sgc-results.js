@@ -1,7 +1,7 @@
 /* SGC fixed-chemical-potential and adaptive calibration results. No simulation code. */
 (function(root){
 'use strict';
-const R=root.SFReplicaResults,C=root.SFCustomResults;
+const R=root.SFReplicaResults,C=root.SFCustomResults,I=root.SFSGCStudy??(typeof module!=='undefined'?require('../src/sgc-study.js'):null);
 const known=k=>['sgc_transmute','hybrid_c_sgc'].includes(k);
 const path=f=>f.webkitRelativePath||f.resultsRelativePath||f.name;
 const dir=p=>p.slice(0,p.lastIndexOf('/')+1);
@@ -147,8 +147,19 @@ function conditionDiagnostics(d){
  }
  return diagnostics;
 }
+function studyIntent(set,c,study,metadata){
+ const stage=metadata?.design?.protocol?.find(s=>String(s.id).padStart(3,'0')===String(set.stage).padStart(3,'0'))??metadata?.design?.protocol?.find(s=>known(s.kind));
+ return I.intentFor({mode:set.mode,explicit:[c?.study_intent,set.manifest?.study_intent,study?.study_intent,metadata?.study_intent],discoveryMode:set.manifest?.discovery_mode,discovery:c?.discovery??study?.discovery,workflow:set.manifest?.workflow,stage,conditions:set.conditions??[]});
+}
+function conditionHealth(q,mode){
+ const failed=q.healthFailed===true||['failed','invalid','sampling_failed','Invalid','Incompatible'].includes(q.status);
+ const healthy=!failed&&(mode==='known'?q.status==='verified'&&q.expected>0&&q.diagnostics?.length===q.expected&&q.diagnostics.every(d=>d.pass):q.certified===true);
+ const text=failed?'Execution or validation failure':healthy?(mode==='known'?'Late-window screen passed; equilibrium unproven':q.raw?.statistical_policy==='simsforge.sgc-correlated-sampling.v1'?'Calibration confirmed':'Legacy calibration confirmed under original criteria; correlation unresolved'):'Equilibration uncertain or incomplete';
+ return {failed,healthy,text,color:failed?'#b84d48':healthy?'#478568':'#b58a38'};
+}
 async function readKnown(set,c){
  const {index,folders,stage}=set,study=c.study??await json(index.get(c.base+'research-study.json')),plan=study?.protocol?.find(s=>String(s.id)===String(stage)),system={...study?.system,typeMap:study?.system?.typeMap??{}};
+ const metadata=await json(index.get(c.base+'metadata.json')),study_intent=studyIntent(set,c,study,metadata);
  const initialization=c.initialization??study?.initialization??null;
  if(c.initialization&&study?.initialization)check(JSON.stringify(c.initialization)===JSON.stringify(study.initialization),'Initialization manifests disagree.');
  const entries=new Map(),ids=study?.replicas??Array.from({length:c.replicaCount??0},(_,i)=>({id:'R'+String(i+1).padStart(2,'0')}));
@@ -197,7 +208,7 @@ async function readKnown(set,c){
  const counts=new Map();for(const r of rows.filter(r=>r.eligible)){const s=r.result.summary.seed;counts.set(s,(counts.get(s)??0)+1);}
  for(const r of rows.filter(r=>r.eligible))if(counts.get(r.result.summary.seed)>1){r.eligible=false;r.status='Duplicate seed';r.note='Not an independent replica.';}
  const valid=rows.filter(r=>r.eligible),s=valid[0]?.result.summary??rows.find(r=>r.result)?.result.summary;
- return {mode:'known',c,rows,valid,s,system,stage,base:c.base,study,initialization,initial_relaxation:valid[0]?.relaxation??null,discovery:c.discovery?.method==='dilute_energy_probe'?valid[0]?.discovery??null:c.discovery??null,metadata:await json(index.get(c.base+'metadata.json'))};
+ return {mode:'known',c,rows,valid,s,system,stage,base:c.base,study,initialization,initial_relaxation:valid[0]?.relaxation??null,discovery:c.discovery?.method==='dilute_energy_probe'?valid[0]?.discovery??null:c.discovery??null,metadata,study_intent};
 }
 async function readCalibration(set,c){
  const {index}=set,base=c.calDir??c.base+'calibration/';
@@ -209,17 +220,17 @@ async function readCalibration(set,c){
    if(records.length){
     const sampled=records.filter(q=>q.status==='sampled').sort((a,b)=>Number(b.qualified)-Number(a.qualified)||a.max_error_with_uncertainty-b.max_error_with_uncertainty);
     const best=sampled[0]??null,partial={...config,schema:'simsforge.sgc-calibration.v1',status:'budget_exhausted',reason:'Partial iteration trace; final report not imported. No calibrated chemical potentials are certified.',iterations:records.length,records,best_candidate:best,delta_mu_eV:null,candidate_delta_mu_eV:best?.delta_mu_eV??null,required_confirmations:config.required_confirmations??2};
-    return {mode:'calibrate',c,base,status:status?.status==='failed'?'failed':'partial',raw:partial,result:C.calibration(partial),config,certified:false};
+    return {mode:'calibrate',study_intent:'calibration',c,base,status:status?.status==='failed'?'failed':'partial',raw:partial,result:C.calibration(partial),config,certified:false};
    }
   }
-  return {mode:'calibrate',c,base,status:status?.status==='failed'?'failed':'missing',note:status?.error??'No final calibration report imported.',config};
+  return {mode:'calibrate',study_intent:'calibration',c,base,status:status?.status==='failed'?'failed':'missing',note:status?.error??'No final calibration report imported.',config};
  }
  const result=C.calibration(raw);
  check((c.temperature_K==null||near(raw.temperature_K,c.temperature_K))&&(!c.target_fractions||same(c.target_fractions,raw.target_fractions)),'Calibration report differs from condition metadata.');
  if(status){check(status.id===c.id&&['converged','unconverged','failed'].includes(status.status),'Calibration status identity mismatch.');check((status.status==='converged')===(raw.status==='converged')&&(status.returnCode===0)===(raw.status==='converged'),'Calibration report and job status disagree.');}
- return {mode:'calibrate',c,base,status:raw.status,raw,result,config,certified:raw.status==='converged'};
+ return {mode:'calibrate',study_intent:'calibration',c,base,status:raw.status,raw,result,config,certified:raw.status==='converged'};
 }
-async function read(set,c){try{return set.mode==='known'?await readKnown(set,c):await readCalibration(set,c);}catch(e){return {mode:set.mode,c,status:'invalid',note:e.message};}}
+async function read(set,c){try{return set.mode==='known'?await readKnown(set,c):await readCalibration(set,c);}catch(e){return {mode:set.mode,study_intent:studyIntent(set,c),c,status:'invalid',note:e.message};}}
 async function sampling(set,d,iteration){
  const rec=d.raw.records[iteration-1],prefix='iteration-'+String(iteration).padStart(3,'0'),folder=rec.sampling_folder??(set.index.has(d.base+prefix+'-full/sampling.json')?prefix+'-full':prefix);
  check(folder===prefix||folder===prefix+'-full','Invalid sampling folder provenance.');
@@ -250,7 +261,7 @@ async function correlatedSummary(d){
  if(rows.some(r=>r.result.n<2))return {schema:'simsforge.sgc-correlated-sampling.v1',window:'final_half_post_attempts',reliable:false,reason:'Insufficient retained observations.'};
  const chains=rows.map(r=>{const q=r.result,start=Math.floor(q.n/2)+1;return {id:r.id,seed:q.summary.seed,arrays:types.map(t=>Float64Array.from({length:q.n-start+1},(_,i)=>q.compAt(t,start+i)/100))};});
  return new Promise(resolve=>{
-  let worker;try{worker=new Worker('statistics-worker.js?v=2');}catch(e){resolve(null);return;}
+  let worker;try{worker=new Worker('statistics-worker.js?v=4');}catch(e){resolve(null);return;}
   const finish=v=>{clearTimeout(timer);worker.terminate();resolve(v);};
   const timer=setTimeout(()=>finish(null),120000);
   worker.onerror=()=>finish(null);worker.onmessage=({data})=>finish(data.error?null:data);
@@ -258,10 +269,10 @@ async function correlatedSummary(d){
  });
 }
 function summarize(d){
- if(d.mode==='calibrate')return {id:d.c.id,status:d.status,certified:!!d.certified,temperature:d.c.temperature_K??d.raw?.temperature_K,target:d.c.target_fractions??d.raw?.target_fractions,raw:d.raw,note:d.note};
+ if(d.mode==='calibrate')return {id:d.c.id,study_intent:'calibration',status:d.status,certified:!!d.certified,temperature:d.c.temperature_K??d.raw?.temperature_K,target:d.c.target_fractions??d.raw?.target_fractions,raw:d.raw,note:d.note};
  const v=d.valid??[],s=d.s;
- return {id:d.c.id,status:d.status??(v.length===d.rows.length?'verified':v.length?'partial':d.rows.some(r=>r.status==='Invalid'||r.status==='failed')?'failed':'missing'),verified:v.length,expected:d.rows?.length??d.c.replicaCount??0,temperature:s?.temperature_K??d.c.temperature_K,mu:s?.delta_mu_eV??d.c.delta_mu_eV,reference:s?.reference_type??null,types:s?.active_types??[],labels:d.system?.typeMap??{},composition:Object.fromEntries((s?.active_types??[]).map(t=>[t,stats(v.map(r=>r.result.late(x=>r.result.compAt(t,x))))])),potential:stats(v.map(r=>r.result.late(x=>r.result.potential[x]/s.atom_count))),diagnostics:conditionDiagnostics(d),discovery:d.discovery??undefined,note:d.note};
+ return {id:d.c.id,study_intent:d.study_intent,status:d.status??(v.length===d.rows.length?'verified':v.length?'partial':d.rows.some(r=>r.status==='Invalid'||r.status==='failed')?'failed':'missing'),verified:v.length,expected:d.rows?.length??d.c.replicaCount??0,temperature:s?.temperature_K??d.c.temperature_K,mu:s?.delta_mu_eV??d.c.delta_mu_eV,reference:s?.reference_type??null,types:s?.active_types??[],labels:d.system?.typeMap??{},composition:Object.fromEntries((s?.active_types??[]).map(t=>[t,stats(v.map(r=>r.result.late(x=>r.result.compAt(t,x))))])),potential:stats(v.map(r=>r.result.late(x=>r.result.potential[x]/s.atom_count))),diagnostics:conditionDiagnostics(d),discovery:d.discovery??undefined,note:d.note};
 }
-const api={discover,read,parse,sampling,summarize,correlatedSummary,stats,label,conditionDiagnostics,validateInitialization};
+const api={discover,read,parse,sampling,summarize,correlatedSummary,stats,label,conditionDiagnostics,validateInitialization,studyIntent,conditionHealth,intentLabel:I.intentLabel};
 root.SFSGCResults=api;if(typeof module!=='undefined')module.exports=api;
 })(globalThis);

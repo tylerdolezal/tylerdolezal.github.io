@@ -15,7 +15,15 @@ function sweepBasis(q){
  const s=q.summary;
  if(!s||q.occupancy||q.families?.gcmc)return null;
  if(['sgc_transmute','hybrid_c_sgc'].includes(s.kind)&&Number.isSafeInteger(s.active_atom_count)&&s.active_atom_count>0)return {count:s.active_atom_count,label:'active substitutional sites'};
- if(s.kind==='canonical_swap'&&Number.isSafeInteger(s.atom_count)&&s.atom_count>0)return {count:s.atom_count,label:'fixed total atoms (nominal sweep)'};
+ if(s.kind==='canonical_swap'&&Number.isSafeInteger(s.atom_count)&&s.atom_count>0){
+  if(s.site_permissions?.oct?.length||s.site_permissions?.tet?.length||s.site_canonical&&!s.site_permissions)return null;
+  const types=s.site_permissions?.host??s.swap_types,pop=s.type_populations_initial;
+  if(Array.isArray(types)&&types.length>=2&&pop&&Object.values(pop).reduce((a,b)=>a+b,0)===s.atom_count){
+   const count=types.reduce((a,t)=>a+(pop[t]??0),0);
+   if(Number.isSafeInteger(count)&&count>0)return {count,label:'participating substitutional sites'};
+  }
+  return {count:s.atom_count,label:'fixed total atoms (nominal sweep)'};
+ }
  return null;
 }
 function mc(into,rows){
@@ -38,7 +46,7 @@ function populationCovariance(into,rows){
   const chains=rows.map(r=>{const q=r.result,start=Math.floor(q.n*Number(cut.value)/100)+1,n=q.n-start+1;let j=0;
    const arrays=types.map(t=>Float64Array.from({length:n},(_,i)=>q.countAt(t,start+i)));
    if(gc)arrays.push(Float64Array.from({length:n},(_,i)=>{const x=start+i;while(j+1<q.occupancy.length&&q.occupancy[j+1].x<=x)j++;return q.occupancy[j].y;}));return {id:r.id,arrays};});
-  try{active=new Worker('statistics-worker.js?v=3');}catch(e){out.append(make('p',e.message,'ra-warning'));return;}
+  try{active=new Worker('statistics-worker.js?v=4');}catch(e){out.append(make('p',e.message,'ra-warning'));return;}
   run.disabled=true;const discard=Number(cut.value);cut.disabled=true;
   active.onerror=e=>{active?.terminate();active=null;run.disabled=cut.disabled=false;out.append(make('p',e.message||'Worker failed.','ra-warning'));};
   active.onmessage=({data:d})=>{active?.terminate();active=null;run.disabled=cut.disabled=false;if(!host.isConnected)return;if(d.error){out.append(make('p',d.error,'ra-warning'));return;}
@@ -64,7 +72,7 @@ function mount(into,options,source,config){
   if(!cut.checkValidity()||cut.value==='')return;reset();let chains,gen=++token;
   try{chains=source(obs.s.value,suggest?0:Number(cut.value));if(!chains.length)throw Error('No eligible observations.');if(chains.reduce((n,c)=>n+c.values.length,0)>8000000)throw Error('Retained histories exceed memory budget. Increase discard or select one replica.');if(chains.some(c=>!(c.stride>0)))throw Error('Irregular or missing sample cadence; correlation estimates withheld.');}
   catch(e){status.textContent=e.message;return;}
-  try{worker=new Worker('statistics-worker.js?v=3');}catch(e){status.textContent=e.message;return;}
+  try{worker=new Worker('statistics-worker.js?v=4');}catch(e){status.textContent=e.message;return;}
   run.disabled=advice.disabled=true;cancel.hidden=false;status.textContent='Calculating from retained samples…';
   worker.onerror=e=>{if(gen!==token)return;worker?.terminate();worker=null;run.disabled=advice.disabled=false;cancel.hidden=true;status.textContent=e.message||'Worker failed.';};
   const metadata=chains.map(({id,seed,stage,first,stride,sweep,values})=>({id,seed,stage,first,stride,sweep,n:values.length}));

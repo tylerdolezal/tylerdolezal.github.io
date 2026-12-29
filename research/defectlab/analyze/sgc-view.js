@@ -23,8 +23,8 @@ function overlay(rows,fn,title,unit,name,note,options={}){
 }
 function knownPanel(d,into){
  const {rows,valid,s,system,c}=d,tag=c.id,failed=rows.some(r=>failStatus(r.status)||r.status==='Invalid'||r.status==='Incompatible'),complete=valid.length===rows.length;
- const diagnostics=S.conditionDiagnostics(d),stationary=complete&&diagnostics.every(v=>v.pass),correlated=d.correlatedEvidence?.reliable===true;
- const health=tile('Simulation Statistics & Health',valid.length+' / '+rows.length+' verified · '+(failed?'Execution or validation failure':complete?(stationary&&correlated?'Sampling screens passed; equilibrium unproven':stationary?'Late-window screen passed; correlation unresolved':'Equilibration uncertain'):'Incomplete or unverified'),'♥',failed?'#b84d48':stationary&&correlated?'#478568':'#b58a38');
+ const diagnostics=S.conditionDiagnostics(d),rating=S.conditionHealth({status:complete?'verified':'partial',expected:rows.length,diagnostics,healthFailed:failed},'known');
+ const health=tile('Simulation Statistics & Health',valid.length+' / '+rows.length+' verified · '+rating.text,'♥',rating.color);
  into.append(health.d);
  const h=health.body;
  if(!s){h.append(table(['Replica','Status','Note'],rows.map(r=>[r.id,r.status,r.note])));return;}
@@ -40,7 +40,7 @@ function knownPanel(d,into){
  table(['Replica','Status','Seed','Attempts','SGC accepted (%)','Swap accepted (%)','Final Y (eV/atom)','MPI ranks','Wall time','Notes'],rows.map(r=>{const q=r.result;return [r.id,r.status,q?.summary.seed??'—',q?.n??'—',q?fmt(q.acceptance('sgc',q.n,q.n)):'—',q?.families.canonical?fmt(q.acceptance('canonical',q.n,q.n)):'—',q?fmt(q.potential[q.n]/s.atom_count,8):'—',q?.summary.mpi_ranks??'—',q?fmt(q.summary.wall_seconds)+' s':'—',r.note];})));
  window.SFStatisticsView.mc(h,valid);
  const ev=d.correlatedEvidence;
- if(ev?.diagnostics)h.append(heading('Production correlation screen','Final-half attempted states for each species; used for Knowledge Library evidence, not a proof of equilibrium.'),table(['Species','Minimum chain ESS','Rank / folded R̂','Correlated MCSE (pp)','Sampling screen'],active.map(t=>{const v=ev.diagnostics[t];return [lab(t),fmt(v?.min_ess),fmt(v?.rhat),fmt(v?.correlated_standard_error==null?null:100*v.correlated_standard_error),v?.reliable?'Passed':'Unresolved'];})));
+ if(ev?.diagnostics)h.append(heading('Production correlation screen','Final-half attempted states for each species; advisory for fixed Δμ sampling and retained as Knowledge Library evidence. Judge precision against your objective; the heart rating is independent. Unresolved diagnostics do not establish equilibrium.'),table(['Species','Minimum chain ESS','Rank / folded R̂','Correlated MCSE (pp)','Sampling screen'],active.map(t=>{const v=ev.diagnostics[t];return [lab(t),fmt(v?.min_ess),fmt(v?.rhat),fmt(v?.correlated_standard_error==null?null:100*v.correlated_standard_error),v?.reliable?'Passed':'Unresolved (advisory)'];})));
  if(ev?.susceptibility_fraction_per_eV){const q=ev.susceptibility_fraction_per_eV;h.append(heading('Chemical susceptibility','Within-replica composition covariance × N/(kBT), relative to the reference species. Conditional fluctuation response; '+(q.sampling_screen_pass?'sampling screen passed.':'sampling unresolved; descriptive only.')),table(['Species',...q.types.map(lab)],q.matrix.map((v,i)=>[lab(q.types[i]),...v.map(x=>fmt(x,6))])));}
 
  if(d.initialization)h.append(heading('Target-centered initialization','Independent randomized labels on one relaxed cell. Late composition means must also agree within 1 percentage point across replicas for the stationarity screen.'),
@@ -70,7 +70,7 @@ function knownPanel(d,into){
 }
 function calibrationPanel(set,d,into,alive){
  const {result:r,raw,c}=d,tag=c.id;
- const health=tile('Simulation Statistics & Health',statusText(d.status)+(d.certified?(r?.correlated?' · Calibration confirmed':' · Legacy confirmation; correlation unresolved'):' · No certified Δμ'), '♥',d.certified&&r?.correlated?'#478568':failStatus(d.status)?'#b84d48':'#b58a38');
+ const rating=S.conditionHealth(d,'calibrate'),health=tile('Simulation Statistics & Health',statusText(d.status)+(d.certified?' · '+rating.text:' · No certified Δμ'), '♥',rating.color);
  into.append(health.d);
  health.body.append(make('p',r?.correlated?'Correlation-aware calibration: each species must pass effective sample and replica agreement screens before a chemical-potential update or independent confirmation.':'Legacy calibration: original block-based result; correlation-aware confirmation is not established.','ra-muted'));
  if(!r){health.body.append(make('p',d.note??'No final calibration report available.','warn'));return;}
@@ -181,7 +181,7 @@ async function exportData(set,list,active,container,progress,alive){
  }
  csv(files,set.mode==='known'?'replica_late_statistics.csv':'calibrated_chemical_potentials.csv',set.mode==='known'?['condition','replica','temperature_K','atom_type','delta_mu_eV','late_mean_active_at_pct','final_active_at_pct','late_mean_Y_eV_per_atom','sgc_acceptance_pct','seed']:['condition','temperature_K','atom_type','species','target_fraction','achieved_fraction','calibrated_delta_mu_eV','confirmed_iteration'],overviewRows);
  if(set.manifest?.workflow?.schema==='simsforge.workflow.v1')put(files,'workflow.json',set.manifest.workflow);
- put(files,'analysis_manifest.json',{version:'0.19.8',mode:set.mode,selectedCondition:active,statistics:'Equal-weight independent replica averages; sample SD; final 50% of known Δμ attempts',chemicalPotential:'Y = U − Σ Δμᵢ Nᵢ; normalized by total atom count; composition normalized by active sites',calibration:'Only certified outputs in calibrated_chemical_potentials.csv; report uncertainty is not replica SD',figures:'Current dashboard figures and already-calculated CSRO only; original snapshots remain in the results folder.',files:[...files.keys(),'analysis_manifest.json']});
+ put(files,'analysis_manifest.json',{version:'0.19.8',mode:set.mode,study_intents:[...new Set(list.map(q=>q.study_intent).filter(Boolean))],selectedCondition:active,statistics:'Equal-weight independent replica averages; sample SD; final 50% of known Δμ attempts',chemicalPotential:'Y = U − Σ Δμᵢ Nᵢ; normalized by total atom count; composition normalized by active sites',calibration:'Only certified outputs in calibrated_chemical_potentials.csv; report uncertainty is not replica SD',figures:'Current dashboard figures and already-calculated CSRO only; original snapshots remain in the results folder.',files:[...files.keys(),'analysis_manifest.json']});
  const blob=await zipFiles(files),url=URL.createObjectURL(blob),a=make('a');a.href=url;a.download='simsForge_SGC_analysis.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 async function render(set,into,alive){
@@ -201,11 +201,12 @@ async function render(set,into,alive){
  for(const [i,c] of set.conditions.entries()){
   const d=await S.read(set,c);if(!alive())return;
   if(d.mode==='known'&&d.valid?.length){d.correlatedEvidence=await S.correlatedSummary(d);if(!alive())return;evidence.set(c.id,d.correlatedEvidence);}
-  const summary=S.summarize(d);summary.correlationPassed=d.correlatedEvidence?.reliable===true;summary.healthFailed=d.rows?.some(r=>failStatus(r.status)||r.status==='Invalid'||r.status==='Incompatible')??false;list.push(summary);if(i===0)first=d;
+  const summary=S.summarize(d);summary.healthFailed=d.rows?.some(r=>failStatus(r.status)||r.status==='Invalid'||r.status==='Incompatible')??false;list.push(summary);if(i===0)first=d;
   const K=window.SFKnowledge;if(K)K.saveQuiet(d.mode==='calibrate'?K.calibration(d):K.known(d,summary));
   progress.textContent='Checked '+(i+1)+' / '+set.conditions.length+' conditions.';
  }
  if(!alive())return;
+ const intents=[...new Set(list.map(q=>q.study_intent).filter(Boolean))];if(intents.length===1)top.querySelector('h3').textContent=S.intentLabel(intents[0]);
  const ok=list.filter(q=>set.mode==='known'?q.status==='verified':q.certified).length;
  progress.textContent=ok+' / '+list.length+(set.mode==='known'?' conditions fully verified':' calibrations confirmed')+'.';
  if(continuation)continuation.textContent=workflow.phase==='discovery'?(ok===list.length?'Discovery execution verified. Review stationarity and the measured composition range before using Explore a composition window in Simulation Designer. Compatible observations can guide, but do not certify, the next sweep.':'Discovery incomplete or failed. Review available conditions before attempting targeted exploration.'): 'Compare the achieved compositions against their targets. Predictions are exploratory; execution verification alone does not establish equilibrium.';
@@ -222,10 +223,8 @@ async function render(set,into,alive){
  }
  list.forEach((q,i)=>{
   const b=make('button',null,'sgc-condition');b.type='button';b.setAttribute('aria-pressed','false');const label=make('span',q.id+' · '+fmt(q.temperature)+' K','sgc-condition-title'),summary=make('small',set.mode==='known'?mapText(q.mu,q.labels,q.reference):targets(q.target,q.raw?.element_by_type)),state=make('span',(set.mode==='known'&&q.verified!=null?q.verified+'/'+q.expected+' · ':'')+statusText(q.status),'sgc-state '+(failStatus(q.status)?'bad':(q.status==='verified'||q.certified)?'good':'pending'));
-  const failed=failStatus(q.status)||q.healthFailed===true;
-  const healthy=set.mode==='known'?q.status==='verified'&&q.diagnostics?.length===q.expected&&q.expected>0&&q.diagnostics.every(d=>d.pass)&&q.correlationPassed:q.certified===true&&q.raw?.statistical_policy==='simsforge.sgc-correlated-sampling.v1';
-  const healthText=failed?'Execution or validation failure':healthy?(set.mode==='known'?'Stationarity criteria satisfied':'Calibration confirmed'):'Equilibration uncertain or incomplete';
-  const heart=document.createElementNS('http://www.w3.org/2000/svg','svg');heart.setAttribute('viewBox','0 0 24 24');heart.style.cssText='position:absolute;right:12px;top:10px;width:19px;height:19px;color:'+(failed?'#b84d48':healthy?'#478568':'#b58a38');const shape=document.createElementNS('http://www.w3.org/2000/svg','path');shape.setAttribute('d','M12 21C10.8 21 2 14.7 2 8.8C2 2.7 8.8 1.6 12 6.2C15.2 1.6 22 2.7 22 8.8C22 14.7 13.2 21 12 21Z');shape.setAttribute('fill','currentColor');heart.append(shape);const tip=document.createElementNS('http://www.w3.org/2000/svg','title');tip.textContent=healthText;heart.append(tip);heart.setAttribute('role','img');heart.setAttribute('aria-label',healthText);
+  const rating=S.conditionHealth(q,set.mode),healthText=rating.text;
+  const heart=document.createElementNS('http://www.w3.org/2000/svg','svg');heart.setAttribute('viewBox','0 0 24 24');heart.style.cssText='position:absolute;right:12px;top:10px;width:19px;height:19px;color:'+rating.color;const shape=document.createElementNS('http://www.w3.org/2000/svg','path');shape.setAttribute('d','M12 21C10.8 21 2 14.7 2 8.8C2 2.7 8.8 1.6 12 6.2C15.2 1.6 22 2.7 22 8.8C22 14.7 13.2 21 12 21Z');shape.setAttribute('fill','currentColor');heart.append(shape);const tip=document.createElementNS('http://www.w3.org/2000/svg','title');tip.textContent=healthText;heart.append(tip);heart.setAttribute('role','img');heart.setAttribute('aria-label',healthText);
   b.style.position='relative';label.style.paddingRight='24px';b.append(label,summary,state,heart);b.onclick=()=>choose(i);opts.push(b);cards.append(b);
  });
  const exportStatus=make('p','','ra-muted'),download=button('Download analysis ZIP',async()=>{download.disabled=true;try{await exportData(set,list,active,shell,exportStatus,alive);exportStatus.textContent='Archive prepared.';}catch(e){exportStatus.textContent='Export failed: '+e.message;}finally{download.disabled=false;}},true);

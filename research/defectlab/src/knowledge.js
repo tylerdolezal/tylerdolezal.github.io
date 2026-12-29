@@ -105,9 +105,9 @@ function candidates(records,identity,condition,minLevel=1){
  // scientific observations. Don't count the old and upgraded records twice.
  const distinct=new Map();
  for(const m of matches){
-  const {id,observations,...rest}=m.record,{late_replica_compositions,correlated_sampling,...original}=observations;
+  const {id,observations,...rest}=m.record,{late_replica_compositions,correlated_sampling,study_intent,...original}=observations;
   const k=canonical({...rest,observations:original});
-  if(!distinct.has(k)||m.sourceLevel>distinct.get(k).sourceLevel||m.sourceLevel===distinct.get(k).sourceLevel&&(correlated_sampling&&!distinct.get(k).record.observations.correlated_sampling||late_replica_compositions&&!distinct.get(k).record.observations.late_replica_compositions))distinct.set(k,m);
+  if(!distinct.has(k)||m.sourceLevel>distinct.get(k).sourceLevel||m.sourceLevel===distinct.get(k).sourceLevel&&(correlated_sampling&&!distinct.get(k).record.observations.correlated_sampling||late_replica_compositions&&!distinct.get(k).record.observations.late_replica_compositions||study_intent&&!distinct.get(k).record.observations.study_intent&&(!distinct.get(k).record.observations.correlated_sampling||correlated_sampling)&&(!distinct.get(k).record.observations.late_replica_compositions||late_replica_compositions)))distinct.set(k,m);
  }
  return [...distinct.values()];
 }
@@ -158,11 +158,11 @@ async function calibration(d){
  if(!d.certified||!d.raw)return null;const r=d.raw;
  const m=model(r.energy_model,r.input_sha256);
  return record('sgc_calibration',{quality:'composition_confirmed',model:m,system:system({typeMap:r.element_by_type,atomCount:r.active_atom_count,geometry:r.configuration?.geometry??(r.calibration_type?'bulk':null),parent:r.configuration?.parent,latticeParameterA:r.configuration?.lattice_parameter,boundary:r.cell?.pbc}),
-  observations:{...(d.result?.correlated?{correlated_sampling:{schema:correlationPolicy,confirmations:r.records.slice(-r.required_confirmations).map(q=>({schema:correlationPolicy,reliable:q.sampling_reliable,seeds:q.replica_seeds,diagnostics:q.sampling_diagnostics})),susceptibility_fraction_per_eV:r.best_candidate.susceptibility_fraction_per_eV??null}}:{}),temperature_K:r.temperature_K,reference_type:r.reference_type,target_fractions:r.target_fractions,delta_mu_eV:r.delta_mu_eV,mean_fractions:r.best_candidate.mean_fractions,uncertainty_half_width:r.best_candidate.uncertainty_half_width,composition_tolerance:r.composition_tolerance,relaxation_status:r.initial_relaxation?.status??null,initial_relaxation:r.initial_relaxation??null,calibration_type:r.calibration_type??null,confirmations:r.best_candidate.confirmation_count,move_families:r.move_families??[],lammps_version:r.cell?.lammps_version??null,source:{seed:d.config?.sampling?.seed??null,records:r.records.map(q=>({iteration:q.iteration,delta_mu_eV:q.delta_mu_eV,mean_fractions:q.mean_fractions??null,score:q.max_error_with_uncertainty??null}))}}});
+  observations:{study_intent:'calibration',...(d.result?.correlated?{correlated_sampling:{schema:correlationPolicy,confirmations:r.records.slice(-r.required_confirmations).map(q=>({schema:correlationPolicy,reliable:q.sampling_reliable,seeds:q.replica_seeds,diagnostics:q.sampling_diagnostics})),susceptibility_fraction_per_eV:r.best_candidate.susceptibility_fraction_per_eV??null}}:{}),temperature_K:r.temperature_K,reference_type:r.reference_type,target_fractions:r.target_fractions,delta_mu_eV:r.delta_mu_eV,mean_fractions:r.best_candidate.mean_fractions,uncertainty_half_width:r.best_candidate.uncertainty_half_width,composition_tolerance:r.composition_tolerance,relaxation_status:r.initial_relaxation?.status??null,initial_relaxation:r.initial_relaxation??null,calibration_type:r.calibration_type??null,confirmations:r.best_candidate.confirmation_count,move_families:r.move_families??[],lammps_version:r.cell?.lammps_version??null,source:{seed:d.config?.sampling?.seed??null,records:r.records.map(q=>({iteration:q.iteration,delta_mu_eV:q.delta_mu_eV,mean_fractions:q.mean_fractions??null,score:q.max_error_with_uncertainty??null}))}}});
 }
 async function known(d,q,meta){
  if(!d.valid?.length)return null;
- return record('sgc_known',{quality:q.status==='verified'&&q.diagnostics.every(x=>x.pass)?'stationarity_screen_pass':'execution_verified_only',model:model(d.study?.energy_model??fromMeta(meta??d.metadata)),system:system(d.system),observations:{...(d.correlatedEvidence?{correlated_sampling:d.correlatedEvidence}:{}),temperature_K:q.temperature,reference_type:q.reference,delta_mu_eV:q.mu,...(d.discovery?{discovery:d.discovery}:{}),...(d.initialization?{composition_initialization:d.initialization,initialization_reports:d.valid.map(r=>r.result.summary.composition_initialization),move_budgets:d.valid.map(r=>{const q=r.result;return {id:r.id,sgc_attempts:q.families.sgc.attempts[q.n],canonical_attempts:q.families.canonical?.attempts[q.n]??0,active_atom_count:q.summary.active_atom_count};})}:{}),...(d.initial_relaxation?{initial_relaxation:d.initial_relaxation}:{}),late_composition_at_percent:q.composition,late_replica_compositions:d.valid.map(r=>({id:r.id,seed:r.result.summary.seed,at_percent:Object.fromEntries(q.types.map(t=>[t,r.result.late(x=>r.result.compAt(t,x))]))})),late_potential_eV_per_atom:q.potential,diagnostics:q.diagnostics,replicas:q.verified,expected:q.expected,active_types:q.types,active_atom_count:d.s.active_atom_count,atom_count:d.s.atom_count,source:{exportId:d.study?.exportId??null,seeds:d.valid.map(r=>r.result.summary.seed)}}});
+ return record('sgc_known',{quality:q.status==='verified'&&q.diagnostics.every(x=>x.pass)?'stationarity_screen_pass':'execution_verified_only',model:model(d.study?.energy_model??fromMeta(meta??d.metadata)),system:system(d.system),observations:{...(d.study_intent?{study_intent:d.study_intent}:{}),...(d.correlatedEvidence?{correlated_sampling:d.correlatedEvidence}:{}),temperature_K:q.temperature,reference_type:q.reference,delta_mu_eV:q.mu,...(d.discovery?{discovery:d.discovery}:{}),...(d.initialization?{composition_initialization:d.initialization,initialization_reports:d.valid.map(r=>r.result.summary.composition_initialization),move_budgets:d.valid.map(r=>{const q=r.result;return {id:r.id,sgc_attempts:q.families.sgc.attempts[q.n],canonical_attempts:q.families.canonical?.attempts[q.n]??0,active_atom_count:q.summary.active_atom_count};})}:{}),...(d.initial_relaxation?{initial_relaxation:d.initial_relaxation}:{}),late_composition_at_percent:q.composition,late_replica_compositions:d.valid.map(r=>({id:r.id,seed:r.result.summary.seed,at_percent:Object.fromEntries(q.types.map(t=>[t,r.result.late(x=>r.result.compAt(t,x))]))})),late_potential_eV_per_atom:q.potential,diagnostics:q.diagnostics,replicas:q.verified,expected:q.expected,active_types:q.types,active_atom_count:d.s.active_atom_count,atom_count:d.s.atom_count,source:{exportId:d.study?.exportId??null,seeds:d.valid.map(r=>r.result.summary.seed)}}});
 }
 function canonicalData(data){
  const {g,rows}=data,valid=rows.filter(r=>r.eligible);
@@ -339,17 +339,17 @@ function displayIsotherm(group){
  // Self-check each record against its own exact identity, then enforce the
  // shared viewer signature. Never weaken the existing candidates/guideRange.
  const eligible=group.records.filter(r=>viewerKey(r,condition)===group.key).flatMap(r=>candidates([r],r.model,condition,1));
- const unique=[],seenIds=new Set(),seenSeeds=new Set();
+ const unique=[],seenIds=new Set(),seenSeeds=new Set(),seenObservations=new Set();
  let skipped=0;
  // Reanalysis can upgrade a legacy aggregate to detailed replica means.
  // Prefer complete detail, then higher confidence; avoid counting shared
  // seeds within the same source geometry and thermodynamic condition twice.
- eligible.sort((a,b)=>replicaPoints(b.record,solute).length-replicaPoints(a.record,solute).length||b.sourceLevel-a.sourceLevel||a.record.id.localeCompare(b.record.id));
+ eligible.sort((a,b)=>replicaPoints(b.record,solute).length-replicaPoints(a.record,solute).length||b.sourceLevel-a.sourceLevel||Number(!!b.record.observations.study_intent)-Number(!!a.record.observations.study_intent)||a.record.id.localeCompare(b.record.id));
  for(const m of eligible){
-  const r=m.record,o=r.observations;
+  const r=m.record,o=r.observations,{id,...rest}=r,{study_intent,...observations}=o,observationKey=canonical({...rest,observations});
   const keys=r.kind==='sgc_known'?o.source.seeds.map(seed=>canonical([cohortKey(m),m.mu[solute],seed])):[];
-  if(seenIds.has(r.id)||keys.some(k=>seenSeeds.has(k))){skipped++;continue;}
-  seenIds.add(r.id);keys.forEach(k=>seenSeeds.add(k));unique.push(m);
+  if(seenIds.has(r.id)||seenObservations.has(observationKey)||keys.some(k=>seenSeeds.has(k))){skipped++;continue;}
+  seenIds.add(r.id);seenObservations.add(observationKey);keys.forEach(k=>seenSeeds.add(k));unique.push(m);
  }
  if(!unique.length)throw Error('No compatible observations.');
  const geometryCount=new Set(unique.map(cohortKey)).size;

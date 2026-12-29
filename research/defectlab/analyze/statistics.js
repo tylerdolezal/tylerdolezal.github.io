@@ -41,7 +41,7 @@ function analyze(a,method='mc',{fullACF=false}={}){
  if(!(finite(g)&&g>0))return {...base,reason:'Long-run variance estimate is nonpositive; no defensible ESS.'};
  const ess=m.n/g,mcse=Math.sqrt(m.variance*g/m.n);
  const reliable=ess>=50&&cutoff<m.n/4&&(method!=='md'||cutoff>=5*g);
- return {...base,g,tau:g/2,ess,mcse,cutoff,blocks,status:reliable?'estimated':'uncertain',reason:reliable?'Conditional estimate; stationarity is not established.':'Short effective history or inadequate correlation window; extend sampling.'};
+ return {...base,g,tau:g/2,ess,mcse,cutoff,blocks,status:reliable?'estimated':'uncertain',reason:reliable?'Conditional estimate; stationarity is not established.':'Limited effective history or correlation window. Consider additional sampling if greater precision or stronger mixing evidence is needed.'};
 }
 function suggest(a,method='mc'){
  // Bounded advisory scan, no automatic change to the production window.

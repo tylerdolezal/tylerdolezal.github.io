@@ -40,6 +40,10 @@ test('worker to Knowledge Library: screened vs legacy, MCSE spread, no duplicate
  const cond={temperature_K:600,reference_type:1,active_types:[1,2]};
  const candidates=K.candidates([legacy,fresh],m,cond);
  assert.equal(candidates.length,1);assert.equal(candidates[0].record.id,fresh.id);
+ const tagged=await K.record('sgc_known',{...base,observations:{...base.observations,correlated_sampling:e,study_intent:'discovery'}});
+ const updated=K.candidates([legacy,fresh,tagged],m,cond);
+ assert.equal(updated.length,1);assert.equal(updated[0].record.id,tagged.id);
+ assert.equal(K.displayIsotherm(K.isothermGroups([fresh,tagged])[0]).raw.length,1);
  const group=K.isothermGroups([legacy,fresh])[0],curve=K.displayIsotherm(group);
  assert.equal(curve.raw.length,1);assert.equal(curve.raw[0].spread_kind,'correlated_mcse');
 });
@@ -47,7 +51,7 @@ test('calibration record confirmed only with new provenance',async()=>{
  const r=report(),m=model();Object.assign(r,{energy_model:m,input_sha256:m.fingerprints,element_by_type:{1:'Ni',2:'Cu'},configuration:{geometry:'bulk',parent:'FCC'},cell:{pbc:[true,true,true]},initial_relaxation:{status:'converged'}});
  const result=global.SFCustomResults.calibration(r);
  const fresh=await K.calibration({certified:true,raw:r,result});
- assert.equal(K.confidence(fresh).level,3);
+ assert.equal(K.confidence(fresh).level,3);assert.equal(fresh.observations.study_intent,'calibration');
  const legacy=await K.calibration({certified:true,raw:r,result:{correlated:false}});
  assert.equal(K.confidence(legacy).level,1);
 });
@@ -74,6 +78,6 @@ test('existing scientific-history folder imports and feeds a correlated conditio
  global.Worker=class{postMessage(data){queueMicrotask(()=>this.onmessage({data:worker(data)}));}terminate(){}};
  d.correlatedEvidence=await S.correlatedSummary(d);assert.equal(d.correlatedEvidence.schema,'simsforge.sgc-correlated-sampling.v1');
  assert.ok(d.correlatedEvidence.diagnostics[1].min_ess>0);
- const rec=await K.known(d,S.summarize(d));assert.ok(rec.observations.correlated_sampling);assert.equal(rec.observations.replicas,4);
+ const rec=await K.known(d,S.summarize(d));assert.equal(rec.observations.study_intent,'fixed_mu');assert.ok(rec.observations.correlated_sampling);assert.equal(rec.observations.replicas,4);
  delete global.Worker;
 });

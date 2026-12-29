@@ -15,7 +15,8 @@ function render(){
   const o=r.observations,model=r.model,system=r.system,d=make('details');d.className='library-entry';
   const elements=[...new Set(Object.values(system.typeMap??{}))].filter(Boolean).join('–')||'Unmapped species';
   const temp=Number.isFinite(o.temperature_K)?' · '+o.temperature_K+' K':'';
-  const summary=make('summary',names[r.kind]+' · '+elements+temp),evidence=K.confidence(r),chip=make('span',evidence.label);chip.className='confidence-chip';chip.dataset.level=evidence.level;summary.append(chip);d.append(summary);
+  const intentName=({discovery:'Δμ discovery',targeted_exploration:'Targeted composition exploration',fixed_mu:'Fixed Δμ sampling',calibration:'SGC calibration'})[o.study_intent];
+  const summary=make('summary',(intentName??names[r.kind])+' · '+elements+temp),evidence=K.confidence(r),chip=make('span',evidence.label);chip.className='confidence-chip';chip.dataset.level=evidence.level;summary.append(chip);d.append(summary);
   const fp=Object.keys(model.fingerprints??{}).length;
   d.append(make('p',(model.pair_style||model.family||'Unknown energy model')+' · '+(system.geometry||'Unspecified geometry')+' · '+r.quality.replaceAll('_',' ')));
   d.append(make('p',fp?fp+' input fingerprints recorded':'Legacy record: energy model not fingerprinted; not eligible for automatic reuse.'));

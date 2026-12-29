@@ -63,6 +63,20 @@ function eligibleBulk(design,metadata,stage){
  !metadata?.defect&&!metadata?.defect_inserted&&!metadata?.frozen_atom_ids?.length&&!metadata?.mechanical?.enabled&&
  !Object.entries(st.counts??{}).some(([t,n])=>n>0&&!stage.active_types?.includes(+t));
 }
+// Scientific intent is separate from execution mode: prescribed discovery
+// and guided exploration both execute fixed chemical potentials.
+function intentFor({mode,explicit=[],discoveryMode,discovery,workflow,stage,conditions=[]}={}){
+ if(mode==='calibrate')return 'calibration';
+ if(mode!=='known')return null;
+ const permitted=['discovery','targeted_exploration','fixed_mu'];
+ const declared=[...new Set(explicit.filter(v=>permitted.includes(v)))];
+ if(declared.length===1)return declared[0];
+ if(discoveryMode==='guided'||discovery?.method==='knowledge_library'||workflow?.phase==='targeted'||stage?.sgcStudy?.mode==='guided')return 'targeted_exploration';
+ if(discoveryMode==='probe'||discovery?.method==='dilute_energy_probe'||workflow?.phase==='discovery'||stage?.sgcStudy?.mode==='probe'||stage?.sgcStudy?.entry==='range'||stage?.workflow_preset?.id==='chemical_potential_mapping'&&stage.workflow_preset.phase==='discovery')return 'discovery';
+ const vectors=new Set(conditions.filter(c=>c.delta_mu_eV).map(c=>JSON.stringify(Object.entries(c.delta_mu_eV).sort(([a],[b])=>a.localeCompare(b)))));
+ return vectors.size>1?'discovery':'fixed_mu';
+}
+const intentLabel=intent=>({discovery:'Δμ discovery',targeted_exploration:'Targeted composition exploration',fixed_mu:'Fixed Δμ sampling',calibration:'Adaptive Δμ calibration'}[intent]??'SGC-MC');
 function make(design,metadata,settings){
  const stages=design?.protocol??[],selected=stages.filter(requested);
  if(!selected.length&&settings&&stages.length===1&&eligibleBulk(design,metadata,stages[0]))selected.push(stages[0]);
@@ -91,9 +105,9 @@ function make(design,metadata,settings){
   const budget=samplingBudget(o.production,replicas);
   if(!budget.valid)throw Error('Calibration sampling insufficient: '+budget.total+' complete blocks; need 12 total and 2 per replica. Use at least '+budget.minimumProduction+' production sweeps with '+replicas+' replicas (30 recommended initially).');
  }
- const mode=cal?'calibrate':'known',stageId=String(index+1).padStart(3,'0');
- return {schema:'simsforge.sgc-study.v1',mode,stageId,replicas,...(eligibleBulk(design,metadata,stage)?{initial_relaxation_policy:POLICY}:{}),...(discovery?{discovery_mode:o.mode}:{}),...(o.mode==='guided'&&o.initializeNearTarget!==false?{composition_initialization:'target_offset_v1'}:{}),conditions:list.map((v,i)=>{
-  const condition={id:'C'+String(i+1).padStart(3,'0'),...v};
+ const mode=cal?'calibrate':'known',stageId=String(index+1).padStart(3,'0'),study_intent=intentFor({mode,stage,conditions:list});
+ return {schema:'simsforge.sgc-study.v1',mode,study_intent,stageId,replicas,...(eligibleBulk(design,metadata,stage)?{initial_relaxation_policy:POLICY}:{}),...(discovery?{discovery_mode:o.mode}:{}),...(o.mode==='guided'&&o.initializeNearTarget!==false?{composition_initialization:'target_offset_v1'}:{}),conditions:list.map((v,i)=>{
+  const condition={id:'C'+String(i+1).padStart(3,'0'),study_intent,...v};
   if(discovery)condition.discovery.confirm_manual_bulk=!!o.confirmBulk;
   if(cal)condition.calibration={schema:'simsforge.sgc-calibration-input.v1',ensemble:'fixed_volume',confirm_manual_bulk:!!o.confirmBulk,
    temperature_K:v.temperature_K,target_fractions:v.target_fractions,active_types:stage.active_types,reference_type:stage.reference_type,
@@ -129,6 +143,6 @@ function resolveGuided(matrix,records,identity,knowledge){
  return matrix;
 }
 function taskCount(matrix){return matrix.conditions.length*(matrix.mode==='calibrate'?1:matrix.replicas)}
-root.SFSGCStudy={defaults,requested,expand,effective,make,taskCount,resolveGuided,samplingBudget};if(typeof module!=='undefined')module.exports=root.SFSGCStudy;
+root.SFSGCStudy={defaults,requested,expand,effective,make,taskCount,resolveGuided,samplingBudget,intentFor,intentLabel};if(typeof module!=='undefined')module.exports=root.SFSGCStudy;
 })(globalThis);
 

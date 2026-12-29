@@ -108,15 +108,15 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource,boots
    const settings={...p.studySettings,seed:1+((p.studySettings.seed-1+i*matrix.replicas*7919)%maxSeed)};
    if(cond.calibration){cond.calibration.sampling.seed=settings.seed;if(cond.calibration.initial_guess_mode==='auto'){const hint=knowledge.seedFor(knowledgeRecords,energy_model,cond);if(hint)cond.calibration.knowledge_seed=hint;}}
    else {
-    cond.researchStudy={...rs.create({...p,design:conditionDesign,studySettings:settings},baseId+'-'+cond.id),energy_model};
+    cond.researchStudy={...rs.create({...p,design:conditionDesign,studySettings:settings},baseId+'-'+cond.id),energy_model,study_intent:matrix.study_intent};
     if(cond.discovery)cond.researchStudy.discovery=cond.discovery;
     if(cond.initialization)cond.researchStudy.initialization=cond.initialization;
     if(matrix.discovery_mode==='probe'){delete cond.researchStudy.protocol[Number(matrix.stageId)-1].deltaMuEV;delete stage.delta_mu_eV;}
    }
-   add('results/conditions/'+cond.id+'/condition.json',json({schema:'simsforge.sgc-condition.v1',mode:matrix.mode,id:cond.id,temperature_K:cond.temperature_K,delta_mu_eV:cond.delta_mu_eV,target_fractions:cond.target_fractions,calibration:cond.calibration,discovery:cond.discovery,initialization:cond.initialization}));
+   add('results/conditions/'+cond.id+'/condition.json',json({schema:'simsforge.sgc-condition.v1',mode:matrix.mode,study_intent:matrix.study_intent,id:cond.id,temperature_K:cond.temperature_K,delta_mu_eV:cond.delta_mu_eV,target_fractions:cond.target_fractions,calibration:cond.calibration,discovery:cond.discovery,initialization:cond.initialization}));
    if(matrix.mode==='known'){
     add('results/conditions/'+cond.id+'/research-study.json',json(cond.researchStudy));
-    add('results/conditions/'+cond.id+'/metadata.json',json({schema:'simsforge.results.v1',...(p.projectStage?{projectStage:p.projectStage}:{}),exportId:cond.researchStudy.exportId,design:conditionDesign,configuration:p.metadata??{},energy_model,replicas:matrix.replicas}));
+    add('results/conditions/'+cond.id+'/metadata.json',json({schema:'simsforge.results.v1',...(p.projectStage?{projectStage:p.projectStage}:{}),exportId:cond.researchStudy.exportId,study_intent:matrix.study_intent,design:conditionDesign,configuration:p.metadata??{},energy_model,replicas:matrix.replicas}));
    }
   }
   const presets=root.SFWorkflowPresets??(typeof module!=='undefined'?require('./workflow-presets.js'):null);

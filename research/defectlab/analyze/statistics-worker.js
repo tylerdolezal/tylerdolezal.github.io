@@ -1,4 +1,4 @@
-importScripts('statistics.js?v=2');
+importScripts('statistics.js?v=3');
 onmessage=({data:d})=>{
  try{
   if(d.sgc){
