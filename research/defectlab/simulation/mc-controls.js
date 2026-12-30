@@ -113,6 +113,18 @@ function catalogErrors(catalog,structure,metadata){
   if(['x','y','z'].some((x,i)=>Math.abs(b.lo[i]-structure.b[x][0])>1e-7||Math.abs(b.hi[i]-structure.b[x][1])>1e-7))return ['The catalog box does not match the imported geometry.'];
   return [];
 }
+// A new geometry owns its catalog. An explicitly cleared draft is not a
+// request to revive a previous catalog. Older records may store only one field.
+function restoredCatalog(project,structure,metadata){
+ const draft=project?.draftDesign;
+ const source=project?.geometryChanged&&Object.hasOwn(project,'mcSiteManifest')?project:
+  draft&&Object.hasOwn(draft,'mcSiteManifest')?draft:project;
+ const manifest=source?.mcSiteManifest??null;
+ if(!manifest)return {manifest:null,name:'',error:''};
+ const errors=catalogErrors(manifest,structure,metadata);
+ return errors.length?{manifest:null,name:'',error:errors.join(' ')}:
+  {manifest,name:source.mcSiteManifestName||project?.mcSiteManifestName||'',error:''};
+}
 // A regenerated structure can legitimately give an old element a new ID.
  // Never reinterpret numeric SGC reference/field or GC reservoir IDs in that case.
 function speciesRebinding(before,after){
@@ -217,7 +229,7 @@ function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,totalStages,g
   }
   return messages;
 }
-const api=Object.freeze({names,limits,defaults,isMC,hasC,hasSGC,hasGC,kindForMoves,movesOf,populatedSGC,catalogErrors,stageErrors,rebaseSGC,permissions,siteEnabled,siteErrors,equivalentSweeps,sweepEstimate,speciesRebinding});
+const api=Object.freeze({names,limits,defaults,isMC,hasC,hasSGC,hasGC,kindForMoves,movesOf,populatedSGC,catalogErrors,restoredCatalog,stageErrors,rebaseSGC,permissions,siteEnabled,siteErrors,equivalentSweeps,sweepEstimate,speciesRebinding});
 root.SimsForgeMCControls=api;
 if(typeof module==='object'&&module.exports)module.exports=api;
 })(globalThis);

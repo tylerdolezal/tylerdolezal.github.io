@@ -1,0 +1,49 @@
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const F=require('../../polylab/frame'),P=require('../../polylab/export'),V=require('../../polylab/interstitial'),MC=require('../../simulation/mc-controls'),C=require('../../src/compiler'),A=require('../../src/ace');
+const model=P.applyChemistry(F.preset({...F.presetDefaults('BCC'),nx:1,ny:2,nz:1}),'Fe',{alloy:{Co:25},interstitial:['O']},42);
+const manifest=V.scan({...model,hostElement:'Fe'},{halfWidth:2.86,spacing:.7,ignorePbcGb:true});
+const options={ignorePbcGb:true,voidSearchHalfWidthA:2.86,mcSiteManifest:manifest};
+const load=name=>fs.readFileSync(path.join(__dirname,'../../src/templates',name),'utf8');
+const data=P.serialize(model,'Fe',options);
+const structure={n:model.atoms.length,t:3,maxId:model.atoms.length,counts:{1:data.metadata.composition.Fe,2:data.metadata.composition.Co,3:0},b:Object.fromEntries(['x','y','z'].map((x,i)=>[x,[model.bounds.lo[i],model.bounds.hi[i]]]))};
+test('real PolyLab scan transfers complete central GB manifest and matching native host',async()=>{
+ const before=Object.fromEntries(['DLStore','location','localStorage','confirm'].map(k=>[k,globalThis[k]]));let saved;
+ try{
+  globalThis.DLStore={get:async()=>saved,put:async p=>{saved=structuredClone(p)}};
+  globalThis.location={href:'https://example.test/research/defectlab/polylab/index.html',search:''};
+  globalThis.localStorage={setItem(){}};
+  globalThis.confirm=()=>true;
+  assert.equal(await P.continueToDesigner(model,'Fe',options),true);
+  assert.match(location.href,/simulation\/index.html$/);
+  assert.deepEqual(saved.mcSiteManifest,manifest);
+  assert.equal(await saved.data.text(),data.data);
+  assert.deepEqual(saved.metadata.atom_types,{1:'Fe',2:'Co',3:'O'});
+  assert.equal(saved.metadata.composition.O,0);
+  assert.ok(manifest.sites.length>0);
+  const restored=MC.restoredCatalog(saved,structure,data.metadata);
+  assert.deepEqual(restored,{manifest,name:'polylab-interstitial-sites.json',error:''});
+  assert.equal(MC.sweepEstimate({kind:'fixed_site_gcmc',attempts:1000},structure,{catalog:restored.manifest,metadata:data.metadata}).value,1000/manifest.sites.length);
+ }finally{for(const [k,v] of Object.entries(before))if(v===undefined)delete globalThis[k];else globalThis[k]=v;}
+});
+test('restore prioritizes new geometry and explicit clears and preserves legacy storage',()=>{
+ const old={mcSiteManifest:manifest,mcSiteManifestName:'old.json'};
+ assert.equal(MC.restoredCatalog({...old,draftDesign:{mcSiteManifest:null}},structure,data.metadata).manifest,null);
+ assert.equal(MC.restoredCatalog({...old,geometryChanged:true,draftDesign:{mcSiteManifest:null}},structure,data.metadata).manifest,manifest);
+ assert.equal(MC.restoredCatalog({draftDesign:old},structure,data.metadata).manifest,manifest);
+ assert.equal(MC.restoredCatalog(old,structure,data.metadata).name,'old.json');
+ assert.match(MC.restoredCatalog(old,{...structure,n:structure.n+1},data.metadata).error,/host atom count/);
+ assert.match(MC.restoredCatalog({...old,mcSiteManifest:{...manifest,sites:[]}},structure,data.metadata).error,/unoccupied/);
+});
+test('actual catalog compiles with Fe Co O mapping, site coordinates and IDs; mismatched host rejected',async()=>{
+ const header=process.env.SF_TEST_YACE?fs.readFileSync(process.env.SF_TEST_YACE,'utf8'):'elements: [Co, Fe, Mn, O]\nembeddings: {}\nbonds: {}\nfunctions: {}\n';
+ const potential=new File([header],'FeO.yace'),mapping=['Fe','Co','O'];
+ const p={data:new File([data.data],'structure.data'),metadata:data.metadata,mcSiteManifest:manifest,potentialFiles:[potential],design:{structure:{atom_style:'atomic',atom_count:structure.n,boundary:['p','p','p'],atom_types:Object.fromEntries(mapping.map((e,i)=>[i+1,{element:e}]))},potential:{manual:{pair_style:'pace',files:['FeO.yace'],atom_type_mapping:mapping},commands:A.commands('FeO.yace',header,mapping)},protocol:[{kind:'hybrid_sgc_gcmc',attempts:1000,temperature_K:600,seed:42,active_types:[1,2],reference_type:1,delta_mu_eV:{1:0,2:.3},interstitial_type:3,mu_eV:-1,gc_move_fraction:.3,tokens:[]}]}};
+ const files=await C.compile(p,load);
+ const out=JSON.parse(files['mc_sites.json']);
+ assert.deepEqual(out.sites,manifest.sites);assert.deepEqual(out.host_reference,manifest.host_reference);assert.equal(out.search.ignore_pbc_gb,true);
+ const stage=JSON.parse(files['mc_plan.json']).stages[0];
+ assert.equal(stage.interstitial_type,3);assert.equal(stage.ignore_pbc_gb,true);assert.deepEqual(stage.element_by_type,{1:'Fe',2:'Co',3:'O'});
+ assert.match(files['potential.mod'],/FeO.yace Fe Co O/);
+ const wrong=structuredClone(manifest);wrong.host_reference[0][1]+=.1;
+ await assert.rejects(C.compile({...p,mcSiteManifest:wrong},load),/host positions/);
+});

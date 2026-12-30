@@ -15,7 +15,7 @@
 <script src="../periodic-table.js?v=context1" defer></script>
 <script src="../energy/handoff.js?v=0216" defer></script><script src="../src/species-order.js?v=parent1" defer></script><script src="export.js?v=parent1" defer></script>
 <script src="interstitial.js?v=poly-pbc-gb1&amp;brand=1" defer></script>
-<script src="../workspace/model.js?v=workspace2" defer></script><script src="../workspace/chemistry.js?v=context1" defer></script><script src="view.js?v=workspace2" defer></script>
+<script src="../workspace/model.js?v=workspace2" defer></script><script src="../workspace/chemistry.js?v=context1" defer></script><script src="view.js?v=voidhandoff1" defer></script>
 <link rel="stylesheet" href="../brand.css?v=1"></head><body>
 <header class="sf-header"><div class="wrap top"><a class="sf-brand" href="../index.html">simsForge</a><a href="../custom/index.html">Custom Build</a></div></header>
 <main class="wrap">
@@ -146,7 +146,7 @@
       <p class="poly-caveat" id="custom-caveat" hidden>This is an <strong>unrelaxed</strong> starting geometry. Free surfaces, box size, and initial overlap cleanup can affect the structure and energy. Do not analyze it as a two-interface periodic grain boundary benchmark.</p>
     </section>
     <section class="card poly-export" aria-labelledby="export-title">
-      <h2 id="export-title">Export or continue</h2><p>Keep the JSON metadata alongside the LAMMPS data file to retain the boundary definition.</p>
+      <h2 id="export-title">Export or continue</h2><p>Keep the JSON metadata alongside the LAMMPS data file to retain the boundary definition. Void sites found on the current starting geometry transfer automatically to Simulation Designer for compatible fixed-site MC.</p>
       <div class="poly-actions" id="exports">
         <button class="secondary" type="button" data-export="data" disabled>Download LAMMPS data</button>
         <button class="secondary" type="button" data-export="metadata" disabled>Download metadata</button>

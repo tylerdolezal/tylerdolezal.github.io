@@ -562,6 +562,8 @@ if(window.ResizeObserver)new ResizeObserver(schedule).observe($('preview'));
 else window.addEventListener('resize',schedule);
 async function submit(kind){
   if(!model||changed||!exporter)return;
+  if(kind==='continue'&&$('site-find').disabled&&$('site-status').textContent==='Searching for empty pockets…'){say('Wait for the void-site search to finish before continuing.');return;}
+  if(kind==='continue'&&siteSnapshot&&siteResult?.sites.length&&!confirm('These sites were found on a separate snapshot. The starting geometry will be transferred without its catalog. Download the catalog and import the exact snapshot in Simulation Designer to use those sites. Continue?'))return;
   const stage=++latestStage;
   const options={ignorePbcGb:ignoresPbcGb(),voidSearchHalfWidthA:$('site-width').valueAsNumber};
   // A separately imported relaxed snapshot is not the exported structure.
