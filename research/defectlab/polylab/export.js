@@ -1,6 +1,7 @@
 /* Pure-element polyLab files. Grain membership is geometric, not a LAMMPS atom type. */
 (function(root){
 'use strict';
+const Species=root.SFSpeciesOrder??(typeof module==='object'&&module.exports?require('../src/species-order.js'):null);
 const registry=typeof module==='object'&&module.exports?require('./elements'):root.PolyLabElements;
 const elements=Object.freeze(Object.fromEntries(registry.symbolsByNumber.flatMap(symbol=>{
   const parents=registry.availableLattices(symbol);
@@ -19,9 +20,10 @@ function getPreset(model,parent){
   return typeof preset==='string'&&presetPatterns[parent].test(preset)?preset:null;
 }
 function applyChemistry(model,element,chemistry={},seed=42){
- const alloy=Object.entries(chemistry.alloy??{}),interstitial=chemistry.interstitial??[],species=[element,...alloy.map(x=>x[0]),...interstitial];
- if(new Set(species).size!==species.length||species.some(s=>!registry.option(model.metadata.parent,s,true)))throw Error('Invalid or duplicate chemical species.');
+ const alloy=Object.entries(chemistry.alloy??{}),interstitial=chemistry.interstitial??[],requested=[element,...alloy.map(x=>x[0]),...interstitial];
+ if(new Set(requested).size!==requested.length||requested.some(s=>!registry.option(model.metadata.parent,s,true)))throw Error('Invalid or duplicate chemical species.');
  if(!Number.isSafeInteger(seed)||alloy.some(([,x])=>!Number.isFinite(x)||x<0)||alloy.reduce((a,[,x])=>a+x,0)>100)throw Error('Use an integer seed and substitutional fractions totaling at most 100%.');
+ const species=Species.order({parent:element,substitutional:alloy.map(x=>x[0]),reserved:interstitial});
  const atoms=[...model.atoms].sort((a,b)=>a.grain-b.grain).map((a,i)=>({...a,id:i+1,species:element}));
  let state=seed>>>0;const random=()=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state/4294967296;};
  const order=atoms.map((_,i)=>i);for(let i=order.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[order[i],order[j]]=[order[j],order[i]];}
@@ -76,7 +78,7 @@ function serialize(model,element,options={}){
   const id=custom?'custom-'+parent.toLowerCase():getPreset(model,parent);
   const name='polylab-'+(id&&fileToken.test(id)?id:'bicrystal')+'-'+element;
   const benchmark=metadata.polylab?.starting_geometry?.kind==='benchmark-derived';
-  const species=model.chemistry?.species??[element],composition=Object.fromEntries(species.map(s=>[s,0]));
+  const species=model.chemistry?.species??Species.order({parent:element}),composition=Object.fromEntries(species.map(s=>[s,0]));
   const lmp=[`PolyLab ${benchmark?'starting geometry':'unrelaxed'} ${parent} ${custom?'custom nonperiodic':'CSL'} bicrystal (${id??'preset'}, ${element})`,'',
     atoms.length+' atoms',species.length+' atom types','',
     ...axis.map((c,i)=>asText(bounds.lo[i])+' '+asText(bounds.hi[i])+' '+c+'lo '+c+'hi'),
@@ -97,7 +99,7 @@ function serialize(model,element,options={}){
       ...(halfWidth!==undefined?{void_search_half_width_A:halfWidth}:{})}}:{}),
     geometry:'bicrystal',parent,count:atoms.length,pbc:[...pbc],units:'angstrom',
     reference_bounds:{lo:[...bounds.lo],hi:[...bounds.hi]},
-    composition,atom_types:Object.fromEntries(species.map((s,i)=>[i+1,s])),chemistry:model.chemistry??null,defect_inserted:false,frozen_atom_ids:[],
+    composition,atom_types:Species.atomTypes(species),parent_element:element,species_ordering:Species.policy,chemistry:model.chemistry??null,defect_inserted:false,frozen_atom_ids:[],
     polylab_export:{
       schema_version:2,
       element_prototype:{element,lattice:parent,classification:material.kind,note:material.note,

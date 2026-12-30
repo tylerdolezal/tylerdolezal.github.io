@@ -24,25 +24,25 @@ function payload(kind,style='pace',mapping=model.elements,data=model.data(),meta
  return {data:file('structure.data',data),metadata,mcSiteManifest:catalog,potentialFiles:[file(name,text)],design:{structure:{atom_style:'atomic',atom_count:n,boundary:['p','p','f'],atom_types:Object.fromEntries(mapping.map((e,i)=>[i+1,{element:e}]))},potential:{manual:{pair_style:style,files:[name],atom_type_mapping:mapping},commands},protocol:[{...base,kind,tokens:[]}]}};
 }
 const load=name=>fs.readFileSync(path.join(__dirname,'../../src/templates',name),'utf8');
-test('actual BCC slab exports Co then Fe, empty O; ACE and EAM compile exact maps and MC species',async()=>{
- assert.deepEqual(model.elements,['Co','Fe','O']);assert.deepEqual(model.metadata.atom_types,{1:'Co',2:'Fe',3:'O'});assert.equal(counts[3],0);
+test('actual BCC slab exports Fe then Co, empty O; ACE and EAM compile exact maps and MC species',async()=>{
+ assert.deepEqual(model.elements,['Fe','Co','O']);assert.deepEqual(model.metadata.atom_types,{1:'Fe',2:'Co',3:'O'});assert.equal(counts[3],0);
  for(const style of ['pace','eam/alloy','eam/fs'])for(const kind of ['fixed_site_gcmc','hybrid_c_gcmc','hybrid_sgc_gcmc','hybrid_c_sgc_gcmc']){
   const p=payload(kind,style),f=await C.compile(p,load),stage=JSON.parse(f['mc_plan.json']).stages[0];
-  assert.match(f['potential.mod'],/pair_coeff \* \* potentials\/\S+ Co Fe O\n/);
+  assert.match(f['potential.mod'],/pair_coeff \* \* potentials\/\S+ Fe Co O\n/);
   assert.equal(stage.interstitial_type,3);assert.equal(stage.element_by_type[3],'O');
-  if(kind!=='fixed_site_gcmc')assert.deepEqual(stage.element_by_type,{1:'Co',2:'Fe',3:'O'});
+  if(kind!=='fixed_site_gcmc')assert.deepEqual(stage.element_by_type,{1:'Fe',2:'Co',3:'O'});
  }
 });
 test('reordered structure, metadata-only labels, stale/swapped mappings and absent species',async()=>{
- const data=model.data().replace(/^1 (\S+) # Co$/m,'2 $1 # Co').replace(/^2 (\S+) # Fe$/m,'1 $1 # Fe').replace(/^(\d+) ([12]) ([-\d.]+ [-\d.]+ [-\d.]+)$/gm,(_,id,t,xyz)=>id+' '+(3-Number(t))+' '+xyz);
- const metadata={...model.metadata,atom_types:{1:'Fe',2:'Co',3:'O'}};
- assert.deepEqual(A.dataLabels(data,metadata),['Fe','Co','O']);
- assert.deepEqual(A.dataLabels(data.replace(/ # (Co|Fe|O)$/gm,''),metadata),['Fe','Co','O']);
- const f=await C.compile(payload('hybrid_sgc_gcmc','pace',['Fe','Co','O'],data,metadata),load);
- assert.match(f['potential.mod'],/Fe Co O\n/);assert.deepEqual(JSON.parse(f['mc_plan.json']).stages[0].element_by_type,{1:'Fe',2:'Co',3:'O'});
- for(const style of ['pace','eam/alloy'])await assert.rejects(C.compile(payload('hybrid_sgc_gcmc',style,['Fe','Co','O']),load),/structure/);
- await assert.rejects(C.compile(payload('fixed_site_gcmc','pace',['Co','Fe']),load),/mapping|type/);
- const p=payload('fixed_site_gcmc','eam/alloy');p.design.potential.commands=p.design.potential.commands.replace('Co Fe O','Fe Co O');await assert.rejects(C.compile(p,load),/commands/);
+ const data=model.data().replace(/^1 (\S+) # Fe$/m,'2 $1 # Fe').replace(/^2 (\S+) # Co$/m,'1 $1 # Co').replace(/^(\d+) ([12]) ([-\d.]+ [-\d.]+ [-\d.]+)$/gm,(_,id,t,xyz)=>id+' '+(3-Number(t))+' '+xyz);
+ const metadata={...model.metadata,atom_types:{1:'Co',2:'Fe',3:'O'}};
+ assert.deepEqual(A.dataLabels(data,metadata),['Co','Fe','O']);
+ assert.deepEqual(A.dataLabels(data.replace(/ # (Co|Fe|O)$/gm,''),metadata),['Co','Fe','O']);
+ const f=await C.compile(payload('hybrid_sgc_gcmc','pace',['Co','Fe','O'],data,metadata),load);
+ assert.match(f['potential.mod'],/Co Fe O\n/);assert.deepEqual(JSON.parse(f['mc_plan.json']).stages[0].element_by_type,{1:'Co',2:'Fe',3:'O'});
+ for(const style of ['pace','eam/alloy'])await assert.rejects(C.compile(payload('hybrid_sgc_gcmc',style,['Co','Fe','O']),load),/structure/);
+ await assert.rejects(C.compile(payload('fixed_site_gcmc','pace',['Fe','Co']),load),/mapping|type/);
+ const p=payload('fixed_site_gcmc','eam/alloy');p.design.potential.commands=p.design.potential.commands.replace('Fe Co O','Co Fe O');await assert.rejects(C.compile(p,load),/commands/);
  assert.throws(()=>A.commands('FeO.yace',header,['Fe','Co','H']),/does not contain/);
  assert.throws(()=>A.dataLabels(model.data(),metadata),/conflicts/);
 });
@@ -50,4 +50,13 @@ test('funcfl file position is checked against atomic number rather than filename
  const files=[{name:'f1.eam',text:'comment\n27 58.933 3.5 FCC\n'},{name:'f2.eam',text:'comment\n26 55.845 2.86 BCC\n'}];
  assert.match(A.eamCommands('eam',files,['Co','Fe']),/pair_coeff 1 1 f1.eam/);
  assert.throws(()=>A.eamCommands('eam',files,['Fe','Co']),/atomic number/);
+});
+test('regenerated Fe-first slab keeps the legacy Fe reference and signed Co field through compilation',async()=>{
+ const p=payload('hybrid_sgc_gcmc');
+ const legacy={1:'Co',2:'Fe',3:'O'};
+ p.design.protocol[0]=MC.speciesRebinding(legacy,model.metadata.atom_types).stage(p.design.protocol[0]);
+ const files=await C.compile(p,load),stage=JSON.parse(files['mc_plan.json']).stages[0];
+ assert.equal(stage.reference_type,1);assert.deepEqual(stage.delta_mu_eV,{1:0,2:.3});
+ assert.deepEqual(stage.element_by_type,{1:'Fe',2:'Co',3:'O'});
+ assert.equal(stage.interstitial_type,3);
 });

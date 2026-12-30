@@ -113,6 +113,38 @@ function catalogErrors(catalog,structure,metadata){
   if(['x','y','z'].some((x,i)=>Math.abs(b.lo[i]-structure.b[x][0])>1e-7||Math.abs(b.hi[i]-structure.b[x][1])>1e-7))return ['The catalog box does not match the imported geometry.'];
   return [];
 }
+// A regenerated structure can legitimately give an old element a new ID.
+ // Never reinterpret numeric SGC reference/field or GC reservoir IDs in that case.
+function speciesRebinding(before,after){
+ const entries=t=>Object.entries(t??{}).map(([id,v])=>[+id,typeof v==='string'?v:v?.element??'']);
+ const old=entries(before),next=entries(after);
+ if(!old.length||!next.length)return null;
+ if(old.length===next.length&&old.every(([id,e])=>next.some(([j,x])=>id===j&&e===x)))return null;
+ const map=id=>{
+  const e=old.find(([j])=>j===id)?.[1];
+  if(!/^[A-Z][a-z]?$/.test(e??'')||old.filter(([,x])=>x===e).length!==1)return null;
+  const found=next.filter(([,x])=>x===e);
+  return found.length===1?found[0][0]:null;
+ };
+ const list=ids=>Array.isArray(ids)&&ids.every(id=>map(id)!==null)?ids.map(map):null;
+ function stage(s){
+  if(!isMC(s.kind))return s;
+  const x={...s};
+  if(hasC(s.kind))x.swap_types=list(s.swap_types)??[];
+  if(s.site_permissions)x.site_permissions=Object.fromEntries(['host','oct','tet'].map(f=>[f,list(s.site_permissions[f])??[]]));
+  if(hasSGC(s.kind)){
+   const active=list(s.active_types),ref=map(s.reference_type);
+   const fields=Object.entries(s.delta_mu_eV??{}),valid=!!active&&ref!==null&&active.includes(ref)&&fields.every(([k])=>map(+k)!==null);
+   x.active_types=valid?active:[];x.reference_type=valid?ref:null;
+   x.delta_mu_eV=valid?Object.fromEntries(fields.map(([k,v])=>[map(+k),v])):{};
+   if(s.sgcStudy)x.sgcStudy={...s.sgcStudy,...(!valid?{values:'',initialMu:'',confirmBulk:false}:{}),...(old.length!==next.length||old.some(([,e])=>!next.some(([,v])=>e===v))?{confirmBulk:false}:{})};
+  }
+  if(hasGC(s.kind)){x.interstitial_type=map(s.interstitial_type);if(x.interstitial_type===null)x.mu_eV=null;}
+  return x;
+ }
+ function study(s){if(!s||s.intent!=='csro')return s;const pair=list(s.pair);return pair?{...s,pair}:{...s,intent:'diagnostics',pair:[]};}
+ return {stage,study};
+}
 function rebaseSGC(stage,types,reference){
   const active=Array.from(new Set(types.filter(n=>Number.isSafeInteger(n)&&n>0))).sort((a,b)=>a-b);
   const next=active.includes(reference)?reference:active[0]??null;
@@ -185,7 +217,7 @@ function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,totalStages,g
   }
   return messages;
 }
-const api=Object.freeze({names,limits,defaults,isMC,hasC,hasSGC,hasGC,kindForMoves,movesOf,populatedSGC,catalogErrors,stageErrors,rebaseSGC,permissions,siteEnabled,siteErrors,equivalentSweeps,sweepEstimate});
+const api=Object.freeze({names,limits,defaults,isMC,hasC,hasSGC,hasGC,kindForMoves,movesOf,populatedSGC,catalogErrors,stageErrors,rebaseSGC,permissions,siteEnabled,siteErrors,equivalentSweeps,sweepEstimate,speciesRebinding});
 root.SimsForgeMCControls=api;
 if(typeof module==='object'&&module.exports)module.exports=api;
 })(globalThis);
