@@ -19,6 +19,12 @@ except ImportError:
 
 
 class PureTests(unittest.TestCase):
+    def test_empty_gc_species_label_uses_declared_type(self):
+        design = {'potential': {'manual': {'atom_type_mapping': ['Co', 'Fe', 'O']}}}
+        self.assertEqual(sgc_element_metadata({'kind':'fixed_site_gcmc','interstitial_type':3}, design), {'element_by_type': {'3':'O'}})
+        self.assertEqual(sgc_element_metadata({'kind':'hybrid_sgc_gcmc','active_types':[1,2],'interstitial_type':3}, design), {'element_by_type': {'1':'Co','2':'Fe','3':'O'}})
+        self.assertEqual(sgc_element_metadata({'kind':'canonical_swap','swap_types':[1,2]}, design), {'element_by_type': {'1':'Co','2':'Fe'}})
+
     def test_stage_element_mapping_uses_exported_potential_order(self):
         design = {'potential': {'manual': {'atom_type_mapping': ['Ni', 'NULL', 'Al']}}}
         stage = {'active_types': [3, 1]}

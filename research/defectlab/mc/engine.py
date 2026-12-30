@@ -987,7 +987,7 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
         if trace_format=='scientific':
             summary['history_schema']='simsforge.mc-state-history.v1'
             if spec.get('final_structure_only'): summary['final_structure_only']=True
-        if kind in ('sgc_transmute','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc','hybrid_c_sgc_gcmc') and spec.get('element_by_type'):
+        if spec.get('element_by_type'):
             summary['element_by_type'] = spec['element_by_type']
         if initialization is not None:
             summary['composition_initialization']=initialization

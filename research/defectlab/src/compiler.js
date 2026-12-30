@@ -180,19 +180,18 @@ async function buildMC(p,d,b,dataText){
     if(manifest.search?.ignore_pbc_gb===true)spec.ignore_pbc_gb=true;
     if(s.exclusion_A!=null)spec.exclusion_A=numeric(s.exclusion_A,label+'site exclusion distance');
    }
+   const participating=[...new Set([...(spec.active_types??[]),...(spec.swap_types??[]),...(spec.interstitial_type?[spec.interstitial_type]:[])])];
+   spec.element_by_type=Object.fromEntries(participating.map(t=>[t,labelOf(t)]));
    specs.set(i,spec);
  }
  return {specs,catalog};
 }
 async function compile(p,load){const d=p?.design;requireThat(d&&p.data,'No completed simulation design.');const files={};const render=async(name,values)=>substitute(await load(name+'_template.in'),values);const b=d.structure.boundary;requireThat(Array.isArray(b)&&b.length===3&&b.every(x=>['p','f','s','m'].includes(x)),'Unsupported boundary conditions');requireThat(d.structure.atom_style==='atomic','Only atomic atom style is supported');files['initialize.in']=await render('initialize',{BOUNDARY:b.join(' ')});
-const m=d.potential.manual, names=m.files, actual=p.potentialFiles||[];requireThat(Array.isArray(names)&&names.length&&new Set(names).size===names.length&&names.every(n=>/^[A-Za-z0-9_.+-]+$/.test(n)&&!['.','..'].includes(n)&&actual.some(f=>f.name===n&&f.size>0))&&actual.length===names.length,'Missing or unsafe potential files');requireThat(['eam','eam/alloy','eam/fs','adp','meam','pace'].includes(m.pair_style),'Unsupported pair style');if(m.pair_style==='pace'){
- const ace=root.SFACE??(typeof module==='object'&&module.exports?require('./ace.js'):null);
- requireThat(ace&&names.length===1&&Array.isArray(m.atom_type_mapping),'ACE requires one YACE file and an explicit type mapping.');
- const expected=ace.commands(names[0],await actual[0].text(),m.atom_type_mapping);
- requireThat(d.potential.commands?.trim()===expected.trim(),'ACE commands do not match the validated YACE file and type mapping.');
-}
+const m=d.potential.manual, names=m.files, actual=p.potentialFiles||[];requireThat(Array.isArray(names)&&names.length&&new Set(names).size===names.length&&names.every(n=>/^[A-Za-z0-9_.+-]+$/.test(n)&&!['.','..'].includes(n)&&actual.some(f=>f.name===n&&f.size>0))&&actual.length===names.length,'Missing or unsafe potential files');requireThat(['eam','eam/alloy','eam/fs','adp','meam','pace'].includes(m.pair_style),'Unsupported pair style');const ace=root.SFACE??(typeof module==='object'&&module.exports?require('./ace.js'):null);
+const dataText=await p.data.text();
+await ace.verifyProjectMapping(p,dataText);
 const lines=d.potential.commands?.trim().split(/\r?\n/)||[];requireThat(lines[0]==='pair_style '+m.pair_style&&lines.length>1,'Invalid potential commands');const used=new Set();files['potential.mod']=lines.map((line,i)=>{if(!i)return line;const tokens=line.trim().split(/\s+/);requireThat(tokens[0]==='pair_coeff'&&tokens.every(t=>/^[A-Za-z0-9_.*+-]+$/.test(t)),'Invalid pair coefficient command');return tokens.map(t=>{if(names.includes(t)){used.add(t);return 'potentials/'+t}return t}).join(' ')}).join('\n')+'\n';requireThat(names.every(n=>used.has(n)),'Unused potential file');
-requireThat(Array.isArray(d.protocol)&&d.protocol.length,'Empty protocol');let initialized=false;const dataText=await p.data.text();if(m.pair_style==='pace')requireThat(m.atom_type_mapping.length===Number(dataText.match(/^\s*(\d+)\s+atom types\s*$/m)?.[1]),'Map every declared atom type for ACE, including empty insertion types.');if(d.protocol.some(s=>s.kind==='neb')){
+requireThat(Array.isArray(d.protocol)&&d.protocol.length,'Empty protocol');let initialized=false;if(d.protocol.some(s=>s.kind==='neb')){
  requireThat(d.protocol.length===1,'Climbing-image NEB must be the only stage in its standalone replica job.');
  const neb=root.SFNEB??(typeof module!=='undefined'?require('./neb'):null);
  requireThat(neb,'Reload Simulation Designer to load the NEB compiler.');

@@ -43,28 +43,30 @@ function siteEnabled(s,metadata){return s.kind==='canonical_swap'&&!!s.site_perm
 // Equivalent attempted sweeps are a normalization, not a claim that all
 // sites were visited or that samples are independent. Use the parsed cell,
 // never an editable count or an inferred chemical composition.
-function equivalentSweeps(s,structure,{prior=[],reserved=[]}={}){
- if(!s||!isMC(s.kind)||hasGC(s.kind)||s.sgcStudy?.mode==='calibrate'||!Number.isSafeInteger(s.attempts)||s.attempts<1||s.attempts>limits.maxAttempts)return null;
+function sweepEstimate(s,structure,{prior=[],reserved=[],catalog=null,metadata=null}={}){
+ if(!s||!isMC(s.kind)||s.sgcStudy?.mode==='calibrate'||!Number.isSafeInteger(s.attempts)||s.attempts<1||s.attempts>limits.maxAttempts)return null;
  const counts=structure?.counts,n=structure?.n;
  if(!counts||!Number.isSafeInteger(n)||n<1||Object.values(counts).some(v=>!Number.isSafeInteger(v)||v<0)||Object.values(counts).reduce((a,b)=>a+b,0)!==n)return null;
- // Interstitial relocation and mixed variable-population moves do not
- // have one unambiguous substitutional attempted-sweep denominator.
- if(s.site_permissions?.oct?.length||s.site_permissions?.tet?.length)return null;
+ const gc=hasGC(s.kind),sub=hasSGC(s.kind)||hasC(s.kind);
  const types=hasSGC(s.kind)?s.active_types:s.site_permissions?.host??s.swap_types;
- if(!Array.isArray(types)||types.length<2||new Set(types).size!==types.length||types.some(t=>!Number.isSafeInteger(t)||t<1||t>structure.t||reserved.includes(t)))return null;
- if(!hasSGC(s.kind)&&types.filter(t=>counts[t]>0).length<2)return null;
- if(hasSGC(s.kind)&&(!types.includes(s.reference_type)||hasC(s.kind)&&(!Array.isArray(s.swap_types)||s.swap_types.length!==2||new Set(s.swap_types).size!==2||s.swap_types.some(t=>!types.includes(t)))))return null;
- for(const p of prior){
-  if(hasGC(p.kind)||p.site_permissions?.oct?.length||p.site_permissions?.tet?.length)return null;
-  if(hasSGC(p.kind)){
-   if(!Array.isArray(p.active_types))return null;
-   const overlap=p.active_types.filter(t=>types.includes(t)).length;
-   if(overlap>0&&overlap<p.active_types.length)return null;
-  }
+ const active=sub&&Array.isArray(types)&&new Set(types).size===types.length&&types.every(t=>Number.isSafeInteger(t)&&t>=1&&t<=structure.t&&!reserved.includes(t))?types.reduce((a,t)=>a+(counts[t]??0),0):0;
+ let initial=prior.some(p=>hasGC(p.kind)||p.site_permissions?.oct?.length||p.site_permissions?.tet?.length||hasSGC(p.kind)&&(!Array.isArray(p.active_types)||p.active_types.some(t=>types?.includes(t))&&p.active_types.some(t=>!types?.includes(t))));
+ let denominator=active,label='';
+ if(gc){
+  // The catalog defines attempted site sweeps, even when the GC species is empty.
+  const sites=catalog&&!catalogErrors(catalog,structure,metadata).length?catalog.sites.length:0;
+  if(sites&&(!sub||active)){denominator=sites+active;label=sub?'substitutional + catalog sites':'catalog sites';}
+  else {denominator=n;label='initial atom population';initial=true;}
+ }else if(s.site_permissions?.oct?.length||s.site_permissions?.tet?.length){
+  // Occupied interstitial relocation is not an insertion/deletion site sweep.
+  denominator=n;label='initial atom population';initial=true;
+ }else if(!active||!Array.isArray(types)||types.length<2||!hasSGC(s.kind)&&types.filter(t=>counts[t]>0).length<2){
+  denominator=n;label='initial atom population';initial=true;
  }
- const active=types.reduce((a,t)=>a+(counts[t]??0),0);
- return active>0?s.attempts/active:null;
+ if(initial&&!label)label='initial participating atom population';
+ return denominator>0?{value:s.attempts/denominator,label}:null;
 }
+function equivalentSweeps(s,structure,options){return sweepEstimate(s,structure,options)?.value??null;}
 function siteErrors(s,structure,metadata,index){
  if(!siteEnabled(s,metadata))return [];
  const p=s.site_permissions,info=metadata?.interstitials,decorated=info?.schema==='simsforge.crystal-interstitials.v1'&&metadata.count===structure?.n;
@@ -183,7 +185,7 @@ function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,totalStages,g
   }
   return messages;
 }
-const api=Object.freeze({names,limits,defaults,isMC,hasC,hasSGC,hasGC,kindForMoves,movesOf,populatedSGC,catalogErrors,stageErrors,rebaseSGC,permissions,siteEnabled,siteErrors,equivalentSweeps});
+const api=Object.freeze({names,limits,defaults,isMC,hasC,hasSGC,hasGC,kindForMoves,movesOf,populatedSGC,catalogErrors,stageErrors,rebaseSGC,permissions,siteEnabled,siteErrors,equivalentSweeps,sweepEstimate});
 root.SimsForgeMCControls=api;
 if(typeof module==='object'&&module.exports)module.exports=api;
 })(globalThis);

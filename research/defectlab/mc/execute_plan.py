@@ -16,7 +16,10 @@ def sgc_element_metadata(stage, design):
     """Recover chemical labels from the same mapping used to export the potential."""
     manual = (design.get('potential') or {}).get('manual') or {}
     mapping = manual.get('atom_type_mapping')
-    active = stage.get('swap_types') if stage.get('kind') == 'hybrid_c_gcmc' else stage.get('active_types')
+    kind = stage.get('kind')
+    active = stage.get('swap_types') if kind in ('canonical_swap','hybrid_c_gcmc') else stage.get('active_types')
+    if kind == 'fixed_site_gcmc':
+        active = [stage.get('interstitial_type')]
     if not isinstance(mapping, list) or not isinstance(active, list) or not active:
         return {}
     if any(type(t) is not int or not 1 <= t <= len(mapping) for t in active):
@@ -30,7 +33,7 @@ def sgc_element_metadata(stage, design):
     labels = [mapping[t - 1] for t in active]
     if any(not isinstance(e, str) or not re.fullmatch(r'[A-Z][a-z]?', e) for e in labels):
         return {}
-    if len(set(labels)) != len(active):
+    if kind not in ('canonical_swap','fixed_site_gcmc') and len(set(labels)) != len(active):
         return {}
     return {'element_by_type': dict(zip(map(str, active), labels))}
 
@@ -115,11 +118,12 @@ def main():
             elif kind in KINDS:
                 dest = results/('mc_'+id_)
                 spec = {**stage, 'trace_format':stage.get('trace_format','scientific'), 'observables_every':stage.get('observables_every',100)}
-                if kind in ('sgc_transmute','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc','hybrid_c_sgc_gcmc'):
-                    element_data=sgc_element_metadata(stage, config.get('design') or {})
-                    if kind in ('hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc_gcmc') and not element_data:
-                        raise RuntimeError('The hybrid job needs distinct potential element names for the substitutional pool and GC interstitial.')
-                    spec = {**spec, **element_data}
+                element_data=sgc_element_metadata(stage, config.get('design') or {})
+                if kind in ('hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc_gcmc') and not element_data:
+                    raise RuntimeError('The hybrid job needs distinct potential element names for the substitutional pool and GC interstitial.')
+                if stage.get('element_by_type') and stage['element_by_type'] != element_data.get('element_by_type'):
+                    raise RuntimeError('Compiled MC species disagree with the configured atom-type mapping. Recompile the simulation.')
+                spec = {**spec, **element_data}
                 if objective.get('id') == 'csro' and objective.get('stageId') == id_:
                     system=study.get('system') or {}
                     spec={**spec,'csro':{**objective,'parent':system.get('parent'),
