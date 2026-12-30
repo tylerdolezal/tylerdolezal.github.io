@@ -22,11 +22,11 @@ const V=global.SFStatisticsView;
 function descendants(n,p){return [n,...n.children.flatMap(c=>descendants(c,p))].filter(p);}
 const find=(n,tag,txt)=>descendants(n,x=>x.tagName===tag&&(txt===undefined||x.textContent===txt))[0];
 const button=(n,txt)=>find(n,'button',txt);
-function run(n,method='mc',sweep={count:4000,label:'active substitutional sites'}){
- const h=new Element('div');V.mount(h,[['energy','Energy']],()=>[{id:'R01',seed:1,first:1,stride:1,sweep,values:n},{id:'R02',seed:2,first:1,stride:1,sweep,values:n.map((x,i)=>x+Math.sin(i)*.1)}],{method,unit:method==='mc'?'attempts':'ps',cut:0});button(h,'Calculate statistics').onclick();return h;
+async function run(n,method='mc',sweep={count:4000,label:'active substitutional sites'}){
+ const h=new Element('div');V.mount(h,[['energy','Energy']],()=>[{id:'R01',seed:1,first:1,stride:1,sweep,values:n},{id:'R02',seed:2,first:1,stride:1,sweep,values:n.map((x,i)=>x+Math.sin(i)*.1)}],{method,unit:method==='mc'?'attempts':'ps',cut:0});await button(h,'Calculate statistics').onclick();return h;
 }
-test('real controls, SVG marker and replica legend, cumulative chart, manual and full lag range',()=>{
- const a=Float64Array.from({length:12000},(_,i)=>Math.sin(i/700)+Math.sin(i/23)*.1),h=run(a);
+test('real controls, SVG marker and replica legend, cumulative chart, manual and full lag range',async()=>{
+ const a=Float64Array.from({length:12000},(_,i)=>Math.sin(i/700)+Math.sin(i/23)*.1),h=await run(a);
  const figs=()=>descendants(h,x=>x.tagName==='figure');
  assert.equal(figs().length,2);assert.ok(figs()[0].textContent.includes('R01'));assert.ok(figs()[0].textContent.includes('R02'));
  assert.ok(descendants(figs()[0],x=>x.attrs['data-reference']==='MC truncation').length===2);
@@ -40,16 +40,17 @@ test('real controls, SVG marker and replica legend, cumulative chart, manual and
  button(h,'Auto range').onclick();assert.ok(Math.abs(Number(max.value)-before/4000)<1e-10);
  assert.ok(figs()[1].textContent.includes('Cumulative statistical inefficiency'));
 });
-test('legacy canonical move CSV retains accepted-state observations and sweep control',()=>{
+test('legacy canonical move CSV retains accepted-state observations and sweep control',async()=>{
  const n=400,summary={schema:'simsforge.mc-stage-summary.v1',kind:'canonical_swap',attempts:n,atom_count:10,temperature_K:600,seed:4,initial_energy_eV:0,final_energy_eV:Math.sin(200/6),type_populations_initial:{1:5,2:5},type_populations_final:{1:5,2:5},swap_types:[1,2],accepted_swaps:200,rejected_swaps:200};
  const csv=['attempt,atom_id_1,atom_id_2,decision,state_E_eV',...Array.from({length:n},(_,j)=>{const i=j+1;return [i,1,2,i%2?'rejected':'accepted',Math.sin(Math.floor(i/2)/6)].join(',');})].join('\n');
  const q=global.SFReplicaResults.parse(csv,summary);assert(q.verified);assert.equal(q.energy[2],q.energy[3]);
- const h=run(q.energy.slice(1),'mc',V.sweepBasis(q));
+ const h=await run(q.energy.slice(1),'mc',V.sweepBasis(q));
  assert.ok(h.textContent.includes('One sweep = 10 attempted moves'));assert.ok(h.textContent.includes('Cumulative statistical inefficiency'));
 });
-test('MD plots raw running ACF separately, with batch marker and no sweep toggle',()=>{
- const h=run(Float64Array.from({length:2000},(_,i)=>Math.sin(i/8)+Math.sin(i/2)),'md',null);
+test('MD plots raw running ACF separately, with batch marker and no sweep toggle',async()=>{
+ const h=await run(Float64Array.from({length:2000},(_,i)=>Math.sin(i/8)+Math.sin(i/2)),'md',null);
  assert.ok(h.textContent.includes('NOT the MD batch-means estimate'));
  assert.equal(descendants(h,x=>x.tagName==='select').length,1);
  assert.ok(descendants(h,x=>x.attrs['data-reference']==='MD batch length (not ACF cutoff)').length>0);
 });
+

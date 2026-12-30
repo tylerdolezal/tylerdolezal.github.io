@@ -7,7 +7,7 @@ const fmt=(x,d=5)=>Number.isFinite(x)?Number(x.toPrecision(d)).toLocaleString('e
 const plus=s=>s.n?fmt(s.mean,7)+(s.sd===null?'':' ± '+fmt(s.sd,3)):'—';
 const csvCell=x=>x==null||typeof x==='number'&&!Number.isFinite(x)?'':String(x).replace(/"/g,'""').replace(/^(.*[,\r\n"].*)$/s,'"$1"');
 let worker=null, generation=0,cache=new Map();
-function clear(){generation++;worker?.terminate();worker=null;cache=new Map();}
+function clear(){window.SFStatisticsClient?.cancelAll();generation++;worker?.terminate();worker=null;cache=new Map();}
 let archiveCapture=null,archiveErrors=[];
 function save(name,txt,type='text/csv'){
  if(archiveCapture){archiveCapture.set(name,new Blob([txt],{type}));return;}
@@ -420,5 +420,6 @@ function captureExports(container,files){
 }
 window.SFReplicaView={clear,render,tools:{make,fmt,plus,button,table,heading,metric,lineChart,tile,select,csvCell,save,zipFiles,csroPanel,captureExports,palette}};
 })();
+
 
 

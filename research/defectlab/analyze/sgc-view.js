@@ -4,6 +4,7 @@
 const S=window.SFSGCResults,T=window.SFReplicaView.tools;
 const {make,fmt,plus,button,table,heading,metric,lineChart,tile,select,zipFiles,csroPanel,captureExports,csvCell}=T;
 const colors=['#176e75','#a86c4e','#74659a','#728954','#b68b3c','#487b9e','#aa6b89'];
+const sessions=new WeakMap();
 const stats=S.stats, pct=v=>fmt(v*100,6)+'%', mapText=(m,labels={},ref)=>Object.entries(m??{}).filter(([t])=>String(t)!==String(ref)).map(([t,v])=>(labels[t]??'Type '+t)+': '+fmt(v,6)+' eV').join(' · ')||'—';
 const targets=(m,labels={})=>Object.entries(m??{}).map(([t,v])=>(labels[t]??'Type '+t)+': '+pct(v)).join(' · ')||'—';
 const csv=(fileMap,name,headers,rows)=>fileMap.set(name,new Blob([[headers,...rows].map(r=>r.map(csvCell).join(',')).join('\n')+'\n'],{type:'text/csv'}));
@@ -21,7 +22,7 @@ function overlay(rows,fn,title,unit,name,note,options={}){
  const mean=rows.length>1?xs.map(x=>({x,...stats(rows.map(r=>x<=r.result.n?fn(r.result,x):NaN))})).filter(p=>p.n):[];
  return lineChart(title,unit,lines,mean,{exportName:name,note,...options});
 }
-function knownPanel(d,into){
+function knownPanel(d,into,context){
  const {rows,valid,s,system,c}=d,tag=c.id,failed=rows.some(r=>failStatus(r.status)||r.status==='Invalid'||r.status==='Incompatible'),complete=valid.length===rows.length;
  const diagnostics=S.conditionDiagnostics(d),rating=S.conditionHealth({status:complete?'verified':'partial',expected:rows.length,diagnostics,healthFailed:failed},'known');
  const health=tile('Simulation Statistics & Health',valid.length+' / '+rows.length+' verified · '+rating.text,'♥',rating.color);
@@ -38,10 +39,29 @@ function knownPanel(d,into){
  table(['Replica','Late Y range (meV/atom)','Largest composition range (pp)','SGC acceptance change (pp)','Diagnostic'],diagnostics.map(r=>[r.id,fmt(r.potentialRange*1000),fmt(r.compositionRange),fmt(r.acceptanceChange),r.pass?'Stationary':r.reason??'Uncertain'])),
  heading('Replica results','Only compatible, complete, independently seeded stages enter ensemble statistics.'),
  table(['Replica','Status','Seed','Attempts','SGC accepted (%)','Swap accepted (%)','Final Y (eV/atom)','MPI ranks','Wall time','Notes'],rows.map(r=>{const q=r.result;return [r.id,r.status,q?.summary.seed??'—',q?.n??'—',q?fmt(q.acceptance('sgc',q.n,q.n)):'—',q?.families.canonical?fmt(q.acceptance('canonical',q.n,q.n)):'—',q?fmt(q.potential[q.n]/s.atom_count,8):'—',q?.summary.mpi_ranks??'—',q?fmt(q.summary.wall_seconds)+' s':'—',r.note];})));
- window.SFStatisticsView.mc(h,valid);
- const ev=d.correlatedEvidence;
- if(ev?.diagnostics)h.append(heading('Production correlation screen','Final-half attempted states for each species; advisory for fixed Δμ sampling and retained as Knowledge Library evidence. Judge precision against your objective; the heart rating is independent. Unresolved diagnostics do not establish equilibrium.'),table(['Species','Minimum chain ESS','Rank / folded R̂','Correlated MCSE (pp)','Sampling screen'],active.map(t=>{const v=ev.diagnostics[t];return [lab(t),fmt(v?.min_ess),fmt(v?.rhat),fmt(v?.correlated_standard_error==null?null:100*v.correlated_standard_error),v?.reliable?'Passed':'Unresolved (advisory)'];})));
- if(ev?.susceptibility_fraction_per_eV){const q=ev.susceptibility_fraction_per_eV;h.append(heading('Chemical susceptibility','Within-replica composition covariance × N/(kBT), relative to the reference species. Conditional fluctuation response; '+(q.sampling_screen_pass?'sampling screen passed.':'sampling unresolved; descriptive only.')),table(['Species',...q.types.map(lab)],q.matrix.map((v,i)=>[lab(q.types[i]),...v.map(x=>fmt(x,6))])));}
+ window.SFStatisticsView.mc(h,valid,context.cache,tag);
+ if(valid.length){
+  const screen=make('div',null,'ra-panel'),out=make('div'),status=make('p','','ra-muted');
+  h.append(screen);screen.append(heading('Production correlation screen','Final-half attempted states for each species; advisory for fixed Δμ sampling and retained as Knowledge Library evidence. Judge precision against your objective; the heart rating is independent. Unresolved diagnostics do not establish equilibrium.'));
+  function show(ev){
+   out.replaceChildren();
+   if(ev?.diagnostics)out.append(table(['Species','Minimum chain ESS','Rank / folded R̂','Correlated MCSE (pp)','Sampling screen'],active.map(t=>{const v=ev.diagnostics[t];return [lab(t),fmt(v?.min_ess),fmt(v?.rhat),fmt(v?.correlated_standard_error==null?null:100*v.correlated_standard_error),v?.reliable?'Passed':'Unresolved (advisory)'];})));
+   if(ev?.susceptibility_fraction_per_eV){const q=ev.susceptibility_fraction_per_eV;out.append(heading('Chemical susceptibility','Within-replica composition covariance × N/(kBT), relative to the reference species. Conditional fluctuation response; '+(q.sampling_screen_pass?'sampling screen passed.':'sampling unresolved; descriptive only.')),table(['Species',...q.types.map(lab)],q.matrix.map((v,i)=>[lab(q.types[i]),...v.map(x=>fmt(x,6))])));}
+   status.textContent=ev?.diagnostics?'Production evidence calculated.':ev?.reason??'Production correlation not calculated; run when needed.';
+   run.disabled=!!ev;
+  }
+  const run=button('Calculate production correlation',async()=>{
+   if(run.disabled)return;run.disabled=true;status.textContent='Calculating production correlation…';
+   try{
+    const ev=await S.correlatedSummary(d);if(!context.alive())return;
+    if(!ev)throw Error('Production correlation unavailable.');
+    d.correlatedEvidence=ev;context.evidence.set(tag,ev);
+    const K=window.SFKnowledge;if(K)context.saveKnown(K.known(d,context.summary));
+    show(ev);
+   }catch(e){if(context.alive()){run.disabled=false;status.textContent=e.name==='AbortError'?'Calculation cancelled.':e.message;}}
+  });
+  screen.append(run,status,out);show(context.evidence.get(tag));
+ }
 
  if(d.initialization)h.append(heading('Target-centered initialization','Independent randomized labels on one relaxed cell. Late composition means must also agree within 1 percentage point across replicas for the stationarity screen.'),
  table(['Replica','Requested starting composition (at.%)','Actual starting composition (at.%)'],valid.map(r=>[r.id,fmt(100*r.result.summary.composition_initialization.fraction),fmt(r.result.compAt(d.initialization.solute_type,0))])));
@@ -138,7 +158,7 @@ function comparison(set,list,into){
  }
  into.append(overview);
 }
-async function exportData(set,list,active,container,progress,alive){
+async function exportData(set,list,active,container,progress,alive,evidence){
  const files=new Map(),charts=new Map();
  captureExports(container,charts);
  const csro=container.querySelector('.ra-csro-output')?.analysisProvenance;if(csro)put(files,'csro_provenance.json',{condition:active,...csro});
@@ -150,7 +170,7 @@ async function exportData(set,list,active,container,progress,alive){
   if(!alive())throw Error('Analysis selection changed.');
   progress.textContent='Preparing condition '+(i+1)+' of '+set.conditions.length+'…';
   const d=await S.read(set,c),prefix='conditions/'+c.id+'/';
-  put(files,prefix+'analysis.json',S.summarize(d));
+  put(files,prefix+'analysis.json',{...S.summarize(d),...(evidence.has(c.id)?{correlated_sampling:evidence.get(c.id)}:{})});
   // Include original input/output records needed to reproduce the analysis. Large atom snapshots remain in the original results folder.
   for(const [p,f] of set.index){
    if(!p.startsWith(c.base))continue;
@@ -197,12 +217,12 @@ async function render(set,into,alive){
   panel.append(continuation);shell.append(top,panel,progress,cards,compare,detail,archive);
  }else shell.append(top,progress,cards,compare,detail,archive);
  into.append(shell);
- const list=[],evidence=new Map();let first=null;
+ let session=sessions.get(set);if(!session){session={evidence:new Map(),cache:window.SFStatisticsClient.createCache(),saveKnown:window.SFKnowledge?.knownCapture()??(()=>{})};sessions.set(set,session);}
+ const list=[],{evidence,cache,saveKnown}=session;let first=null;
  for(const [i,c] of set.conditions.entries()){
   const d=await S.read(set,c);if(!alive())return;
-  if(d.mode==='known'&&d.valid?.length){d.correlatedEvidence=await S.correlatedSummary(d);if(!alive())return;evidence.set(c.id,d.correlatedEvidence);}
   const summary=S.summarize(d);summary.healthFailed=d.rows?.some(r=>failStatus(r.status)||r.status==='Invalid'||r.status==='Incompatible')??false;list.push(summary);if(i===0)first=d;
-  const K=window.SFKnowledge;if(K)K.saveQuiet(d.mode==='calibrate'?K.calibration(d):K.known(d,summary));
+  const K=window.SFKnowledge;if(K){if(evidence.has(c.id))d.correlatedEvidence=evidence.get(c.id);if(d.mode==='calibrate')K.saveQuiet(K.calibration(d));else saveKnown(K.known(d,summary));}
   progress.textContent='Checked '+(i+1)+' / '+set.conditions.length+' conditions.';
  }
  if(!alive())return;
@@ -217,7 +237,7 @@ async function render(set,into,alive){
   detail.replaceChildren(make('p','Reading '+active+'…','ra-muted'));
   const value=d??await S.read(set,set.conditions[i]);if(!alive()||ticket!==seq)return;value.correlatedEvidence=evidence.get(set.conditions[i].id)??null;
   detail.replaceChildren(heading(active+' · '+fmt(value.c.temperature_K??value.s?.temperature_K??value.raw?.temperature_K)+' K',set.mode==='known'?mapText(value.s?.delta_mu_eV??value.c.delta_mu_eV,value.system?.typeMap,value.s?.reference_type):targets(value.c.target_fractions,value.raw?.element_by_type)));
-  if(value.mode==='known'&&value.rows)knownPanel(value,detail);
+  if(value.mode==='known'&&value.rows)knownPanel(value,detail,{cache,evidence,saveKnown,summary:list[i],alive:()=>alive()&&ticket===seq});
   else if(value.mode==='calibrate')calibrationPanel(set,value,detail,()=>alive()&&ticket===seq);
   else detail.append(make('p',value.note??'No verified data available.','warn'));
  }
@@ -227,12 +247,13 @@ async function render(set,into,alive){
   const heart=document.createElementNS('http://www.w3.org/2000/svg','svg');heart.setAttribute('viewBox','0 0 24 24');heart.style.cssText='position:absolute;right:12px;top:10px;width:19px;height:19px;color:'+rating.color;const shape=document.createElementNS('http://www.w3.org/2000/svg','path');shape.setAttribute('d','M12 21C10.8 21 2 14.7 2 8.8C2 2.7 8.8 1.6 12 6.2C15.2 1.6 22 2.7 22 8.8C22 14.7 13.2 21 12 21Z');shape.setAttribute('fill','currentColor');heart.append(shape);const tip=document.createElementNS('http://www.w3.org/2000/svg','title');tip.textContent=healthText;heart.append(tip);heart.setAttribute('role','img');heart.setAttribute('aria-label',healthText);
   b.style.position='relative';label.style.paddingRight='24px';b.append(label,summary,state,heart);b.onclick=()=>choose(i);opts.push(b);cards.append(b);
  });
- const exportStatus=make('p','','ra-muted'),download=button('Download analysis ZIP',async()=>{download.disabled=true;try{await exportData(set,list,active,shell,exportStatus,alive);exportStatus.textContent='Archive prepared.';}catch(e){exportStatus.textContent='Export failed: '+e.message;}finally{download.disabled=false;}},true);
+ const exportStatus=make('p','','ra-muted'),download=button('Download analysis ZIP',async()=>{download.disabled=true;try{await exportData(set,list,active,shell,exportStatus,alive,evidence);exportStatus.textContent='Archive prepared.';}catch(e){exportStatus.textContent='Export failed: '+e.message;}finally{download.disabled=false;}},true);
  archive.append(heading('Want it all?','Download analysis data for every condition, provenance, the current dashboard figures and any CSRO already calculated. The original atomic snapshots are not duplicated.'),download,exportStatus);
  await choose(0,first);
 }
 window.SFSGCView={render};
 })();
+
 
 
 

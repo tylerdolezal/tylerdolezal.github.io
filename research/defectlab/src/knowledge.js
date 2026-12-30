@@ -153,6 +153,30 @@ async function importRecords(text){
 }
 async function capture(r){if(r)await put(r);}
 function saveQuiet(promise){Promise.resolve(promise).then(capture).catch(e=>console.warn('Knowledge Library:',e.message));}
+// A known-run record is content addressed. Enrichment preserves the original
+// observations and adds evidence, so do not retain the exact bare duplicate or
+// replace an existing enriched record with a later basic import. Snapshot the
+// library only once per dashboard session, not once per condition.
+async function knownBaseId(r){
+ const {id,...fields}=r,{correlated_sampling,...observations}=r.observations;
+ return correlated_sampling?hash(canonical({...fields,observations})):id;
+}
+function knownCapture(storage={all,put,upgrade:(r,base)=>transact('readwrite',o=>{if(!valid(r))throw Error('Invalid knowledge record.');o.put(r);o.delete(base);})}){
+ let index=null,queue=Promise.resolve();
+ return promise=>{
+  // Attach a rejection handler immediately even if a previous storage job is pending.
+  const incoming=Promise.resolve(promise).then(value=>({value}),error=>({error}));
+  const task=queue.then(async()=>{
+   const {value:r,error}=await incoming;if(error)throw error;if(!r)return;
+   if(r.kind!=='sgc_known'){await storage.put(r);return;}
+   if(!index)index=new Set(await Promise.all((await storage.all()).filter(x=>x.kind==='sgc_known'&&x.observations.correlated_sampling).map(knownBaseId)));
+   const base=await knownBaseId(r);
+   if(r.observations.correlated_sampling){await storage.upgrade(r,base);index.add(base);}
+   else if(!index.has(base))await storage.put(r);
+  });
+  queue=task.catch(e=>console.warn('Knowledge Library:',e.message));return queue;
+ };
+}
 const numbers=(map,fn)=>Object.fromEntries(Object.entries(map??{}).filter(([k,v])=>Number.isFinite(v)).map(([k,v])=>[k,fn(v)]));
 async function calibration(d){
  if(!d.certified||!d.raw)return null;const r=d.raw;
@@ -363,8 +387,9 @@ function displayIsotherm(group){
  if(skipped)curve.warnings.unshift(skipped+' duplicate or seed-overlapping record(s) excluded from the fit and scatter to avoid double-counting. Original library records are retained.');
  return curve;
 }
-const api={schema,librarySchema,identify,model,system,hash,record,all,put,remove,importRecords,saveQuiet,calibration,known,canonicalMC,csro,neb,confidence,compatibility,candidates,seedFor,guideRange,isotherm,predict,isothermGroups,displayIsotherm};
+const api={schema,librarySchema,identify,model,system,hash,record,all,put,remove,importRecords,saveQuiet,knownCapture,calibration,known,canonicalMC,csro,neb,confidence,compatibility,candidates,seedFor,guideRange,isotherm,predict,isothermGroups,displayIsotherm};
 root.SFKnowledge=api;if(typeof module!=='undefined')module.exports=api;
 })(globalThis);
+
 
 

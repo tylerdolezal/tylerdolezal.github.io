@@ -260,13 +260,9 @@ async function correlatedSummary(d){
  if(total*types.length>8000000||total>500000||types.length>16)return {schema:'simsforge.sgc-correlated-sampling.v1',window:'final_half_post_attempts',reliable:false,reason:'History exceeds browser correlation budget; use per-observable statistics.'};
  if(rows.some(r=>r.result.n<2))return {schema:'simsforge.sgc-correlated-sampling.v1',window:'final_half_post_attempts',reliable:false,reason:'Insufficient retained observations.'};
  const chains=rows.map(r=>{const q=r.result,start=Math.floor(q.n/2)+1;return {id:r.id,seed:q.summary.seed,arrays:types.map(t=>Float64Array.from({length:q.n-start+1},(_,i)=>q.compAt(t,start+i)/100))};});
- return new Promise(resolve=>{
-  let worker;try{worker=new Worker('statistics-worker.js?v=4');}catch(e){resolve(null);return;}
-  const finish=v=>{clearTimeout(timer);worker.terminate();resolve(v);};
-  const timer=setTimeout(()=>finish(null),120000);
-  worker.onerror=()=>finish(null);worker.onmessage=({data})=>finish(data.error?null:data);
-  worker.postMessage({sgc:{chains,types,temperature:s.temperature_K,activeCount:s.active_atom_count,reference:s.reference_type}},chains.flatMap(c=>c.arrays.map(a=>a.buffer)));
- });
+ const client=root.SFStatisticsClient??(typeof module!=='undefined'?require('./statistics-client.js'):null);
+ if(!client)return null;
+ return client.submit({sgc:{chains,types,temperature:s.temperature_K,activeCount:s.active_atom_count,reference:s.reference_type}},chains.flatMap(c=>c.arrays.map(a=>a.buffer))).promise;
 }
 function summarize(d){
  if(d.mode==='calibrate')return {id:d.c.id,study_intent:'calibration',status:d.status,certified:!!d.certified,temperature:d.c.temperature_K??d.raw?.temperature_K,target:d.c.target_fractions??d.raw?.target_fractions,raw:d.raw,note:d.note};
@@ -276,3 +272,4 @@ function summarize(d){
 const api={discover,read,parse,sampling,summarize,correlatedSummary,stats,label,conditionDiagnostics,validateInitialization,studyIntent,conditionHealth,intentLabel:I.intentLabel};
 root.SFSGCResults=api;if(typeof module!=='undefined')module.exports=api;
 })(globalThis);
+

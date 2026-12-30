@@ -2,6 +2,7 @@
 (function(root){
 'use strict';
 const T=()=>root.SFReplicaView.tools;
+const client=root.SFStatisticsClient??(typeof module!=='undefined'?require('./statistics-client.js'):null);
 function history(q){
  const options=[{id:'energy',label:'Potential energy (eV)',value:i=>q.energy[i]}];
  if(q.potential&&q.families&&(q.families.sgc||q.families.gcmc))options.push({id:'potential',label:'Ensemble potential (eV)',value:i=>q.potential[i]});
@@ -26,34 +27,38 @@ function sweepBasis(q){
  }
  return null;
 }
-function mc(into,rows){
+function mc(into,rows,cache=client.createCache(),scope='mc'){
  if(!rows.length)return;
  const opts=history(rows[0].result);
  mount(into,opts.map(o=>[o.id,o.label]),(id,cut)=>rows.map(r=>{const q=r.result,o=history(q).find(x=>x.id===id),start=Math.floor(q.n*cut/100)+1;
-  return {id:r.id,seed:q.summary?.seed,stage:q.summary?.id,first:start,stride:1,sweep:sweepBasis(q),values:Float64Array.from({length:q.n-start+1},(_,j)=>o.value(start+j))};}),{unit:'attempts',method:'mc'});
- populationCovariance(into,rows);
+  return {id:r.id,seed:q.summary?.seed,stage:q.summary?.id,first:start,stride:1,sweep:sweepBasis(q),values:Float64Array.from({length:q.n-start+1},(_,j)=>o.value(start+j))};}),{unit:'attempts',method:'mc',cache,scope});
+ populationCovariance(into,rows,cache,scope);
 }
-function populationCovariance(into,rows){
+function populationCovariance(into,rows,cache,scope){
  const first=rows[0].result,types=first.summary?.active_types??[],gc=!!first.occupancy;
  if(types.length+(gc?1:0)<2||types.length>16||!first.countAt&&types.length)return;
  const {make,heading,button,table,fmt}=T(),host=make('div',null,'ra-panel'),out=make('div');
  into.append(host);host.append(heading('Joint population fluctuations','Aligned post-attempt populations, including rejected and unavailable proposals. Sample covariance in atoms² is a descriptive fluctuation, not uncertainty of the mean or a certified susceptibility.'));
  const label=make('label','Discard initial (%)','ra-field'),cut=make('input');cut.type='number';cut.min=0;cut.max=90;cut.step=1;cut.value=50;label.append(cut);
- let active=null;const run=button('Calculate population covariance',()=>{
-  if(!cut.checkValidity()||cut.value==='')return;active?.terminate();out.replaceChildren();
-  const names=[...types.map(t=>'Type '+t),...(gc?['Interstitial']:[])],size=rows.reduce((s,r)=>s+r.result.n-Math.floor(r.result.n*Number(cut.value)/100),0)*names.length;
+ let active=null;const run=button('Calculate population covariance',async()=>{
+  if(!cut.checkValidity()||cut.value==='')return;active?.cancel();out.replaceChildren();
+  const discard=Number(cut.value),key=JSON.stringify([scope,'covariance',discard]);
+  const names=[...types.map(t=>'Type '+t),...(gc?['Interstitial']:[])],size=rows.reduce((s,r)=>s+r.result.n-Math.floor(r.result.n*discard/100),0)*names.length;
   if(size>8000000){out.append(make('p','Population matrix exceeds memory budget. Choose a smaller retained interval.','ra-warning'));return;}
-  const chains=rows.map(r=>{const q=r.result,start=Math.floor(q.n*Number(cut.value)/100)+1,n=q.n-start+1;let j=0;
-   const arrays=types.map(t=>Float64Array.from({length:n},(_,i)=>q.countAt(t,start+i)));
-   if(gc)arrays.push(Float64Array.from({length:n},(_,i)=>{const x=start+i;while(j+1<q.occupancy.length&&q.occupancy[j+1].x<=x)j++;return q.occupancy[j].y;}));return {id:r.id,arrays};});
-  try{active=new Worker('statistics-worker.js?v=4');}catch(e){out.append(make('p',e.message,'ra-warning'));return;}
-  run.disabled=true;const discard=Number(cut.value);cut.disabled=true;
-  active.onerror=e=>{active?.terminate();active=null;run.disabled=cut.disabled=false;out.append(make('p',e.message||'Worker failed.','ra-warning'));};
-  active.onmessage=({data:d})=>{active?.terminate();active=null;run.disabled=cut.disabled=false;if(!host.isConnected)return;if(d.error){out.append(make('p',d.error,'ra-warning'));return;}
+  run.disabled=cut.disabled=true;
+  try{
+   let d=cache.get(key);
+   if(!d){
+    const chains=rows.map(r=>{const q=r.result,start=Math.floor(q.n*discard/100)+1,n=q.n-start+1;let j=0;
+     const arrays=types.map(t=>Float64Array.from({length:n},(_,i)=>q.countAt(t,start+i)));
+     if(gc)arrays.push(Float64Array.from({length:n},(_,i)=>{const x=start+i;while(j+1<q.occupancy.length&&q.occupancy[j+1].x<=x)j++;return q.occupancy[j].y;}));return {id:r.id,arrays};});
+    active=client.submit({covariance:chains},chains.flatMap(c=>c.arrays.map(a=>a.buffer)));d=await active.promise;cache.put(key,d);
+   }
+   if(!host.isConnected)return;
    for(const r of d.covariances)out.append(heading(r.id+' · '+r.n+' samples'),table(['Population',...names],r.matrix.map((v,i)=>[names[i],...v.map(x=>fmt(x,7))])));
    out.append(button('Export population covariance JSON',()=>T().save('population_covariance.json',JSON.stringify({schema:'simsforge.population-covariance.v1',discardPercent:discard,units:'atoms²',names,replicas:d.covariances},null,2),'application/json')));
-  };
-  active.postMessage({covariance:chains},chains.flatMap(c=>c.arrays.map(a=>a.buffer)));
+  }catch(e){if(host.isConnected&&e.name!=='AbortError')out.append(make('p',e.message,'ra-warning'));}
+  finally{active=null;run.disabled=cut.disabled=false;}
  });
  cut.onchange=()=>out.replaceChildren();host.append(label,run,out);
 }
@@ -63,22 +68,25 @@ function mount(into,options,source,config){
  section.append(heading('Correlated sampling & uncertainty','Observable-specific estimates from the original retained samples, never the display-decimated curve. Choose a defensible stationary interval; no diagnostic proves equilibrium.'));
  const controls=make('div',null,'ra-controls'),obs=select('Observable',options,options[0][0]),cutLabel=make('label','Discard initial (%)','ra-field'),cut=make('input');
  cut.type='number';cut.min=0;cut.max=90;cut.step=1;cut.value=config.cut??50;cutLabel.append(cut);
- const status=make('p','','ra-muted'),output=make('div');let worker=null,token=0,report=null;
+ const status=make('p','','ra-muted'),output=make('div'),cache=config.cache??client.createCache();let worker=null,token=0,report=null;
  const run=button('Calculate statistics',()=>calculate(false),true),advice=button('Suggest cutoff',()=>calculate(true)),cancel=button('Cancel',()=>reset());
- const reset=()=>{token++;worker?.terminate();worker=null;run.disabled=advice.disabled=false;cancel.hidden=true;report=null;output.replaceChildren();status.textContent='Calculate for the selected observable and interval.';};
+ const reset=()=>{token++;worker?.cancel();worker=null;run.disabled=advice.disabled=false;cancel.hidden=true;report=null;output.replaceChildren();status.textContent='Calculate for the selected observable and interval.';};
  obs.s.onchange=cut.onchange=reset;controls.append(obs.l,cutLabel,run,advice,cancel);
  section.append(controls,status,output);reset();
- function calculate(suggest){
+ async function calculate(suggest){
   if(!cut.checkValidity()||cut.value==='')return;reset();let chains,gen=++token;
-  try{chains=source(obs.s.value,suggest?0:Number(cut.value));if(!chains.length)throw Error('No eligible observations.');if(chains.reduce((n,c)=>n+c.values.length,0)>8000000)throw Error('Retained histories exceed memory budget. Increase discard or select one replica.');if(chains.some(c=>!(c.stride>0)))throw Error('Irregular or missing sample cadence; correlation estimates withheld.');}
-  catch(e){status.textContent=e.message;return;}
-  try{worker=new Worker('statistics-worker.js?v=4');}catch(e){status.textContent=e.message;return;}
+  const key=JSON.stringify([config.scope??'local',config.method,obs.s.value,suggest?'suggest':Number(cut.value)]);
   run.disabled=advice.disabled=true;cancel.hidden=false;status.textContent='Calculating from retained samples…';
-  worker.onerror=e=>{if(gen!==token)return;worker?.terminate();worker=null;run.disabled=advice.disabled=false;cancel.hidden=true;status.textContent=e.message||'Worker failed.';};
-  const metadata=chains.map(({id,seed,stage,first,stride,sweep,values})=>({id,seed,stage,first,stride,sweep,n:values.length}));
-  worker.onmessage=({data:d})=>{
-   if(gen!==token)return;worker?.terminate();worker=null;run.disabled=advice.disabled=false;cancel.hidden=true;
-   if(!section.isConnected)return;if(d.error){status.textContent=d.error;return;}
+  try{
+   let cached=cache.get(key);
+   if(!cached){
+    chains=source(obs.s.value,suggest?0:Number(cut.value));if(!chains.length)throw Error('No eligible observations.');if(chains.reduce((n,c)=>n+c.values.length,0)>8000000)throw Error('Retained histories exceed memory budget. Increase discard or select one replica.');if(chains.some(c=>!(c.stride>0)))throw Error('Irregular or missing sample cadence; correlation estimates withheld.');
+    const metadata=chains.map(({id,seed,stage,first,stride,sweep,values})=>({id,seed,stage,first,stride,sweep,n:values.length}));
+    worker=client.submit({chains,method:config.method,suggest},chains.map(c=>c.values.buffer));
+    const d=await worker.promise;cached={metadata,d};cache.put(key,cached);
+   }
+   if(gen!==token||!section.isConnected)return;
+   const {metadata,d}=cached;
    if(suggest){status.textContent='Advisory only: maximizes estimated ESS over candidate suffixes (0–50% discard). Review traces and other observables before adopting.';
     output.append(table(['Replica','Suggested first sample ('+config.unit+')','Estimated ESS'],metadata.map((m,i)=>[m.id,d.suggestions[i]?fmt(m.first+d.suggestions[i].start*m.stride):'No reliable cutoff',fmt(d.suggestions[i]?.ess)])));return;}
    status.textContent='Estimates conditional on a stationary interval. Constant or short histories are flagged.';
@@ -91,8 +99,9 @@ function mount(into,options,source,config){
    const curves=report.chains.map((r,i)=>({...r,rho:d.results[i].fullACF??r.acf})).filter(r=>r.rho.length);
    if(curves.length){report.acfExportNote='acf contains the first 256 lags for backwards compatibility; visualizations use the full available ACF at original cadence.';plotDiagnostics(output,curves,config);}
    output.append(button('Export statistics JSON',()=>T().save('correlated_'+obs.s.value+'_statistics.json',JSON.stringify(report,null,2),'application/json')));
-  };
-  worker.postMessage({chains,method:config.method,suggest},chains.map(c=>c.values.buffer));
+  }catch(e){if(gen===token&&section.isConnected)status.textContent=e.name==='AbortError'?'Calculation cancelled.':e.message;}
+  finally{if(gen===token){worker=null;run.disabled=advice.disabled=false;cancel.hidden=true;}}
+
  }
 }
 
@@ -204,4 +213,5 @@ async function csro(into,g,rows){
 }
 root.SFStatisticsView={mc,mount,history,csro,parseCSRO,sweepBasis,sweepScale,lagLimits,displayPoints,cumulative};
 })(globalThis);
+
 
