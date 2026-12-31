@@ -16,6 +16,15 @@ function replicaEligible(p){
   Array.isArray(protocol)&&protocol.some(s=>pythonKinds.has(s.kind))&&
   protocol.every(s=>pythonKinds.has(s.kind)||['minimization','dynamics','equilibration','annealing','relaxation','loading'].includes(s.kind));
 }
+function gcMatrix(p){
+ const stages=JSON.parse(p?.compiled?.files?.['mc_plan.json']??'{"stages":[]}').stages??[];
+ const selected=stages.filter(s=>s.gc_conditions?.length);
+ if(!selected.length)return null;
+ if(stages.length!==1||selected.length!==1||!selected[0].bulk_reference)throw Error('GC sweeps require one standalone automatic-reservoir stage.');
+ const s=selected[0],replicas=p.studySettings?.replicas??1;
+ if(selected[0].gc_conditions.length>100||!Number.isSafeInteger(replicas)||replicas<1||replicas>20)throw Error('Invalid GC sweep size.');
+ return {schema:'simsforge.gc-study.v1',stageId:s.id,replicas,conditions:s.gc_conditions.map((q,i)=>({...q,id:'C'+String(i+1).padStart(3,'0')}))};
+}
 function studyError(p){
  if(!p?.studySettings)return '';
  const {replicas,intent}=p.studySettings;
@@ -27,10 +36,10 @@ function studyError(p){
  return rs?.validate?.(p)?.join(' ')??'';
 }
 // All HPC scripts (including the Job Builder preview) share one scheduler contract.
-function schedulerScript(c,role='production',{energyArray=false,sharedRelax=false}={}){
- if(!['slurm','pbs'].includes(c.scheduler)||!['prepare','production','aggregate'].includes(role))throw Error('Unsupported scheduler or job stage.');
- const array=role==='production'&&c.replica_execution==='array', aggregate=role==='aggregate';
- const nodes=aggregate?1:c.nodes, ppn=aggregate?1:c.mpi_processes_per_node, threads=aggregate?1:c.threads_per_process;
+function schedulerScript(c,role='production',{energyArray=false,sharedRelax=false,sharedGC=false}={}){
+ if(!['slurm','pbs'].includes(c.scheduler)||!['prepare','production','aggregate','gc-reference'].includes(role))throw Error('Unsupported scheduler or job stage.');
+ const array=role==='production'&&c.replica_execution==='array', aggregate=role==='aggregate', gcRef=role==='gc-reference';
+ const nodes=aggregate||gcRef?1:c.nodes, ppn=aggregate||gcRef?1:c.mpi_processes_per_node, threads=aggregate?1:c.threads_per_process;
  const wall=role==='production'?c.walltime:'02:00:00', memory=aggregate?null:c.memory_gb_per_node, gpus=aggregate?0:c.gpus_per_node;
  if(c.scheduler==='pbs'&&!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,229}$/.test(c.job_name))throw Error('PBS job names must begin with a letter or digit and contain at most 230 safe characters.');
  const range=array?'1-'+c.replica_count+(energyArray?'%'+c.energy_concurrency:''):null;
@@ -55,27 +64,30 @@ function schedulerScript(c,role='production',{energyArray=false,sharedRelax=fals
  if(role==='prepare'){
   lines.push('source ./bootstrap.sh','sf_init_modules || true','source ./site-setup.sh','sf_bootstrap_python','python3 configure.py --prepare-runtime','source ./.simsforge-runtime.env');
   if(sharedRelax)lines.push('python3 execute.py --prepare');
+
  }else{
   lines.push('if [[ ! -f .simsforge-runtime.env ]]; then echo "Runtime preparation did not complete. Run bash submit.sh from the package root." >&2; exit 2; fi','source ./.simsforge-runtime.env');
-  if(aggregate)lines.push('python3 _execute_impl.py --aggregate');
+  if(gcRef)lines.push('python3 -m mc.gc_reference');
+  else if(aggregate)lines.push('python3 _execute_impl.py --aggregate');
   else lines.push('python3 execute.py'+(array?' '+(energyArray?'--case':'--replica')+' "'+(c.scheduler==='slurm'?'${SLURM_ARRAY_TASK_ID:?Missing array index}':'${PBS_ARRAY_INDEX:?Missing array index}')+'"':''));
  }
  return lines.join('\n')+'\n';
 }
-function schedulerSubmit(c,energyArray){
+function schedulerSubmit(c,energyArray,sharedGC=false){
  const common='#!/bin/bash\nset -eu\ncd "$(dirname "$0")"\nif [[ -n "${SLURM_JOB_ID:-}${PBS_JOBID:-}" ]]; then echo "Run bash submit.sh on the login node, not through sbatch or qsub." >&2; exit 2; fi\nif (( $# )); then echo "Usage: bash submit.sh" >&2; exit 2; fi\nmkdir -p logging\n';
  const guard=energyArray?'if [[ -d results/comparisons || -e results/energy-comparison.json ]]; then echo "Archive previous results before submitting." >&2; exit 2; fi\n':'';
  const client=c.scheduler==='slurm'?'sbatch':'qsub';
- const checks='command -v '+client+' >/dev/null || { echo "Scheduler command '+client+' is not available." >&2; exit 2; }\nfor script in prepare.sh production.sh'+(energyArray?' aggregate.sh':'')+'; do\n  [[ -r "$script" ]] || { echo "Missing $script." >&2; exit 2; }\ndone\n';
+ const checks='command -v '+client+' >/dev/null || { echo "Scheduler command '+client+' is not available." >&2; exit 2; }\nfor script in prepare.sh production.sh'+(sharedGC?' gc_reference.sh':'')+(energyArray?' aggregate.sh':'')+'; do\n  [[ -r "$script" ]] || { echo "Missing $script." >&2; exit 2; }\ndone\n';
  if(c.scheduler==='slurm')return common+guard+checks+
-  'submit_job() {\n  local id\n  id=$(sbatch --parsable "$@") || return $?\n  id=${id%%;*}\n  [[ "$id" =~ ^[0-9]+$ ]] || { echo "Unexpected sbatch job ID: $id" >&2; return 2; }\n  printf "%s\\n" "$id"\n}\nPREP=$(submit_job prepare.sh)\necho "Preparation job: $PREP"\nTASKS=$(submit_job --dependency=afterok:"$PREP" production.sh)\necho "Production job: $TASKS"\n'+(energyArray?'AGG=$(submit_job --dependency=afterok:"$PREP",afterany:"$TASKS" aggregate.sh)\necho "Aggregation job: $AGG"\n':'');
+  'submit_job() {\n  local id\n  id=$(sbatch --parsable "$@") || return $?\n  id=${id%%;*}\n  [[ "$id" =~ ^[0-9]+$ ]] || { echo "Unexpected sbatch job ID: $id" >&2; return 2; }\n  printf "%s\\n" "$id"\n}\nPREP=$(submit_job prepare.sh)\necho "Preparation job: $PREP"\n'+(sharedGC?'REF=$(submit_job --dependency=afterok:"$PREP" gc_reference.sh)\necho "GC reference job: $REF"\n':'')+'TASKS=$(submit_job --dependency=afterok:"$'+(sharedGC?'REF':'PREP')+'" production.sh)\necho "Production job: $TASKS"\n'+(energyArray?'AGG=$(submit_job --dependency=afterok:"$PREP",afterany:"$TASKS" aggregate.sh)\necho "Aggregation job: $AGG"\n':'');
  return common+guard+checks+
-  'submit_job() {\n  local id\n  id=$(qsub -j oe -o "$PWD/logging/" "$@") || return $?\n  [[ "$id" =~ ^[0-9]+(\\[\\])?([.][A-Za-z0-9_.-]+)?(@[A-Za-z0-9_.-]+)?$ ]] || { echo "Unexpected qsub job ID: $id" >&2; return 2; }\n  printf "%s\\n" "$id"\n}\nPREP=$(submit_job prepare.sh)\necho "Preparation job: $PREP"\nTASKS=$(submit_job -W "depend=afterok:$PREP" production.sh)\necho "Production job: $TASKS"\n'+(energyArray?'AGG=$(submit_job -W "depend=afterok:$PREP,afterany:$TASKS" aggregate.sh)\necho "Aggregation job: $AGG"\n':'');
+  'submit_job() {\n  local id\n  id=$(qsub -j oe -o "$PWD/logging/" "$@") || return $?\n  [[ "$id" =~ ^[0-9]+(\\[\\])?([.][A-Za-z0-9_.-]+)?(@[A-Za-z0-9_.-]+)?$ ]] || { echo "Unexpected qsub job ID: $id" >&2; return 2; }\n  printf "%s\\n" "$id"\n}\nPREP=$(submit_job prepare.sh)\necho "Preparation job: $PREP"\n'+(sharedGC?'REF=$(submit_job -W "depend=afterok:$PREP" gc_reference.sh)\necho "GC reference job: $REF"\n':'')+'TASKS=$(submit_job -W "depend=afterok:$'+(sharedGC?'REF':'PREP')+'" production.sh)\necho "Production job: $TASKS"\n'+(energyArray?'AGG=$(submit_job -W "depend=afterok:$PREP,afterany:$TASKS" aggregate.sh)\necho "Aggregation job: $AGG"\n':'');
 }
 async function build(p,c,submit,execute,exportId,nebRunner,configureSource,bootstrapSource){if(!p?.data||!p.design||!p.compiled?.files?.['main.in']||!p.compiled?.files?.['postprocess.in']||p.compiled.schema_version!==5)throw Error('Return to Simulation Designer and regenerate inputs for this version.');const files=p.compiled.files, names=p.design.potential.manual.files, usesMC=typeof files['mc_plan.json']==='string'; if(!names.every(n=>p.potentialFiles.some(f=>f.name===n&&f.size)))throw Error('Missing potential files');const entries=[],add=(n,v)=>entries.push([c.job_name+'/'+n,v]),json=v=>JSON.stringify(v,null,2)+'\n';
  const mcPlan=usesMC?JSON.parse(files['mc_plan.json']):null,mcStages=mcPlan?.stages?.filter(s=>pythonKinds.has(s.kind))??[];
  if(usesMC&&(!mcStages.length||mcStages.some(s=>typeof s.checkpoint_end!=='boolean'||!['scientific','gzip','csv'].includes(s.trace_format))))throw Error('Return to Simulation Designer and recompile to apply Scientific data management.');
- if(mcStages.some(s=>s.gc_sampling==='relaxation-assisted'||s.bulk_reference)&&(c.nodes??1)*(c.mpi_processes_per_node??1)!==1)throw Error('Relaxation-assisted GC and automatic bulk references require one MPI rank per replica.');
+ const sharedGC=mcStages.some(s=>s.bulk_reference);
+ if(mcStages.some(s=>s.gc_sampling==='relaxation-assisted')&&(c.nodes??1)*(c.mpi_processes_per_node??1)!==1)throw Error('Relaxation-assisted GC requires one MPI rank until native MPI rollback validation. Static GC and bulk reference estimation support independent production resources.');
  if(p.energyComparison){
   const e=p.energyComparison, cs=e.cases;
   if(e.manifest?.schema!=='simsforge.energy-comparison.v1'||!Array.isArray(cs)||cs.length<2||cs.length>80||cs.length!==e.manifest.cases?.length||p.studySettings||usesMC)throw Error('Invalid energy comparison. Return to the designer.');
@@ -90,11 +102,13 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource,boots
  if(studyProblem)throw Error(studyProblem);
  const plannedReplicas=!!p.studySettings&&replicaEligible(p);
  const sgc=root.SFSGCStudy??(typeof module!=='undefined'?require('./sgc-study.js'):null);
- const matrix=sgc?.make(p.design,p.metadata,p.studySettings);
+ const matrix=sgc?.make(p.design,p.metadata,p.studySettings), gcStudy=gcMatrix(p);
+ if(matrix&&gcStudy)throw Error('Cannot combine SGC and GC condition sweeps.');
  const knowledge=root.SFKnowledge??(typeof module!=='undefined'?require('./knowledge.js'):null);
  const energy_model=await knowledge.identify(p);
  if(matrix?.initial_relaxation_policy)energy_model.initial_relaxation_policy=matrix.initial_relaxation_policy;
  let knowledgeRecords=[];
+ if(sharedGC){try{const refs=knowledge.gcReferenceCandidates(await knowledge.all(),energy_model);if(refs.length)add('configuration/gc-reference-candidates.json',json(refs));}catch(e){console.warn('GC reference library unavailable; preparing a fresh reference.',e.message);}}
  if(matrix?.mode==='calibrate'||matrix?.discovery_mode==='guided')try{knowledgeRecords=await knowledge.all()}catch(e){if(matrix.discovery_mode==='guided')throw Error('Knowledge Library unavailable: '+e.message);console.warn('Knowledge Library unavailable; using physical initial guess.',e.message)}
  if(matrix?.discovery_mode==='guided')sgc.resolveGuided(matrix,knowledgeRecords,energy_model,knowledge);
  if(matrix){
@@ -125,20 +139,36 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource,boots
   if(workflow){matrix.workflow=workflow;add('configuration/workflow.json',json(workflow));add('results/workflow.json',json(workflow));}
   add('configuration/sgc-study.json',json(matrix));add('results/sgc-study.json',json(matrix));
  }
- if(p.studySettings&&!matrix){
+ if(gcStudy){
+  if(c.replica_count!==gcStudy.conditions.length*gcStudy.replicas)throw Error('GC sweep task count differs from job settings; reload Job Builder.');
+  const rs=root.SFResearchStudy??(typeof module!=='undefined'?require('./research-study.js'):null),baseId=exportId??newExportId();
+  gcStudy.exportId=baseId;
+  for(const [i,cond] of gcStudy.conditions.entries()){
+   const d=structuredClone(p.design),stage=d.protocol[Number(gcStudy.stageId)-1];
+   stage.temperature_K=cond.temperature_K;stage.gc_reservoir={...stage.gc_reservoir,concentration:cond.concentration,unit:cond.unit};
+   const opts={...p.studySettings,intent:'diagnostics',replicas:gcStudy.replicas,seed:1+(((p.studySettings?.seed??47291)-1+i*gcStudy.replicas*7919)%2147483646)};
+   cond.researchStudy={...rs.create({...p,design:d,studySettings:opts},baseId+'-'+cond.id),energy_model};
+   const folder='results/conditions/'+cond.id+'/';
+   add(folder+'metadata.json',json({schema:'simsforge.results.v1',exportId:cond.researchStudy.exportId,design:d,configuration:p.metadata??{},energy_model,replicas:gcStudy.replicas}));
+   add(folder+'research-study.json',json(cond.researchStudy));
+   add(folder+'condition.json',json({schema:'simsforge.gc-condition.v1',id:cond.id,temperature_K:cond.temperature_K,concentration:cond.concentration,unit:cond.unit}));
+  }
+  add('configuration/gc-study.json',json(gcStudy));add('results/gc-study.json',json(gcStudy));
+ }
+ if(p.studySettings&&!matrix&&!gcStudy){
   const rs=root.SFResearchStudy??(typeof module!=='undefined'?require('./research-study.js'):null);
   if(!rs?.create)throw Error('Research study metadata is missing. Reload Job Builder.');
   const metadata=json({...rs.create(p,exportId??newExportId()),energy_model});
   add('configuration/research-study.json',metadata);
   add('results/research-study.json',metadata);
  }
- if(!matrix)add('results/metadata.json',json({schema:'simsforge.results.v1',...(p.projectStage?{projectStage:p.projectStage}:{}),exportId:exportId??null,design:p.design,configuration:p.metadata??{},energy_model,neb_plan:files['neb_plan.json']?JSON.parse(files['neb_plan.json']):undefined,replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.21.19",job:c,design:p.design,energy_model}));if(usesMC){
+ if(!matrix&&!gcStudy)add('results/metadata.json',json({schema:'simsforge.results.v1',...(p.projectStage?{projectStage:p.projectStage}:{}),exportId:exportId??null,design:p.design,configuration:p.metadata??{},energy_model,neb_plan:files['neb_plan.json']?JSON.parse(files['neb_plan.json']):undefined,replicas:p.studySettings?.replicas??1}));add('configuration/structure.data',p.data);add('configuration/metadata.json',json(p.metadata??{}));for(const f of p.potentialFiles){if(!/^[\w.+-]+$/.test(f.name)||['.','..'].includes(f.name))throw Error('Unsafe potential filename');add('potentials/'+f.name,f);}for(const [n,v] of Object.entries(files)){if(!/^[\w.-]+$/.test(n)||typeof v!=='string'||/\{\{/.test(v))throw Error('Invalid compiled input');add('sims_file/'+n,v);}add('config.json',json({schema_version:1,simsforge_version:"0.21.19",job:c,design:p.design,energy_model}));if(usesMC){
  if(p.quickStart)throw Error('Python Monte Carlo export is available in Custom Build only.');
 
  const pure=root.SimsForgeMCPython??(typeof module!=='undefined'?require('./mc-python-assets.js'):null);
  if(!pure?.['engine.py']||!pure?.['execute_plan.py'])throw Error('Python Monte Carlo runner is missing. Reload Job Builder.');
  for(const [n,v] of Object.entries(pure)){
-  if(n==='replica_runner.py'&&!plannedReplicas)continue;
+  if(n==='replica_runner.py'&&!plannedReplicas&&!gcStudy)continue;
   if(n==='analysis_archive.py')continue;
   if(!/^[a-z_][a-z_0-9]*\.py$/.test(n)||typeof v!=='string')throw Error('Unsafe Python module.');
   add('mc/'+n,v);
@@ -146,7 +176,7 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource,boots
 
  if(pure['calibration.py']&&pure['calibration_runner.py'])add('calibrate_sgc.py','from mc.calibration_runner import cli\n\nif __name__ == "__main__":\n    raise SystemExit(cli())\n');
  if(plannedReplicas&&!pure['replica_runner.py'])throw Error('The independent-replica runner is missing. Reload Job Builder.');
- add('_execute_impl.py','from mc.'+(matrix?'condition_runner':plannedReplicas?'replica_runner':'launcher')+' import cli\n\nif __name__ == "__main__":\n    raise SystemExit(cli())\n');
+ add('_execute_impl.py','from mc.'+(gcStudy?'gc_condition_runner':matrix?'condition_runner':plannedReplicas?'replica_runner':'launcher')+' import cli\n\nif __name__ == "__main__":\n    raise SystemExit(cli())\n');
 }else add('_execute_impl.py',execute);if(typeof configureSource!=='string'||!configureSource.trim())throw Error('System configuration runtime missing');add('configure.py',configureSource);add('execute.py',`import sys
 from configure import check
 import subprocess
@@ -165,12 +195,14 @@ if __name__ == '__main__':
  const energyArray=!!p.energyComparison&&c.replica_execution==='array';
  const sharedRelax=!!matrix?.initial_relaxation_policy&&c.replica_execution==='array';
  add('logging/','');
- add('prepare.sh',schedulerScript(c,'prepare',{sharedRelax}));
+ add('prepare.sh',schedulerScript(c,'prepare',{sharedRelax,sharedGC}));
+ if(sharedGC)add('gc_reference.sh',schedulerScript(c,'gc-reference'));
  add('production.sh',schedulerScript(c,'production',{energyArray}));
  if(energyArray)add('aggregate.sh',schedulerScript(c,'aggregate'));
- add('submit.sh',schedulerSubmit(c,energyArray));
+ add('submit.sh',schedulerSubmit(c,energyArray,sharedGC));
 
 }add('results/','');let guidedNote=usesMC?'\nThis is a Python-orchestrated MPI-capable preview job. Install NumPy, MPI-compatible mpi4py for multiple ranks, and a working LAMMPS Python module with its shared library (the command-line lmp binary alone is not enough). Launch execute.py, not main.in. MC steps share the live LAMMPS state with native steps. MC attempts do not advance MD time; velocities are reinitialized at the first MD step after MC. Scientific is the default: results/mc_NNN contains history.csv.gz (exact accepted-state energy and move decisions, directed composition or occupancy changes), optional interval observables.csv, summary and scientific audits, and an end-of-stage structure (the last MC stage shares final.data; no duplicate end.data). Additional structure snapshots and binary checkpoints are opt-in. Native MC warnings and errors are streamed to a concise diagnostic log; full move proposals and native transcripts are retained only in Full audit or Debug. Full audit uses moves.csv.gz; Debug uses moves.csv. Import results/ directly into the analyzer. No extra packaging step is required and no duplicate analysis archive is created automatically. Fixed-site GCMC retains an immutable catalog, and the imported host must be the exact host used to find those sites. This preview has no in-place restart for mixed protocols. Adaptive calibration studies run calibration automatically. The separate calibrate_sgc.py command also supports standalone bulk calibration from JSON settings.\n':'';
+ if(sharedGC)guidedNote+='\nThe approximately 4000-host-atom pure-parent GC reference is calculated once in preparation (or reused after exact fingerprint and convergence checks). Production replicas read the shared immutable reference and calculate their own μ from temperature and concentration. The reference does not constrain production MPI ranks. Relaxation-assisted production remains one rank pending native MPI tests.\n';
  if(p.energyComparison)guidedNote+='\nEnergy comparison: '+p.energyComparison.cases.length+' structures are minimized independently, '+(c.environment==='hpc'&&c.replica_execution==='array'?'using scheduler arrays followed by aggregation':'sequentially in one allocation')+'. Launch the generated execute.py (or bash submit.sh on HPC), not main.in directly. Each case has its own final.data, energy.csv and logs in results/comparisons/CNNN/. Import the outer results folder; energy-comparison.json and CSV include all case statuses. Only converged cases contribute to raw energy differences. Different atom counts require explicit reservoir chemical potentials to interpret formation or insertion energies. Use a fresh extraction or archive existing comparison results to rerun.\n';
  if(matrix)guidedNote+='\nSGC '+matrix.mode+' study: '+matrix.conditions.length+' condition(s), '+matrix.replicas+' independent sampling replicas per condition. Results are isolated in results/conditions/CNNN/. For prescribed and discovery sweeps, open the outer results folder to compare conditions. Energy-probe sweeps resolve the actual signed Δμ on the compute system; the probe report is retained per replica. Knowledge-guided sweeps explicitly record the compatible observations used to interpolate the range. Eligible bulk studies automatically perform one shared zero-pressure isotropic CG relaxation before all probes or MC; results/preparation retains the relaxed structure and provenance. All subsequent conditions and replicas use the same fixed coordinates and volume. Inspect calibration/calibration.json for composition convergence; nonconvergence never supplies a usable Δμ. HPC job arrays assign one known-Δμ replica or one whole adaptive calibration condition per allocation.\n';
  else if(plannedReplicas)guidedNote+='\nThis study runs '+p.studySettings.replicas+' independent replica(s) '+(c.replica_execution==='array'?'via scheduler job array':'sequentially')+' using the configured MPI ranks per replica. Every replica reloads the original structure and uses its own recorded seed. Its output is under results/replicas/RNN/. Open the outer results/ folder once to compare the whole study. replica-status.json records progress and failures; a failed replica is not part of completed-run statistics. Allow wall time for all replicas and use a fresh extraction to rerun.\n';
@@ -249,5 +281,5 @@ Scientific output is written to \`results/\`. SLURM and PBS scheduler stdout and
 LAMMPS units metal are used. In atom-resolved output, c_dl_stress[1..6] denotes signed stress times volume in bar·Å³, with components xx, yy, zz, xy, xz, yz; kinetic and virial terms are included. Divide by an explicitly chosen atomic volume before interpreting local stress (and divide by 10000 to convert bar to GPa). Atomic volume is not uniquely defined. Global stress is normalized by the entire simulation box volume, which may include empty space for nonperiodic boundaries. Thermodynamic outputs are instantaneous, not time averages. To map atom types to elements, use configuration/metadata.json and config.json.
 
 Final outputs are generated only if all stages complete successfully. Use a fresh directory or archive the existing results before rerunning; result files with the same names will be overwritten.\n`);return zip(entries);}
-root.DLPackage={zip,build,newExportId,replicaEligible,studyError,schedulerScript};if(typeof module!=='undefined')module.exports=root.DLPackage;
+root.DLPackage={zip,build,newExportId,replicaEligible,studyError,schedulerScript,gcMatrix};if(typeof module!=='undefined')module.exports=root.DLPackage;
 })(globalThis);

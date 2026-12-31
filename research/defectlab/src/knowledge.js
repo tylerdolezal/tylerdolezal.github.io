@@ -218,6 +218,19 @@ async function gcReference(r,m,source){
   system:system({typeMap:Object.fromEntries(energy.atom_type_mapping.map((e,i)=>[i+1,e])),atomCount:d.structure?.atom_count,geometry:md.geometry,parent:md.parent,latticeParameterA:md.lattice_parameter,boundary:d.structure?.boundary}),
   observations:{...ref,gc_sampling:r.gcSampling,source:{exportId:m?.exportId??null,path:source??null}}});
 }
+function gcReferenceCandidates(records,energy){
+ const seen=new Set(), out=[];
+ for(const r of records){
+  if(!valid(r)||r.kind!=='gc_reference'||r.quality!=='bulk_reference_converged')continue;
+  const o=r.observations;
+  if(o?.identity?.policy!=='pure-parent-isotropic-cg-4000-v1'||!o.reference_id||!o.evidence_sha256||o.site_seed_warning||seen.has(o.evidence_sha256))continue;
+  if(canonical(o.identity.atom_type_mapping)!==canonical(energy.atom_type_mapping)||
+     !Object.entries(o.potential_sha256??{}).every(([k,v])=>energy.fingerprints[k]===v))continue;
+  const evidence={...o};for(const k of ['temperature_K','concentration','unit','mu_eV','site_fraction','atomic_fraction','gc_sampling','source'])delete evidence[k];
+  out.push(evidence);seen.add(o.evidence_sha256);
+ }
+ return out;
+}
 function seedFor(records,identity,condition){
  const c=condition.calibration,target=c.target_fractions,ref=c.reference_type;
  const matches=[];
@@ -402,7 +415,7 @@ function displayIsotherm(group){
  if(skipped)curve.warnings.unshift(skipped+' duplicate or seed-overlapping record(s) excluded from the fit and scatter to avoid double-counting. Original library records are retained.');
  return curve;
 }
-const api={schema,librarySchema,identify,model,system,hash,record,all,put,remove,importRecords,saveQuiet,knownCapture,calibration,known,canonicalMC,csro,neb,gcReference,confidence,compatibility,candidates,seedFor,guideRange,isotherm,predict,isothermGroups,displayIsotherm};
+const api={schema,librarySchema,identify,model,system,hash,record,all,put,remove,importRecords,saveQuiet,knownCapture,calibration,known,canonicalMC,csro,neb,gcReference,gcReferenceCandidates,confidence,compatibility,candidates,seedFor,guideRange,isotherm,predict,isothermGroups,displayIsotherm};
 root.SFKnowledge=api;if(typeof module!=='undefined')module.exports=api;
 })(globalThis);
 

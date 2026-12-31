@@ -1,5 +1,8 @@
 """Serial, fixed-volume trial relaxation and dilute bulk reservoir reference."""
 import hashlib
+import json
+import os
+import sys
 import math
 from pathlib import Path
 import tempfile
@@ -26,7 +29,6 @@ def settings(raw=None):
 
 def minimize(state, raw, volume=False):
     s = settings(raw)
-    require(state.size == 1, 'GC relaxation requires one MPI rank')
     lmp = state.lmp
     lmp.command('min_style cg')
     lmp.command('min_modify norm two')
@@ -43,7 +45,9 @@ def minimize(state, raw, volume=False):
                 lmp.command('unfix sf_gc_box')
         energy = state.score()
         n = int(lmp.extract_global('nlocal'))
-        force = float(np.linalg.norm(lmp.numpy.extract_atom('f')[:n, :3]))
+        local_f = lmp.numpy.extract_atom('f')[:n, :3]
+        force_sq = float(np.sum(local_f**2))
+        force = math.sqrt(state.comm.allreduce(force_sq) if state.comm is not None else force_sq)
         pressure = float(lmp.get_thermo('press')) if volume else None
         if math.isfinite(force) and force <= s['ftol_eV_A'] * 1.01 and (
                 not volume or math.isfinite(pressure) and abs(pressure) <= PRESSURE_TOL_BAR):
@@ -67,6 +71,7 @@ BASIS = {
 
 
 def chemical_potential(e0, temperature, concentration, unit, multiplicity):
+    require(math.isfinite(e0) and math.isfinite(temperature) and temperature>0, 'Invalid reservoir energy or temperature')
     require(unit in ('ppm', 'at%') and type(concentration) in (int,float)
             and math.isfinite(concentration) and concentration > 0, 'Invalid reservoir concentration')
     x = concentration / (1e6 if unit == 'ppm' else 100)
@@ -88,7 +93,9 @@ def bulk_geometry(ref):
         ratio = float(ref['c_over_a'])
         require(math.isfinite(ratio) and 1 <= ratio <= 3, 'Invalid HCP c/a ratio')
         cell[2] *= ratio
-    reps = np.maximum(4, np.ceil(20/cell).astype(int))
+    # Choose an approximately cubic 4000-host-atom reference (at least four cells/axis).
+    target_length=(4000*np.prod(cell)/len(basis))**(1/3)
+    reps=np.maximum(4,np.rint(target_length/cell).astype(int))
     require(np.prod(reps)*len(basis) <= 100000, 'Bulk reference exceeds 100,000 atoms')
     positions = np.array([(np.array(i)+q)*cell for i in np.ndindex(*reps) for q in basis])
     seed, multiplicity = families[ref['site_family']]
@@ -116,26 +123,53 @@ def source_masses(path):
     return masses
 
 
-def resolve(factory, stage, design, root=Path('.')):
-    ref = stage['bulk_reference']
-    minim = settings(stage.get('gc_minimization'))
-    mapping = design['potential']['manual']['atom_type_mapping']
-    def symbol(t):
-        val = mapping[t-1] if isinstance(mapping,list) else mapping.get(str(t))
-        return val.get('element') if isinstance(val,dict) else val
-    host, solute = ref['parent_type'], stage['interstitial_type']
-    require(host != solute and symbol(host) == ref['parent_element'] and
-            symbol(solute) == ref['interstitial_element'], 'Bulk reference atom mapping differs from design')
-    meta = __import__('json').loads((root/'configuration/metadata.json').read_text())
-    require(meta.get('parent_element') == ref['parent_element'] and
-            meta.get('parent') == ref['lattice'] and meta.get('lattice_parameter') == ref['a_A'],
-            'Bulk parent reference differs from structure metadata')
-    if ref['lattice'] == 'HCP':
-        require(meta.get('c_over_a',meta.get('ratio')) == ref['c_over_a'], 'Bulk HCP ratio differs from metadata')
-    xyz, dims, fraction, m, reps = bulk_geometry(ref)
-    chemical_potential(0, stage['temperature_K'], ref['concentration'], ref['unit'], m)
-    masses = source_masses(root/'configuration/structure.data')
-    require(host in masses and solute in masses, 'Reference type mass unavailable')
+POLICY = 'pure-parent-isotropic-cg-4000-v1'
+GC_KINDS = {'fixed_site_gcmc','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc_gcmc'}
+
+
+def digest(value):
+    # JSON browser round trips turn integral floats into ints; canonicalize them.
+    def normalized(v):
+        if isinstance(v,dict):return {k:normalized(x) for k,x in v.items()}
+        if isinstance(v,list):return [normalized(x) for x in v]
+        if type(v) is float and math.isfinite(v) and v.is_integer():return int(v)
+        return v
+    return hashlib.sha256(json.dumps(normalized(value),sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+
+def identity(stage,design,root):
+    """Temperature, concentration, replica seed and production geometry are NOT reservoir-energy inputs."""
+    ref=stage['bulk_reference']
+    minim=settings(stage.get('gc_minimization'))
+    mapping=design['potential']['manual']['atom_type_mapping']
+    host,solute=ref['parent_type'],stage['interstitial_type']
+    require(isinstance(mapping,list) and 1<=host<=len(mapping) and 1<=solute<=len(mapping)
+            and host!=solute and mapping[host-1]==ref['parent_element'] and mapping[solute-1]==ref['interstitial_element'],
+            'Bulk reference mapping differs from design')
+    meta=json.loads((root/'configuration/metadata.json').read_text())
+    require(meta.get('parent_element')==ref['parent_element'] and meta.get('parent')==ref['lattice']
+            and meta.get('lattice_parameter')==ref['a_A'],'Bulk reference differs from structure metadata')
+    if ref['lattice']=='HCP':
+        require(meta.get('c_over_a',meta.get('ratio'))==ref['c_over_a'],'HCP ratio differs from metadata')
+    xyz,dims,fraction,m,reps=bulk_geometry(ref)
+    chemical_potential(0,stage['temperature_K'],ref['concentration'],ref['unit'],m)
+    masses=source_masses(root/'configuration/structure.data')
+    require(set(masses)==set(range(1,len(mapping)+1)),'Reference requires mass for each type')
+    files=[root/'sims_file/potential.mod',*sorted((root/'potentials').iterdir())]
+    potential={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file()}
+    key={k:v for k,v in ref.items() if k not in ('concentration','unit')}
+    return dict(policy=POLICY,reference=key,interstitial_type=solute,atom_type_mapping=mapping,
+                masses={str(k):v for k,v in masses.items()},repeats=reps.tolist(),host_atoms=len(xyz),
+                site_multiplicity=m,minimization=minim,pressure_tolerance_bar=PRESSURE_TOL_BAR,
+                potential_sha256=potential)
+
+
+def resolve(factory,stage,design,root=Path('.')):
+    ident=identity(stage,design,root)
+    ref=stage['bulk_reference']; minim=ident['minimization']
+    host,solute=ref['parent_type'],stage['interstitial_type']
+    xyz,dims,fraction,m,reps=bulk_geometry(ref)
+    masses={int(k):v for k,v in ident['masses'].items()}
     with tempfile.TemporaryDirectory(prefix='sf_gc_',dir=root) as tmp:
         data = Path(tmp)/'bulk.data'
         with data.open('w') as f:
@@ -170,14 +204,118 @@ def resolve(factory, stage, design, root=Path('.')):
             version = lmp.version()
         finally:
             lmp.close()
-    e0 = inserted['energy_eV']-bulk['energy_eV']
-    mu, theta, x = chemical_potential(e0,stage['temperature_K'],ref['concentration'],ref['unit'],m)
-    potential_files = [root/'sims_file/potential.mod', *sorted((root/'potentials').iterdir())]
-    return {**ref, 'schema':'simsforge.gc-bulk-reference.v1', 'model':'dilute-independent-site-minimized-energy',
-            'temperature_K':stage['temperature_K'], 'host_atoms':len(xyz), 'repeats':reps.tolist(),
-            'site_multiplicity':m, 'site_fraction':theta, 'atomic_fraction':x, 'E0_eV':e0, 'mu_eV':mu,
-            'bulk':bulk,'inserted':inserted,'site_seed_displacement_A':drift,
-            'site_seed_warning':drift > .15*ref['a_A'],
-            'minimization':minim,'pressure_tolerance_bar':PRESSURE_TOL_BAR, 'lammps_version':version,
-            'potential_sha256':{str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest()
-                                for p in potential_files if p.is_file()}}
+    e0=inserted['energy_eV']-bulk['energy_eV']
+    evidence={**ident['reference'],'schema':'simsforge.gc-bulk-reference.v1',
+              'model':'dilute-independent-site-minimized-energy','identity':ident,'reference_id':digest(ident),
+              'host_atoms':len(xyz),'repeats':reps.tolist(),'site_multiplicity':m,'E0_eV':e0,
+              'bulk':bulk,'inserted':inserted,'site_seed_displacement_A':drift,
+              'site_seed_warning':drift>.15*ref['a_A'],'minimization':minim,
+              'pressure_tolerance_bar':PRESSURE_TOL_BAR,'lammps_version':version,
+              'potential_sha256':ident['potential_sha256']}
+    evidence['evidence_sha256']=digest(evidence)
+    return evidence
+
+
+def verify_evidence(evidence,ident):
+    require(isinstance(evidence,dict) and evidence.get('schema')=='simsforge.gc-bulk-reference.v1'
+            and evidence.get('identity')==ident and evidence.get('reference_id')==digest(ident),
+            'Bulk reference identity mismatch')
+    require(evidence.get('evidence_sha256')==digest({k:v for k,v in evidence.items() if k!='evidence_sha256'}),
+            'Bulk reference evidence checksum mismatch')
+    require(not evidence.get('site_seed_warning') and math.isfinite(evidence['site_seed_displacement_A'])
+            and 0<=evidence['site_seed_displacement_A']<=.15*ident['reference']['a_A'],
+            'Bulk insertion departed substantially from selected site')
+    require(all(evidence.get(k)==ident[k] for k in ('host_atoms','repeats','site_multiplicity','minimization','pressure_tolerance_bar','potential_sha256'))
+            and all(evidence.get(k)==v for k,v in ident['reference'].items()),'Bulk reference metadata mismatch')
+    require(type(evidence.get('lammps_version')) is int and evidence['lammps_version']>0,'Missing LAMMPS version')
+    for k in ('bulk','inserted'):
+        v=evidence[k]
+        require(all(math.isfinite(v[x]) for x in ('energy_eV','force_norm_eV_A','pressure_bar','volume_A3'))
+                and 0<=v['force_norm_eV_A']<=ident['minimization']['ftol_eV_A']*1.01
+                and abs(v['pressure_bar'])<=PRESSURE_TOL_BAR and v['volume_A3']>0,'Unconverged bulk reference')
+    require(math.isfinite(evidence['E0_eV']) and evidence['E0_eV']==evidence['inserted']['energy_eV']-evidence['bulk']['energy_eV'],
+            'Reference insertion energy mismatch')
+    return evidence
+
+
+def condition_report(evidence,stage):
+    ref=stage['bulk_reference']
+    mu,theta,x=chemical_potential(evidence['E0_eV'],stage['temperature_K'],ref['concentration'],ref['unit'],evidence['site_multiplicity'])
+    # Keep checksum-scoped evidence separate from condition-specific values.
+    return {**evidence,'temperature_K':stage['temperature_K'],'concentration':ref['concentration'],'unit':ref['unit'],
+            'mu_eV':mu,'site_fraction':theta,'atomic_fraction':x}
+
+
+def write_atomic(path,value):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode='w',dir=path.parent,delete=False) as f:
+        tmp=Path(f.name)
+        try:
+            json.dump(value,f,indent=2,allow_nan=False); f.write('\n'); f.flush(); os.fsync(f.fileno())
+        except BaseException:
+            tmp.unlink(missing_ok=True); raise
+    tmp.replace(path)
+
+
+def prepared_evidence(root,stage,design):
+    ident=identity(stage,design,root)
+    path=root/'configuration'/'gc-references'/(digest(ident)+'.json')
+    require(path.is_file(),'Shared GC reference missing. Run preparation first (bash submit.sh on HPC).')
+    return verify_evidence(json.loads(path.read_text()),ident)
+
+
+def ensure_prepared(root,allow_create=True,factory=None):
+    """Called by serial orchestration only; array tasks never compute references independently."""
+    root=Path(root).resolve()
+    plan=json.loads((root/'sims_file'/'mc_plan.json').read_text())
+    stages=[s for s in plan['stages'] if s.get('bulk_reference')]
+    if not stages:return
+    config=json.loads((root/'config.json').read_text()); design=config['design']
+    for stage in stages:
+        ident=identity(stage,design,root); key=digest(ident)
+        path=root/'configuration'/'gc-references'/(key+'.json')
+        if path.exists():
+            prepared_evidence(root,stage,design);continue
+        require(allow_create,'Shared GC reference missing. Submit using bash submit.sh.')
+        lock=path.with_suffix('.lock');lock.parent.mkdir(parents=True,exist_ok=True)
+        lock.mkdir()
+        try:
+            if path.exists(): prepared_evidence(root,stage,design);continue
+            if factory is None:
+                from lammps import lammps
+                factory=lammps
+            evidence=None
+            candidates=root/'configuration'/'gc-reference-candidates.json'
+            if candidates.exists():
+                # Reuse only an exact, checksummed, converged reference from the same LAMMPS build date.
+                lmp=factory(cmdargs=['-screen','none','-log','none'])
+                try: version=lmp.version()
+                finally: lmp.close()
+                for item in json.loads(candidates.read_text()):
+                    try:
+                        if item.get('lammps_version')!=version:continue
+                        evidence=verify_evidence(item,ident);break
+                    except (RuntimeError,ValueError,TypeError,KeyError):continue
+            if evidence is None:
+                cwd=Path.cwd()
+                try:
+                    os.chdir(root)
+                    evidence=resolve(factory,stage,design,root)
+                finally: os.chdir(cwd)
+                # Retain failed site evidence for review, but do not publish a usable reference.
+                write_atomic(root/'results'/'preparation'/('gc-'+key+'.json'),evidence)
+                verify_evidence(evidence,ident)
+            write_atomic(root/'results'/'preparation'/('gc-'+key+'.json'),evidence)
+            write_atomic(path,evidence)
+            print('Prepared shared GC reference '+key+'; E0='+str(evidence['E0_eV'])+' eV',flush=True)
+        finally:lock.rmdir()
+
+
+if __name__=='__main__':
+    try:
+        if any(int(os.environ.get(k,'1'))>1 for k in ('OMPI_COMM_WORLD_SIZE','PMI_SIZE','PMIX_SIZE') if os.environ.get(k,'1').isdigit()):
+            raise RuntimeError('GC reference preparation must be launched once, not under production MPI.')
+        ensure_prepared(Path.cwd())
+    except Exception as error:
+        print('GC reference preparation failed: '+str(error),file=sys.stderr)
+        sys.exit(1)

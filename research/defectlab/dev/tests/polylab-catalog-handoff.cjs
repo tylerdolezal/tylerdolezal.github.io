@@ -65,3 +65,26 @@ test('GC preview compiles a concentration-derived Fe/O reservoir and shared CG s
  const legacy=MC.gcSettings({...stage,gc_sampling:undefined,gc_reservoir:undefined,mu_eV:-1},data.metadata,mapping);
  assert.deepEqual(legacy,{gc_sampling:'static',mu_eV:-1});
 });
+test('GC sweep packages one shared reference with independent eight-rank production tasks',async()=>{
+ const header='elements: [Co, Fe, Mn, O]\nembeddings: {}\nbonds: {}\nfunctions: {}\n';
+ const mapping=['Fe','Co','O'],potential=new File([header],'FeO.yace');
+ const stage={kind:'fixed_site_gcmc',attempts:100,temperature_K:600,seed:42,interstitial_type:3,gc_sampling:'static',gc_reservoir:{mode:'bulk_concentration',unit:'ppm',concentration:100,site_family:'oct',sweep_temperatures:'600,900',sweep_concentrations:'100,200'},tokens:[]};
+ const p={data:new File([data.data],'structure.data'),metadata:data.metadata,mcSiteManifest:manifest,potentialFiles:[potential],studySettings:{intent:'diagnostics',replicas:5,seed:42},design:{structure:{atom_style:'atomic',atom_count:structure.n,boundary:['p','p','p'],atom_types:Object.fromEntries(mapping.map((e,i)=>[i+1,{element:e}]))},potential:{manual:{pair_style:'pace',files:['FeO.yace'],atom_type_mapping:mapping},commands:A.commands('FeO.yace',header,mapping)},protocol:[stage]}};
+ p.compiled={schema_version:5,files:await C.compile(p,load)};
+ const Package=require('../../src/package');
+ const job={job_name:'gc',environment:'hpc',scheduler:'slurm',nodes:1,mpi_processes_per_node:8,threads_per_process:1,replica_execution:'array',replica_count:20,walltime:'01:00:00',mc_mpi_launcher:'mpirun -np {ranks}'};
+ const blob=await Package.build(p,job,'','','gc-test',null,'# configure','# bootstrap');
+ const b=Buffer.from(await blob.arrayBuffer()), entries={};let pos=0;
+ while(b.readUInt32LE(pos)===0x04034b50){const len=b.readUInt16LE(pos+26),size=b.readUInt32LE(pos+18),name=b.toString('utf8',pos+30,pos+30+len);pos+=30+len+b.readUInt16LE(pos+28);entries[name]=b.toString('utf8',pos,pos+size);pos+=size;}
+ assert.match(entries['gc/gc_reference.sh'],/#SBATCH --ntasks=1\n/);
+ assert.match(entries['gc/production.sh'],/#SBATCH --ntasks=8\n/);
+ assert.match(entries['gc/production.sh'],/#SBATCH --array=1-20/);
+ assert.match(entries['gc/submit.sh'],/afterok:"\$REF"/);
+ assert.match(entries['gc/_execute_impl.py'],/mc.gc_condition_runner/);
+ assert.ok(entries['gc/mc/gc_reference.py']);assert.ok(entries['gc/mc/gc_condition_runner.py']);
+ const matrix=JSON.parse(entries['gc/configuration/gc-study.json']);assert.equal(matrix.conditions.length,4);assert.equal(matrix.replicas,5);
+ assert.equal(new Set(matrix.conditions.flatMap(c=>c.researchStudy.replicas.map(r=>r.seed))).size,20);
+ stage.gc_sampling='relaxation-assisted';
+ p.compiled={schema_version:5,files:await C.compile(p,load)};
+ await assert.rejects(Package.build(p,job,'','','gc-test',null,'# configure','# bootstrap'),/one MPI rank/);
+});

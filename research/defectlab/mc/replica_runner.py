@@ -140,6 +140,9 @@ def main(root=None, replica=None):
     study = read(manifest)
     plan = read(root / 'sims_file' / 'mc_plan.json')
     state = initial_status(study, plan)
+    if any(s.get('bulk_reference') for s in plan['stages']):
+        from .gc_reference import ensure_prepared
+        ensure_prepared(root,allow_create=replica is None and not (os.environ.get("SLURM_JOB_ID") or os.environ.get("PBS_JOBID")))
     results_manifest = results / 'research-study.json'
     if results_manifest.exists():
         if read(results_manifest) != study:

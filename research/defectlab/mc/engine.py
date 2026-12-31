@@ -217,6 +217,11 @@ class LammpsState:
         coords = old['x'] if old is not None else xyz.tolist()
         made = self.lmp.create_atoms(1, [atom_id], [atom_type], coords, **opts)
         require(made == 1, f'LAMMPS failed to create interstitial atom ID {atom_id}')
+        # Verify exactly one owned copy across all MPI domains.
+        if self.comm is not None:
+            n=int(self.lmp.extract_global('nlocal'))
+            ids=self.lmp.numpy.extract_atom('id')[:n]
+            require(self.comm.allreduce(int(np.count_nonzero(ids==atom_id)))==1,'Distributed insertion ownership mismatch')
 
     def delete(self, atom_id):
         require(not self.lmp.has_id('group', DELETE_GROUP), f'LAMMPS group {DELETE_GROUP} is already in use')
@@ -227,28 +232,42 @@ class LammpsState:
             self.lmp.command(f'group {DELETE_GROUP} delete')
 
     def snapshot(self):
-        require(self.size == 1, 'Trial relaxation requires one MPI rank')
-        n = int(self.lmp.extract_global('nlocal'))
-        order = np.argsort(self.lmp.numpy.extract_atom('id')[:n])
-        return {k:self.lmp.numpy.extract_atom(k)[:n][order].copy()
-                for k in ('id','type','x','v','image')}
+        n=int(self.lmp.extract_global('nlocal'))
+        fields=('id','type','x','v','image')
+        local={k:self.lmp.numpy.extract_atom(k)[:n].copy() for k in fields}
+        if self.comm is not None:
+            parts=self.comm.allgather(local)
+            local={k:np.concatenate([p[k] for p in parts],axis=0) for k in fields}
+        order=np.argsort(local['id'])
+        require(len(order)==self.lmp.get_natoms() and len(np.unique(local['id']))==len(order),'Snapshot atom ownership mismatch')
+        return {k:local[k][order] for k in fields}
 
     def restore_snapshot(self, saved, energy):
-        current = set(map(int,self.arrays()[0]))
-        desired = set(map(int,saved['id']))
-        for id_ in current-desired:
-            self.delete(id_)
-        for j,id_ in enumerate(saved['id']):
-            if int(id_) not in current:
-                self.insert(int(id_),int(saved['type'][j]),saved['x'][j],
-                            old={'x':saved['x'][j].tolist(),'v':saved['v'][j].tolist(),
-                                 'image':[int(saved['image'][j])]})
-        n = int(self.lmp.extract_global('nlocal'))
-        order = np.argsort(self.lmp.numpy.extract_atom('id')[:n])
-        require(np.array_equal(self.lmp.numpy.extract_atom('id')[:n][order],saved['id']),
-                'Relaxed rollback atom IDs differ')
-        for k in ('type','x','v','image'):
-            self.lmp.numpy.extract_atom(k)[:n][order] = saved[k]
+        if self.comm is not None:
+            # Recreate the accepted atomic state collectively to place atoms on
+            # their correct domains even if a trial migrated them far away.
+            # Only atomic systems without persistent per-atom fixes/groups are
+            # eligible. Production activation awaits native LAMMPS MPI testing.
+            self.lmp.command('delete_atoms group all compress no')
+            made=self.lmp.create_atoms(len(saved['id']),saved['id'].tolist(),saved['type'].tolist(),
+                saved['x'].reshape(-1).tolist(),v=saved['v'].reshape(-1).tolist(),image=saved['image'].tolist())
+            require(made==len(saved['id']),'Distributed rollback failed to recreate accepted atoms')
+        else:
+            current = set(map(int,self.arrays()[0]))
+            desired = set(map(int,saved['id']))
+            for id_ in current-desired:
+                self.delete(id_)
+            for j,id_ in enumerate(saved['id']):
+                if int(id_) not in current:
+                    self.insert(int(id_),int(saved['type'][j]),saved['x'][j],
+                                old={'x':saved['x'][j].tolist(),'v':saved['v'][j].tolist(),
+                                     'image':[int(saved['image'][j])]})
+            n = int(self.lmp.extract_global('nlocal'))
+            order = np.argsort(self.lmp.numpy.extract_atom('id')[:n])
+            require(np.array_equal(self.lmp.numpy.extract_atom('id')[:n][order],saved['id']),
+                    'Relaxed rollback atom IDs differ')
+            for k in ('type','x','v','image'):
+                self.lmp.numpy.extract_atom(k)[:n][order] = saved[k]
         self.assert_box()
         self.rollback_count += 1
         self.verify_accepted_energy(energy)

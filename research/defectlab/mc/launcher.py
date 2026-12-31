@@ -20,4 +20,6 @@ def cli():
     root=Path(__file__).resolve().parents[1]
     if any(k in os.environ for k in ("OMPI_COMM_WORLD_RANK","PMI_RANK","PMIX_RANK")) and "OMPI_COMM_WORLD_SIZE" in os.environ:
         raise RuntimeError("Launch execute.py directly; it launches MPI internally.")
+    from .gc_reference import ensure_prepared
+    ensure_prepared(root,allow_create=not (os.environ.get("SLURM_JOB_ID") or os.environ.get("PBS_JOBID")))
     return subprocess.call(driver_command(root),cwd=root)

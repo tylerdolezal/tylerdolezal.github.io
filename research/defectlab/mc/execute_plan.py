@@ -64,8 +64,8 @@ def main():
         if mode not in ('static','relaxation-assisted'):
             raise RuntimeError('Unknown GC sampling mode.')
         if mode=='relaxation-assisted' or s.get('bulk_reference'):
-            if expected != 1 or s['kind'] not in gc_kinds:
-                raise RuntimeError('GC relaxation and automatic reservoirs require a serial GC task.')
+            if s['kind'] not in gc_kinds or (mode=='relaxation-assisted' and expected!=1):
+                raise RuntimeError('Relaxation-assisted GC remains limited to one MPI rank until native MPI rollback validation.')
             if mode=='relaxation-assisted':
                 meta=json.loads(Path('configuration/metadata.json').read_text())
                 if len(stages)!=1 or meta.get('frozen_atom_ids') or (meta.get('mechanical') or {}).get('enabled'):
@@ -99,14 +99,19 @@ def main():
         raise RuntimeError('Install a compatible LAMMPS Python module with its shared library and NumPy; the lmp executable alone is not enough.') from error
     for stage in stages:
         if stage.get('bulk_reference'):
-            from mc.gc_reference import resolve
-            print('Resolving pure-parent bulk GC reservoir for stage '+stage['id'],flush=True)
-            report=resolve(lammps,stage,config['design'])
+            from mc.gc_reference import prepared_evidence, condition_report, write_atomic
+            payload=None
+            if rank==0:
+                try:
+                    report=condition_report(prepared_evidence(root,stage,config['design']),stage)
+                    write_atomic(results/('gc_reference_'+stage['id']+'.json'),report)
+                    payload=(report,None)
+                except Exception as error:
+                    payload=(None,str(error))
+            report,error=comm.bcast(payload,root=0) if comm is not None else payload
+            if error:raise RuntimeError(error)
             stage['mu_eV']=report['mu_eV']
             stage['reservoir_reference']=report
-            (results/('gc_reference_'+stage['id']+'.json')).write_text(json.dumps(report,indent=2)+'\n')
-            if report['site_seed_warning']:
-                raise RuntimeError('Bulk insertion departed substantially from chosen site seed. Review reservoir reference JSON or supply manual μ.')
     if comm is not None: comm.Barrier()
     # Every generated native stage has its own log. Do not write a duplicate
     # LAMMPS screen transcript of every zero-step MC energy evaluation.

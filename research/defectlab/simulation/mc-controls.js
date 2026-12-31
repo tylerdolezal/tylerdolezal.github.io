@@ -202,6 +202,16 @@ function gcSettings(s,metadata,mapping,context={}){
  check(['ppm','at%'].includes(reservoir.unit)&&['oct','tet'].includes(reservoir.site_family)&&Number.isFinite(reservoir.concentration),'Enter a bulk atomic concentration and reference interstitial site family.');
  const x=reservoir.concentration/(reservoir.unit==='ppm'?1e6:100),m=(lattice==='BCC'?3:1)*(reservoir.site_family==='tet'?2:1);
  check(x>0&&x<1&&x/(m*(1-x))<1,'Bulk atomic concentration must be positive and below the selected sublattice capacity.');
+ const values=(raw,fallback)=>{if(raw==null||raw.trim()==='')return [fallback];const tokens=raw.trim().split(/[\s,]+/);const a=tokens.map(Number);check(a.length<=100&&a.every(Number.isFinite)&&new Set(a).size===a.length,'Enter unique finite sweep values (up to 100 conditions).');return a;};
+ const temps=values(reservoir.sweep_temperatures,s.temperature_K),concs=values(reservoir.sweep_concentrations,reservoir.concentration);
+ check(temps.every(t=>t>=.01&&t<=1e6)&&concs.every(c=>{const z=c/(reservoir.unit==='ppm'?1e6:100);return z>0&&z<1&&z/(m*(1-z))<1;}),'Invalid GC temperature or concentration sweep.');
+ if(reservoir.sweep_temperatures?.trim()||reservoir.sweep_concentrations?.trim()){
+   check((context.totalStages==null||context.totalStages===1)&&!s.pairRole&&!context.paired,'GC concentration sweeps require a standalone MC stage.');
+   check(temps.length*concs.length<=100,'Limit GC studies to 100 conditions.');
+   out.gc_conditions=temps.flatMap(temperature_K=>concs.map(concentration=>({temperature_K,concentration,unit:reservoir.unit})));
+ }
+
+
  out.bulk_reference={parent_element:element,parent_type:matches[0],interstitial_element:species,lattice,a_A:a,
    ...(lattice==='HCP'?{c_over_a:ratio}:{}),site_family:reservoir.site_family,concentration:reservoir.concentration,unit:reservoir.unit};
  return out;
