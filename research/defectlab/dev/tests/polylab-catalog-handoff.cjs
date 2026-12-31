@@ -96,3 +96,26 @@ test('GC sweep packages one shared reference with independent eight-rank product
   assert.ok(bytes.includes('mc.launcher import reference_cli'));
  }
 });
+test('standalone and MC/MD share all seven ensemble combinations and GC reference settings',async()=>{
+ const header='elements: [Co, Fe, Mn, O]\nembeddings: {}\nbonds: {}\nfunctions: {}\n';
+ const mapping=['Fe','Co','O'],potential=new File([header],'FeO.yace');
+ const base={data:new File([data.data],'structure.data'),metadata:data.metadata,mcSiteManifest:manifest,potentialFiles:[potential],design:{structure:{atom_style:'atomic',atom_count:structure.n,boundary:['p','p','p'],atom_types:Object.fromEntries(mapping.map((e,i)=>[i+1,{element:e}]))},potential:{manual:{pair_style:'pace',files:['FeO.yace'],atom_type_mapping:mapping},commands:A.commands('FeO.yace',header,mapping)}}};
+ const md={kind:'dynamics',pairRole:'md',ensemble:'NVT',temp:600,endTemp:600,duration:1,dt:1,damping:.1,tokens:[]};
+ for(const kind of ['canonical_swap','sgc_transmute','hybrid_c_sgc','fixed_site_gcmc','hybrid_c_gcmc','hybrid_sgc_gcmc','hybrid_c_sgc_gcmc']){
+  const stage={kind,attempts:100,temperature_K:600,seed:42,swap_types:[1,2],active_types:[1,2],reference_type:1,delta_mu_eV:{1:0,2:.3},interstitial_type:3,mu_eV:-1,gc_move_fraction:.3,swap_move_fraction:.4,gc_sampling:'static',tokens:[]};
+  if(MC.hasGC(kind))stage.gc_reservoir={mode:'bulk_concentration',unit:'ppm',concentration:100,site_family:'oct'};
+  const standalone=await C.compile({...base,design:{...base.design,protocol:[stage]}},load);
+  const paired={...stage,pairRole:'mc',cycles:1};
+  const hybrid=await C.compile({...base,design:{...base.design,protocol:[paired,md]}},load);
+  const a=JSON.parse(standalone['mc_plan.json']).stages[0],b=JSON.parse(hybrid['mc_plan.json']).stages;
+  assert.equal(b.length,2);assert.equal(b[1].kind,'lammps_input');
+  for(const k of ['attempts','temperature_K','seed','swap_types','active_types','reference_type','delta_mu_eV','interstitial_type','mu_eV','gc_move_fraction','swap_move_fraction','gc_sampling','bulk_reference','gc_minimization'])assert.deepEqual(b[0][k],a[k],kind+' '+k);
+  if(MC.hasGC(kind)){
+   await assert.rejects(C.compile({...base,design:{...base.design,protocol:[{...paired,cycles:2},md]}},load),/one MC/);
+   await assert.rejects(C.compile({...base,design:{...base.design,protocol:[{...paired,gc_sampling:'relaxation-assisted'},md]}},load),/static/);
+  }else{
+   const files=await C.compile({...base,design:{...base.design,protocol:[{...paired,cycles:2},md,{...paired,cycles:2,seed:43},md]}},load);
+   assert.equal(JSON.parse(files['mc_plan.json']).stages.length,4);
+  }
+ }
+});

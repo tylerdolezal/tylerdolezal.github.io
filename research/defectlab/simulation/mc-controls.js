@@ -184,6 +184,7 @@ function gcSettings(s,metadata,mapping,context={}){
   check(!metadata?.frozen_atom_ids?.length&&!metadata?.mechanical?.enabled,'Relaxation-assisted GC requires no frozen atoms or mechanical grips.');
   check(context.totalStages==null||context.totalStages===1,'Relaxation-assisted GC currently requires a standalone MC stage.');
  }
+ check(s.pairRole!=='mc'||s.cycles===1,'Fixed-site GC/MD supports one MC → MD handoff only; repeated GC requires a new mobile-site proposal method.');
  if(mode==='relaxation-assisted'||reservoir.mode==='bulk_concentration'){
   const m={...gcMinDefaults,...s.gc_minimization};
   check(Object.keys(m).length===5&&m.algorithm==='cg'&&Number.isFinite(m.etol)&&m.etol>=0&&m.etol<=1&&Number.isFinite(m.ftol_eV_A)&&m.ftol_eV_A>0&&m.ftol_eV_A<=1&&['max_iterations','max_evaluations'].every(k=>Number.isSafeInteger(m[k])&&m[k]>=1&&m[k]<=10000000),'Invalid shared GC CG convergence settings.');
