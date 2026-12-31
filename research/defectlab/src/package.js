@@ -87,7 +87,6 @@ async function build(p,c,submit,execute,exportId,nebRunner,configureSource,boots
  const mcPlan=usesMC?JSON.parse(files['mc_plan.json']):null,mcStages=mcPlan?.stages?.filter(s=>pythonKinds.has(s.kind))??[];
  if(usesMC&&(!mcStages.length||mcStages.some(s=>typeof s.checkpoint_end!=='boolean'||!['scientific','gzip','csv'].includes(s.trace_format))))throw Error('Return to Simulation Designer and recompile to apply Scientific data management.');
  const sharedGC=mcStages.some(s=>s.bulk_reference);
- if(mcStages.some(s=>s.gc_sampling==='relaxation-assisted')&&(c.nodes??1)*(c.mpi_processes_per_node??1)!==1)throw Error('Relaxation-assisted GC requires one MPI rank until native MPI rollback validation. Static GC and bulk reference estimation support independent production resources.');
  if(p.energyComparison){
   const e=p.energyComparison, cs=e.cases;
   if(e.manifest?.schema!=='simsforge.energy-comparison.v1'||!Array.isArray(cs)||cs.length<2||cs.length>80||cs.length!==e.manifest.cases?.length||p.studySettings||usesMC)throw Error('Invalid energy comparison. Return to the designer.');

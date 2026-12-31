@@ -88,5 +88,11 @@ test('GC sweep packages one shared reference with independent eight-rank product
  assert.equal(new Set(matrix.conditions.flatMap(c=>c.researchStudy.replicas.map(r=>r.seed))).size,20);
  stage.gc_sampling='relaxation-assisted';
  p.compiled={schema_version:5,files:await C.compile(p,load)};
- await assert.rejects(Package.build(p,job,'','','gc-test',null,'# configure','# bootstrap'),/one MPI rank/);
+ for(const ranks of [1,2,4,8]){
+  const ra=await Package.build(p,{...job,mpi_processes_per_node:ranks},'','','gc-test',null,'# configure','# bootstrap');
+  const bytes=Buffer.from(await ra.arrayBuffer()).toString('utf8');
+  assert.ok(bytes.includes('#SBATCH --ntasks='+ranks+'\n'));
+  assert.ok(bytes.includes('"gc_sampling": "relaxation-assisted"'));
+  assert.ok(bytes.includes('mc.launcher import reference_cli'));
+ }
 });

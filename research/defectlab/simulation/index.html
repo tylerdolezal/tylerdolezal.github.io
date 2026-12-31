@@ -500,7 +500,7 @@ function renderMCFields(fields,s){
    s.gc_minimization={...MC.gcMinDefaults,...s.gc_minimization};
    const details=node('details','',fields);details.className='wide-field';
    node('summary','Shared CG minimization settings',details);
-   node('small','Bulk reference: atoms + isotropic volume. Production trials (if selected): atoms only. Reference calculation is separate from production MPI resources. Relaxation-assisted production is limited to one rank pending MPI rollback validation. Preview, requires validation for the selected potential.',details).className='mc-note';
+   node('small','Bulk reference: atoms + isotropic volume. Production trials (if selected): atoms only. Reference calculation is separate from production MPI resources. Relaxation-assisted trials use the configured production MPI ranks and restore the full accepted atomic state on rejection. Preview: validate native MPI execution and the selected potential.',details).className='mc-note';
    const grid=node('div','',details);grid.className='stagefields';
    for(const [k,label] of [['etol','Energy tolerance'],['ftol_eV_A','Force norm tolerance (eV/Å)'],['max_iterations','Maximum iterations'],['max_evaluations','Maximum evaluations']]){
     const d=node('div','',grid),l=node('label',label,d),el=node('input','',d);l.htmlFor=el.id=prefix+'gc_'+k;el.type='number';el.min=k==='ftol_eV_A'?'0.000000000001':k.startsWith('max')?'1':'0';el.step=k.startsWith('max')?'1':'any';el.value=s.gc_minimization[k];

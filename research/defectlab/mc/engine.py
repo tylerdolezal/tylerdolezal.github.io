@@ -1,4 +1,4 @@
-"""Metropolis sampling on a preinitialized one-rank LAMMPS system."""
+"""Metropolis sampling on a preinitialized serial or MPI LAMMPS system."""
 import csv
 import gzip
 import time
@@ -239,15 +239,20 @@ class LammpsState:
             parts=self.comm.allgather(local)
             local={k:np.concatenate([p[k] for p in parts],axis=0) for k in fields}
         order=np.argsort(local['id'])
-        require(len(order)==self.lmp.get_natoms() and len(np.unique(local['id']))==len(order),'Snapshot atom ownership mismatch')
+        require(len(order)==self.lmp.get_natoms() and len(np.unique(local['id']))==len(order) and
+                np.all(local['id']>0) and np.all((local['type']>=1)&(local['type']<=self.ntypes)) and
+                np.isfinite(local['x']).all() and np.isfinite(local['v']).all(),
+                'Invalid snapshot atom ownership, types or coordinates')
         return {k:local[k][order] for k in fields}
 
     def restore_snapshot(self, saved, energy):
+        self.assert_box()
         if self.comm is not None:
             # Recreate the accepted atomic state collectively to place atoms on
             # their correct domains even if a trial migrated them far away.
             # Only atomic systems without persistent per-atom fixes/groups are
-            # eligible. Production activation awaits native LAMMPS MPI testing.
+            # eligible; checked at stage entry. Each rank passes the same
+            # sorted global snapshot to the collective LAMMPS API.
             self.lmp.command('delete_atoms group all compress no')
             made=self.lmp.create_atoms(len(saved['id']),saved['id'].tolist(),saved['type'].tolist(),
                 saved['x'].reshape(-1).tolist(),v=saved['v'].reshape(-1).tolist(),image=saved['image'].tolist())
@@ -1029,8 +1034,14 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
         require(gc_mode in ('static','relaxation-assisted'),'Unknown GC sampling mode')
         initial_relaxation=None
         if gc_mode=='relaxation-assisted':
-            require(kind in ('fixed_site_gcmc','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc_gcmc') and state.size==1,
-                    'Relaxation-assisted GC requires a one-rank GC stage')
+            require(kind in ('fixed_site_gcmc','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc_gcmc'),
+                    'Relaxation-assisted sampling requires a GC stage')
+            # Full MPI rollback recreates atomic records. Persistent group masks
+            # or fix-owned per-atom data cannot be reconstructed by that API.
+            if state.comm is not None:
+                require(callable(getattr(lmp,'available_ids',None)), 'MPI relaxation requires LAMMPS group/fix introspection')
+                require({g for g in lmp.available_ids('group') if g is not None} <= {'all'} and not lmp.available_ids('fix'),
+                        'MPI relaxation-assisted GC requires no persistent groups or fixes')
             from .gc_reference import minimize,settings
             state.relaxation=settings(spec.get('gc_minimization'))
             initial_relaxation=minimize(state,state.relaxation)
@@ -1096,7 +1107,8 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
                 summary.update(gc_minimization=state.relaxation,initial_relaxation=initial_relaxation,
                                relaxation_calls=state.relaxation_calls,
                                audited_site_displacement_A=state.max_site_displacement,
-                               sampling_model='path-dependent minimized-energy approximation')
+                               sampling_model='path-dependent minimized-energy approximation',
+                               rollback_policy='collective-full-atomic-snapshot' if state.comm is not None else 'serial-full-atomic-snapshot')
         if trace_format=='scientific':
             summary['history_schema']='simsforge.mc-state-history.v1'
             if spec.get('final_structure_only'): summary['final_structure_only']=True

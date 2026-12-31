@@ -64,8 +64,8 @@ def main():
         if mode not in ('static','relaxation-assisted'):
             raise RuntimeError('Unknown GC sampling mode.')
         if mode=='relaxation-assisted' or s.get('bulk_reference'):
-            if s['kind'] not in gc_kinds or (mode=='relaxation-assisted' and expected!=1):
-                raise RuntimeError('Relaxation-assisted GC remains limited to one MPI rank until native MPI rollback validation.')
+            if s['kind'] not in gc_kinds:
+                raise RuntimeError('Relaxation-assisted sampling and bulk reference require a GC stage.')
             if mode=='relaxation-assisted':
                 meta=json.loads(Path('configuration/metadata.json').read_text())
                 if len(stages)!=1 or meta.get('frozen_atom_ids') or (meta.get('mechanical') or {}).get('enabled'):

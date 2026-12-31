@@ -1,4 +1,4 @@
-"""Serial, fixed-volume trial relaxation and dilute bulk reservoir reference."""
+"""Collective fixed-volume trial relaxation and serial dilute bulk reservoir reference."""
 import hashlib
 import json
 import os
