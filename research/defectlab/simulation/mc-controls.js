@@ -172,6 +172,40 @@ function rebaseSGC(stage,types,reference){
   }
   return {active_types:active,reference_type:next,delta_mu_eV:delta};
 }
+const gcMinDefaults=Object.freeze({algorithm:'cg',etol:0,ftol_eV_A:1e-6,max_iterations:10000,max_evaluations:100000});
+function gcSettings(s,metadata,mapping,context={}){
+ const check=(ok,message)=>{if(!ok)throw Error(message)};
+ const mode=s.gc_sampling??'static', reservoir=s.gc_reservoir??{mode:'manual'};
+ check(['static','relaxation-assisted'].includes(mode),'Unknown GC sampling mode.');
+ check(['manual','bulk_concentration'].includes(reservoir.mode),'Unknown GC reservoir mode.');
+ const out={gc_sampling:mode};
+ if(mode==='relaxation-assisted'){
+  check(!s.pairRole&&!context.paired,'MC/MD requires static GC moves.');
+  check(!metadata?.frozen_atom_ids?.length&&!metadata?.mechanical?.enabled,'Relaxation-assisted GC requires no frozen atoms or mechanical grips.');
+  check(context.totalStages==null||context.totalStages===1,'Relaxation-assisted GC currently requires a standalone MC stage.');
+ }
+ if(mode==='relaxation-assisted'||reservoir.mode==='bulk_concentration'){
+  const m={...gcMinDefaults,...s.gc_minimization};
+  check(Object.keys(m).length===5&&m.algorithm==='cg'&&Number.isFinite(m.etol)&&m.etol>=0&&m.etol<=1&&Number.isFinite(m.ftol_eV_A)&&m.ftol_eV_A>0&&m.ftol_eV_A<=1&&['max_iterations','max_evaluations'].every(k=>Number.isSafeInteger(m[k])&&m[k]>=1&&m[k]<=10000000),'Invalid shared GC CG convergence settings.');
+  out.gc_minimization=m;
+ }
+ if(reservoir.mode==='manual'){
+  check(Number.isFinite(s.mu_eV),'Enter a finite effective chemical potential in eV.');
+  out.mu_eV=s.mu_eV;return out;
+ }
+ const lattice=metadata?.parent,a=metadata?.lattice_parameter,element=metadata?.parent_element;
+ const ratio=metadata?.c_over_a??metadata?.ratio;
+ check(['FCC','BCC','HCP'].includes(lattice)&&Number.isFinite(a)&&a>=.5&&a<=20&&typeof element==='string'&&(lattice!=='HCP'||Number.isFinite(ratio)&&ratio>=1&&ratio<=3),'Bulk reference requires native parent element, lattice and lattice parameter metadata (including HCP c/a). Otherwise use manual μ.');
+ const matches=mapping.flatMap((e,i)=>e===element?[i+1]:[]);
+ const species=mapping[s.interstitial_type-1];
+ check(matches.length===1&&/^[A-Z][a-z]?$/.test(species??'')&&species!==element,'Bulk reference requires unique, distinct parent and insertion element mappings.');
+ check(['ppm','at%'].includes(reservoir.unit)&&['oct','tet'].includes(reservoir.site_family)&&Number.isFinite(reservoir.concentration),'Enter a bulk atomic concentration and reference interstitial site family.');
+ const x=reservoir.concentration/(reservoir.unit==='ppm'?1e6:100),m=(lattice==='BCC'?3:1)*(reservoir.site_family==='tet'?2:1);
+ check(x>0&&x<1&&x/(m*(1-x))<1,'Bulk atomic concentration must be positive and below the selected sublattice capacity.');
+ out.bulk_reference={parent_element:element,parent_type:matches[0],interstitial_element:species,lattice,a_A:a,
+   ...(lattice==='HCP'?{c_over_a:ratio}:{}),site_family:reservoir.site_family,concentration:reservoir.concentration,unit:reservoir.unit};
+ return out;
+}
 function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,totalStages,guided,metadata,mapping=[],priorInterstitialTypes=[]}){
   const messages=[];
   if(guided)messages.push('Monte Carlo stages are only available in Custom Build.');
@@ -222,14 +256,14 @@ function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,totalStages,g
     if(index!==0||totalGCMC!==1)messages.push('add exactly one fixed-site GCMC stage and put it first. Start from an empty-site host and matching catalog.');
     if(!validType(s.interstitial_type)||structure&&structure.counts[s.interstitial_type]>0)messages.push('choose a declared but initially unoccupied interstitial type.');
     if(s.exclusion_A!=null&&(!Number.isFinite(s.exclusion_A)||s.exclusion_A<0||s.exclusion_A>1e6))messages.push('minimum occupied-site separation must be 0–1,000,000 Å.');
-    if(!Number.isFinite(s.mu_eV))messages.push('enter a finite effective chemical potential in eV.');
+    try{gcSettings(s,metadata,mapping,{totalStages});}catch(e){messages.push(e.message);}
     if((hasGC(s.kind)&&s.kind!=='fixed_site_gcmc')&&!(Number.isFinite(s.gc_move_fraction)&&s.gc_move_fraction>0&&s.gc_move_fraction<1))messages.push('set the fixed-site GC proposal fraction strictly between 0 and 1.');
     messages.push(...catalogErrors(catalog,structure,metadata));
     if(catalog&&(hasGC(s.kind)&&s.kind!=='fixed_site_gcmc')&&!Array.isArray(catalog.host_reference))messages.push('Combined SGC and fixed-site GC requires a site catalog with reference coordinates for this exact host.');
   }
   return messages;
 }
-const api=Object.freeze({names,limits,defaults,isMC,hasC,hasSGC,hasGC,kindForMoves,movesOf,populatedSGC,catalogErrors,restoredCatalog,stageErrors,rebaseSGC,permissions,siteEnabled,siteErrors,equivalentSweeps,sweepEstimate,speciesRebinding});
+const api=Object.freeze({names,limits,defaults,isMC,hasC,hasSGC,hasGC,kindForMoves,movesOf,populatedSGC,catalogErrors,restoredCatalog,stageErrors,rebaseSGC,permissions,siteEnabled,siteErrors,equivalentSweeps,sweepEstimate,speciesRebinding,gcSettings,gcMinDefaults});
 root.SimsForgeMCControls=api;
 if(typeof module==='object'&&module.exports)module.exports=api;
 })(globalThis);

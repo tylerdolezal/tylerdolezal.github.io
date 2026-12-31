@@ -1,7 +1,7 @@
 'use strict';
 (function(){
 const K=window.SFKnowledge,$=id=>document.getElementById(id),make=(tag,text)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;return n};
-const names={sgc_calibration:'SGC calibration',sgc_known:'Known Δμ',canonical:'Canonical MC',csro:'Chemical short-range order',neb:'NEB barrier'};
+const names={sgc_calibration:'SGC calibration',sgc_known:'Known Δμ',canonical:'Canonical MC',csro:'Chemical short-range order',neb:'NEB barrier',gc_reference:'GC bulk reference'};
 let rows=[];
 function render(){
  const query=$('search').value.trim().toLowerCase(),kind=$('kind').value;
@@ -25,6 +25,7 @@ function render(){
   if(r.kind==='sgc_known')d.append(make('p','Δμ (eV): '+JSON.stringify(o.delta_mu_eV)+' · Late composition (at.%): '+Object.entries(o.late_composition_at_percent??{}).map(([k,v])=>(system.typeMap?.[k]??k)+' '+(Number.isFinite(v.mean)?v.mean.toFixed(2):'—')).join(', ')));
   if(r.kind==='sgc_known'&&o.correlated_sampling?.diagnostics)d.append(make('p','Correlated sampling (final half): '+Object.entries(o.correlated_sampling.diagnostics).map(([k,v])=>(system.typeMap?.[k]??k)+' · min ESS '+(Number.isFinite(v.min_ess)?v.min_ess.toFixed(1):'—')+' · R̂ '+(Number.isFinite(v.rhat)?v.rhat.toFixed(3):'—')+' · MCSE '+(Number.isFinite(v.correlated_standard_error)?(100*v.correlated_standard_error).toFixed(3)+' pp':'—')).join('; ')));
   if(r.kind==='sgc_calibration')d.append(make('p','Δμ (eV): '+JSON.stringify(o.delta_mu_eV)+' · Target fractions: '+JSON.stringify(o.target_fractions)));
+  if(r.kind==='gc_reference')d.append(make('p','E₀: '+o.E0_eV+' eV · μ: '+o.mu_eV+' eV · '+o.concentration+' '+o.unit+' · '+o.site_family+' · '+o.gc_sampling));
   if(r.kind==='neb')d.append(make('p','Forward: '+o.forward_barrier_eV+' eV · Reverse: '+o.reverse_barrier_eV+' eV'));
   d.append(make('pre',JSON.stringify(r,null,2)));
   const b=make('button','Remove record');b.className='ra-button';b.onclick=async()=>{if(!confirm('Remove this local record?'))return;try{await K.remove(r.id);await load()}catch(e){$('status').textContent=e.message}};d.append(b);$('list').append(d);

@@ -47,3 +47,21 @@ test('actual catalog compiles with Fe Co O mapping, site coordinates and IDs; mi
  const wrong=structuredClone(manifest);wrong.host_reference[0][1]+=.1;
  await assert.rejects(C.compile({...p,mcSiteManifest:wrong},load),/host positions/);
 });
+test('GC preview compiles a concentration-derived Fe/O reservoir and shared CG settings',async()=>{
+ const header='elements: [Co, Fe, Mn, O]\nembeddings: {}\nbonds: {}\nfunctions: {}\n';
+ const mapping=['Fe','Co','O'],potential=new File([header],'FeO.yace');
+ const stage={kind:'fixed_site_gcmc',attempts:100,temperature_K:600,seed:42,interstitial_type:3,gc_sampling:'relaxation-assisted',gc_reservoir:{mode:'bulk_concentration',unit:'ppm',concentration:100,site_family:'oct'},tokens:[]};
+ const p={data:new File([data.data],'structure.data'),metadata:data.metadata,mcSiteManifest:manifest,potentialFiles:[potential],design:{structure:{atom_style:'atomic',atom_count:structure.n,boundary:['p','p','p'],atom_types:Object.fromEntries(mapping.map((e,i)=>[i+1,{element:e}]))},potential:{manual:{pair_style:'pace',files:['FeO.yace'],atom_type_mapping:mapping},commands:A.commands('FeO.yace',header,mapping)},protocol:[stage]}};
+ const files=await C.compile(p,load),spec=JSON.parse(files['mc_plan.json']).stages[0];
+ assert.equal(spec.gc_sampling,'relaxation-assisted');assert.equal(spec.bulk_reference.parent_type,1);
+ assert.equal(spec.bulk_reference.interstitial_element,'O');assert.equal(spec.bulk_reference.concentration,100);
+ assert.equal(spec.gc_minimization.ftol_eV_A,1e-6);assert.equal(spec.mu_eV,undefined);
+ assert.match(files['potential.mod'],/FeO.yace Fe Co O/);
+ assert.throws(()=>MC.gcSettings(stage,{...data.metadata,parent_element:null},mapping),/native parent/);
+ assert.throws(()=>MC.gcSettings(stage,data.metadata,mapping,{totalStages:2}),/standalone/);
+ assert.throws(()=>MC.gcSettings({...stage,gc_reservoir:{...stage.gc_reservoir,concentration:1e6}},data.metadata,mapping),/sublattice/);
+ assert.throws(()=>MC.gcSettings({...stage,pairRole:'mc'},data.metadata,mapping),/static/);
+ assert.throws(()=>MC.gcSettings(stage,{...data.metadata,frozen_atom_ids:[1]},mapping),/frozen/);
+ const legacy=MC.gcSettings({...stage,gc_sampling:undefined,gc_reservoir:undefined,mu_eV:-1},data.metadata,mapping);
+ assert.deepEqual(legacy,{gc_sampling:'static',mu_eV:-1});
+});

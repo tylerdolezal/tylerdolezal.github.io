@@ -106,6 +106,9 @@ class LammpsState:
         self.rollback_count = 0
         self.rollback_energy_audits = 0
         self.dirty_energy = False
+        self.relaxation = None
+        self.relaxation_calls = 0
+        self.max_site_displacement = 0.0
 
     def read_box(self):
         lower, upper, xy, yz, xz, periodic, _ = self.lmp.extract_box()
@@ -223,6 +226,38 @@ class LammpsState:
         finally:
             self.lmp.command(f'group {DELETE_GROUP} delete')
 
+    def snapshot(self):
+        require(self.size == 1, 'Trial relaxation requires one MPI rank')
+        n = int(self.lmp.extract_global('nlocal'))
+        order = np.argsort(self.lmp.numpy.extract_atom('id')[:n])
+        return {k:self.lmp.numpy.extract_atom(k)[:n][order].copy()
+                for k in ('id','type','x','v','image')}
+
+    def restore_snapshot(self, saved, energy):
+        current = set(map(int,self.arrays()[0]))
+        desired = set(map(int,saved['id']))
+        for id_ in current-desired:
+            self.delete(id_)
+        for j,id_ in enumerate(saved['id']):
+            if int(id_) not in current:
+                self.insert(int(id_),int(saved['type'][j]),saved['x'][j],
+                            old={'x':saved['x'][j].tolist(),'v':saved['v'][j].tolist(),
+                                 'image':[int(saved['image'][j])]})
+        n = int(self.lmp.extract_global('nlocal'))
+        order = np.argsort(self.lmp.numpy.extract_atom('id')[:n])
+        require(np.array_equal(self.lmp.numpy.extract_atom('id')[:n][order],saved['id']),
+                'Relaxed rollback atom IDs differ')
+        for k in ('type','x','v','image'):
+            self.lmp.numpy.extract_atom(k)[:n][order] = saved[k]
+        self.assert_box()
+        self.rollback_count += 1
+        self.verify_accepted_energy(energy)
+        restored = self.snapshot()
+        for k in saved:
+            require((np.array_equal(restored[k],saved[k]) if k in ('id','type','image') else np.allclose(restored[k],saved[k],atol=XYZ_TOL_A,rtol=0)),
+                    f'Relaxed rollback did not restore {k}')
+
+
     def rejected_trial(self, energy):
         # The caller has restored the accepted atomic state.
         self.rollback_count += 1
@@ -239,6 +274,24 @@ class LammpsState:
         error = abs(restored - energy)
         self.max_rollback = max(self.max_rollback, error)
         require(error < _energy_tol(energy), f'Rejected trial did not restore the prior energy (difference {error:.6g} eV)')
+
+
+
+def trial_snapshot(state):
+    return state.snapshot() if getattr(state,'relaxation',None) is not None else None
+
+
+def trial_score(state, saved, energy):
+    if saved is None:
+        return state.score()
+    from .gc_reference import minimize
+    try:
+        state.relaxation_calls += 1
+        return minimize(state,state.relaxation)['energy_eV']
+    except Exception:
+        state.restore_snapshot(saved,energy)
+        raise
+
 
 
 class Canonical:
@@ -278,8 +331,9 @@ class Canonical:
         a, b = int(self.ids[i]), int(self.ids[j])
         expected = self.labels.copy()
         expected[i], expected[j] = expected[j], expected[i]
+        saved = trial_snapshot(state)
         state.swap(a, b)
-        trial_energy = state.score()
+        trial_energy = trial_score(state,saved,energy)
         if state.validation: self.audit(expected)
         delta = trial_energy - energy
         alpha = log_acceptance(delta, 0, 0, temperature)
@@ -291,9 +345,11 @@ class Canonical:
                 self.fixed_sites.host_types = expected
             energy, decision = trial_energy, 'accepted'
         else:
-            state.swap(a, b)
+            if saved is not None: state.restore_snapshot(saved,energy)
+            else:
+                state.swap(a, b)
             if state.validation: self.audit(self.labels)
-            state.rejected_trial(energy)
+            if saved is None: state.rejected_trial(energy)
             self.rejected += 1
             decision = 'rejected'
         return energy, [attempt,a,self.types[0],b,self.types[1],decision,delta,alpha,ln_u,energy]
@@ -383,8 +439,9 @@ class SemiGrandCanonical:
         expected=self.labels.copy()
         expected[i]=new
         dm=self.mu[new]-self.mu[old]
+        saved = trial_snapshot(state)
         state.transmute(atom_id,old,new)
-        trial_energy=state.score()
+        trial_energy=trial_score(state,saved,energy)
         if state.validation: self.audit(expected)
         delta=trial_energy-energy
         alpha=log_acceptance(delta,1,dm,temperature)
@@ -405,9 +462,11 @@ class SemiGrandCanonical:
             self.accepted+=1
             energy,decision,state_type=trial_energy,'accepted',new
         else:
-            state.transmute(atom_id,new,old)
+            if saved is not None: state.restore_snapshot(saved,energy)
+            else:
+                state.transmute(atom_id,new,old)
             if state.validation: self.audit(self.labels)
-            state.rejected_trial(energy)
+            if saved is None: state.rejected_trial(energy)
             self.rejected+=1
             decision,state_type='rejected',old
         self.proposals+=1
@@ -634,7 +693,15 @@ class FixedSites:
                 np.array_equal(types[:n],host_types) and np.array_equal(ids[n:],self.reserved[chosen]) and
                 np.all(types[n:]==self.atom_type),'Host/site identity or interstitial occupancy failed audit')
         expected = np.concatenate((self.host_xyz,self.xyz[chosen]))
-        state.check_positions(xyz,expected)
+        if getattr(state,'relaxation',None) is None:
+            state.check_positions(xyz,expected)
+        else:
+            state.assert_box()
+            lo,hi,periodic=state.box
+            if chosen:
+                dr=xyz[n:]-expected[n:]
+                dr[:,periodic]-=(hi-lo)[periodic]*np.rint(dr[:,periodic]/(hi-lo)[periodic])
+                state.max_site_displacement=max(state.max_site_displacement,float(np.max(np.linalg.norm(dr,axis=1))))
         require(not any(self.conflicts[i]&occupied for i in chosen),'Current state violates the hard site exclusion')
 
     def trial(self,attempt,energy,ln_u,rng,temperature):
@@ -653,10 +720,11 @@ class FixedSites:
             decision='excluded'
         else:
             proposed=self.occupied^{i}
-            original = state.read_atom(atom_id) if filled else None
+            saved = trial_snapshot(state)
+            original = state.read_atom(atom_id) if filled and saved is None else None
             if filled: state.delete(atom_id)
             else: state.insert(atom_id,self.atom_type,self.xyz[i])
-            trial_energy=state.score()
+            trial_energy=trial_score(state,saved,energy)
             if state.validation: self.audit(proposed)
             delta=trial_energy-energy
             alpha=log_acceptance(delta,dn,self.mu,temperature)
@@ -667,10 +735,12 @@ class FixedSites:
                 self.occupied=proposed
                 energy,decision=trial_energy,'accepted'
             else:
-                if filled: state.insert(atom_id,self.atom_type,self.xyz[i],old=original)
-                else: state.delete(atom_id)
+                if saved is not None: state.restore_snapshot(saved,energy)
+                else:
+                    if filled: state.insert(atom_id,self.atom_type,self.xyz[i],old=original)
+                    else: state.delete(atom_id)
                 if state.validation: self.audit(self.occupied)
-                state.rejected_trial(energy)
+                if saved is None: state.rejected_trial(energy)
                 decision='rejected'
         after=len(self.occupied)
         require(after-before==(dn if decision=='accepted' else 0),'Invalid occupancy transition')
@@ -833,7 +903,8 @@ class CombinedMoves(HybridSGCGCMC):
             return energy,[attempt,'canonical','swap','unavailable','','',t,u,'',n,n,len(a),len(b),0,0,'',ln_u,energy,'']
         i,j=int(rng.choice(a)),int(rng.choice(b)); ai,aj=int(h.ids[i]),int(h.ids[j])
         expected=h.labels.copy(); expected[i],expected[j]=expected[j],expected[i]
-        h.state.swap(ai,aj); trial=h.state.score()
+        saved=trial_snapshot(h.state)
+        h.state.swap(ai,aj); trial=trial_score(h.state,saved,energy)
         if h.state.validation: h.audit(expected)
         dE=trial-energy; alpha=log_acceptance(dE,0,0,temperature)
         require(math.isfinite(dE) and not math.isnan(alpha),'Nonfinite swap energy')
@@ -842,9 +913,12 @@ class CombinedMoves(HybridSGCGCMC):
             if self.gc is not None:self.gc.host_types=expected
             self.swap_accepted+=1; energy=trial; decision='accepted'
         else:
-            h.state.swap(ai,aj)
+            if saved is not None: h.state.restore_snapshot(saved,energy)
+            else:
+                h.state.swap(ai,aj)
             if h.state.validation: h.audit(h.labels)
-            h.state.rejected_trial(energy); decision='rejected'
+            if saved is None: h.state.rejected_trial(energy)
+            decision='rejected'
         return energy,[attempt,'canonical','swap',decision,ai,'',t,u,u if decision=='accepted' else t,n,n,len(a),len(b),dE,0,alpha,ln_u,energy,aj]
     def finish(self,out):
         s=self.sgc.finish(out)
@@ -932,7 +1006,18 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
             handler=SiteCanonical(state,spec)
         else:
             handler=strategies[kind](state,spec)
-        energy=state.score()
+        gc_mode=spec.get('gc_sampling','static')
+        require(gc_mode in ('static','relaxation-assisted'),'Unknown GC sampling mode')
+        initial_relaxation=None
+        if gc_mode=='relaxation-assisted':
+            require(kind in ('fixed_site_gcmc','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc_gcmc') and state.size==1,
+                    'Relaxation-assisted GC requires a one-rank GC stage')
+            from .gc_reference import minimize,settings
+            state.relaxation=settings(spec.get('gc_minimization'))
+            initial_relaxation=minimize(state,state.relaxation)
+            energy=initial_relaxation['energy_eV']
+        else:
+            energy=state.score()
         initial_energy=energy
         handler.audit(handler.occupied if kind=='fixed_site_gcmc' else handler.labels)
         trace=None
@@ -984,6 +1069,15 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
                  'initial_energy_eV':initial_energy,'final_energy_eV':energy,'state_audits':state.audits,
                  'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback,**extra,
                  'move_trace':move_name,'observables_every':observables_every}
+        if spec.get('interstitial_type') is not None:
+            summary['gc_sampling']=gc_mode
+            if spec.get('reservoir_reference'):
+                summary['reservoir_reference']=spec['reservoir_reference']
+            if initial_relaxation is not None:
+                summary.update(gc_minimization=state.relaxation,initial_relaxation=initial_relaxation,
+                               relaxation_calls=state.relaxation_calls,
+                               audited_site_displacement_A=state.max_site_displacement,
+                               sampling_model='path-dependent minimized-energy approximation')
         if trace_format=='scientific':
             summary['history_schema']='simsforge.mc-state-history.v1'
             if spec.get('final_structure_only'): summary['final_structure_only']=True

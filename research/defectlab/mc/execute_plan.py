@@ -58,6 +58,18 @@ def main():
         if comm.Get_size()!=expected:
             raise RuntimeError('MPI rank count does not match job allocation.')
     stages = plan['stages']
+    gc_kinds = {'fixed_site_gcmc','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc_gcmc'}
+    for s in stages:
+        mode = s.get('gc_sampling','static')
+        if mode not in ('static','relaxation-assisted'):
+            raise RuntimeError('Unknown GC sampling mode.')
+        if mode=='relaxation-assisted' or s.get('bulk_reference'):
+            if expected != 1 or s['kind'] not in gc_kinds:
+                raise RuntimeError('GC relaxation and automatic reservoirs require a serial GC task.')
+            if mode=='relaxation-assisted':
+                meta=json.loads(Path('configuration/metadata.json').read_text())
+                if len(stages)!=1 or meta.get('frozen_atom_ids') or (meta.get('mechanical') or {}).get('enabled'):
+                    raise RuntimeError('Relaxation-assisted GC requires a standalone stage without fixed atoms.')
     study_file = Path('configuration/research-study.json')
     study = json.loads(study_file.read_text(encoding='utf-8')) if study_file.is_file() else {}
     objective = study.get('objective') or {}
@@ -85,6 +97,16 @@ def main():
         from mc.engine import run_stage
     except (ImportError, OSError) as error:
         raise RuntimeError('Install a compatible LAMMPS Python module with its shared library and NumPy; the lmp executable alone is not enough.') from error
+    for stage in stages:
+        if stage.get('bulk_reference'):
+            from mc.gc_reference import resolve
+            print('Resolving pure-parent bulk GC reservoir for stage '+stage['id'],flush=True)
+            report=resolve(lammps,stage,config['design'])
+            stage['mu_eV']=report['mu_eV']
+            stage['reservoir_reference']=report
+            (results/('gc_reference_'+stage['id']+'.json')).write_text(json.dumps(report,indent=2)+'\n')
+            if report['site_seed_warning']:
+                raise RuntimeError('Bulk insertion departed substantially from chosen site seed. Review reservoir reference JSON or supply manual μ.')
     if comm is not None: comm.Barrier()
     # Every generated native stage has its own log. Do not write a duplicate
     # LAMMPS screen transcript of every zero-step MC energy evaluation.

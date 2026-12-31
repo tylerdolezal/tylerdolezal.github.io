@@ -150,6 +150,9 @@ function renderMC(r,into){
     ['GC insertions / deletions',r.kernels.insert+' / '+r.kernels.del],['GC attempts',fmt(r.kernels.gc,14)]);
  if(Number.isFinite(r.temperature))metrics.push(['Temperature',fmt(r.temperature)+' K']);
  if(r.stage!=null)metrics.push(['Stage',String(r.stage)]);
+ if(r.gcSampling)metrics.push(['GC sampling',r.gcSampling==='relaxation-assisted'?'Relaxation-assisted (approximate)':'Static']);
+ if(r.gcReference){const ref=r.gcReference;metrics.push(['Bulk insertion energy',fmt(ref.E0_eV,8)+' eV'],['Effective μ',fmt(ref.mu_eV,8)+' eV'],['Bulk reference target',fmt(ref.concentration,8)+' '+ref.unit]);}
+
  const toggle=make('input');toggle.type='checkbox';toggle.id='relative-energy';
  const label=make('label');label.className='chart-control';label.append(toggle,document.createTextNode(' Show change from first sample'));
  const plot=make('div');const paint=()=>plot.replaceChildren(chart(r,toggle.checked));toggle.onchange=paint;paint();
@@ -261,7 +264,7 @@ async function select(){
   const r=await SFCustomResults.read(d);
   if(u!==version)return;
   const overview=make('div');overview.append(make('h3',r.label));target.replaceChildren(overview);
-  if(r.type==='neb'){renderNEB(r,d,overview);window.SFKnowledge?.saveQuiet(window.SFKnowledge.neb(r,d.knowledgeMetadata));}else if(r.type==='calibration')renderCalibration(r,overview);else renderMC(r,overview);
+  if(r.type==='neb'){renderNEB(r,d,overview);window.SFKnowledge?.saveQuiet(window.SFKnowledge.neb(r,d.knowledgeMetadata));}else if(r.type==='calibration')renderCalibration(r,overview);else {renderMC(r,overview);if(r.gcReference&&window.SFKnowledge?.gcReference)window.SFKnowledge.saveQuiet(window.SFKnowledge.gcReference(r,d.knowledgeMetadata,d.folder));}
  }catch(error){
   if(u!==version)return;
   const n=make('p',error.message);n.className='error';target.replaceChildren(n);
@@ -270,5 +273,6 @@ async function select(){
 $('resultCase').onchange=select;
 window.SFCustomView={clear,display};
 })();
+
 
 

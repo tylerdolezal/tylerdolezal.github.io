@@ -2,7 +2,7 @@
 (function(root){
 'use strict';
 const schema='simsforge.knowledge-record.v1',librarySchema='simsforge.knowledge-library.v1';
-const kinds=new Set(['sgc_calibration','sgc_known','canonical','csro','neb']);
+const kinds=new Set(['sgc_calibration','sgc_known','canonical','csro','neb','gc_reference']);
 const stable=o=>Array.isArray(o)?o.map(stable):o&&typeof o==='object'?Object.fromEntries(Object.keys(o).sort().map(k=>[k,stable(o[k])])):o;
 const canonical=o=>JSON.stringify(stable(o));
 async function hash(value){
@@ -48,6 +48,7 @@ function confidence(r){
  const result=(level,reason)=>({level,label:labels[level],reason});
  if(!valid(r)||!fullModel(r.model))return result(0,'Complete potential and input fingerprints are required for numeric reuse.');
  const o=r.observations;
+ if(r.kind==='gc_reference')return result(0,'Minimized-energy bulk reference; not a composition calibration. Review before manual reuse.');
  if(r.model.initial_relaxation_policy&&(!o.initial_relaxation||o.initial_relaxation.policy!==r.model.initial_relaxation_policy||o.initial_relaxation.status!=='converged'||!o.initial_relaxation.relaxed_structure_sha256))return result(0,'Shared relaxation provenance missing or unconverged.');
  if(r.kind==='sgc_known'){
   const keys=Object.keys(o.delta_mu_eV??{}), x=knownFractions(o);
@@ -202,6 +203,20 @@ async function csro(data,settings,values){
 async function neb(r,m,source){
  if(!r?.confirmed)return null;const d=m?.design??{},c=m?.configuration??{};
  return record('neb',{quality:'force_converged',model:model(fromMeta(m)),system:system({typeMap:Object.fromEntries((d.potential?.manual?.atom_type_mapping??[]).map((e,i)=>[i+1,e])),atomCount:d.structure?.atom_count,geometry:c.geometry,parent:c.parent,latticeParameterA:c.lattice_parameter,boundary:d.structure?.boundary}),observations:{source:{exportId:m?.exportId??null,path:r.path??source??null},grain_boundary:c.polylab??c.grain_boundary??c.gb??null,forward_barrier_eV:r.forward,reverse_barrier_eV:r.reverse,force_tolerance_eV_A:r.tol,profile:r.points.map(p=>({coordinate:p.x,energy_eV:p.y})),path_metadata:(m?.neb_plan?.paths??[]).find(p=>p.id===r.path)?.plan??m?.neb_plan??c.diffusion_seed??null}});
+}
+async function gcReference(r,m,source){
+ const ref=r?.gcReference;
+ if(!r?.confirmed||ref?.schema!=='simsforge.gc-bulk-reference.v1'||ref.site_seed_warning||!Number.isFinite(ref.E0_eV)||!Number.isFinite(ref.mu_eV))return null;
+ const md=m?.configuration??{},d=m?.design??{},energy=model(fromMeta(m));
+ if(!fullModel(energy)||!Object.keys(ref.potential_sha256??{}).length||
+    !Object.entries(ref.potential_sha256).every(([k,v])=>energy.fingerprints[k]===v)||
+    energy.atom_type_mapping[ref.parent_type-1]!==ref.parent_element||
+    !energy.atom_type_mapping.includes(ref.interstitial_element))return null;
+ if(!energy.files.every(n=>ref.potential_sha256['potentials/'+n]===energy.fingerprints['potentials/'+n])||
+    ref.potential_sha256['sims_file/potential.mod']!==energy.fingerprints['sims_file/potential.mod'])return null;
+ return record('gc_reference',{quality:'bulk_reference_converged',model:energy,
+  system:system({typeMap:Object.fromEntries(energy.atom_type_mapping.map((e,i)=>[i+1,e])),atomCount:d.structure?.atom_count,geometry:md.geometry,parent:md.parent,latticeParameterA:md.lattice_parameter,boundary:d.structure?.boundary}),
+  observations:{...ref,gc_sampling:r.gcSampling,source:{exportId:m?.exportId??null,path:source??null}}});
 }
 function seedFor(records,identity,condition){
  const c=condition.calibration,target=c.target_fractions,ref=c.reference_type;
@@ -387,7 +402,7 @@ function displayIsotherm(group){
  if(skipped)curve.warnings.unshift(skipped+' duplicate or seed-overlapping record(s) excluded from the fit and scatter to avoid double-counting. Original library records are retained.');
  return curve;
 }
-const api={schema,librarySchema,identify,model,system,hash,record,all,put,remove,importRecords,saveQuiet,knownCapture,calibration,known,canonicalMC,csro,neb,confidence,compatibility,candidates,seedFor,guideRange,isotherm,predict,isothermGroups,displayIsotherm};
+const api={schema,librarySchema,identify,model,system,hash,record,all,put,remove,importRecords,saveQuiet,knownCapture,calibration,known,canonicalMC,csro,neb,gcReference,confidence,compatibility,candidates,seedFor,guideRange,isotherm,predict,isothermGroups,displayIsotherm};
 root.SFKnowledge=api;if(typeof module!=='undefined')module.exports=api;
 })(globalThis);
 

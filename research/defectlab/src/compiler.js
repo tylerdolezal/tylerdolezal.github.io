@@ -163,7 +163,9 @@ async function buildMC(p,d,b,dataText){
    if(s.kind==='fixed_site_gcmc'||hybrid||s.kind==='hybrid_c_gcmc'){
     requireThat(i===0&&!catalog,label+'fixed-site GCMC must be first and can appear only once; import the host snapshot used to find sites.');
     requireThat(Number.isSafeInteger(s.interstitial_type)&&s.interstitial_type>0&&s.interstitial_type<=input.atomTypes&&!occupied.has(s.interstitial_type),label+'reserve an unused atom type in the structure and map it to the interstitial element.');
-    requireThat(typeof s.mu_eV==='number'&&Number.isFinite(s.mu_eV),label+'effective chemical potential must be numeric (eV).');
+    const gcControls=root.SimsForgeMCControls??(typeof module==='object'&&module.exports?require('../simulation/mc-controls.js'):null);
+    requireThat(gcControls,label+'reload the GC controls.');
+    Object.assign(spec,gcControls.gcSettings(s,p.metadata,Array.from({length:input.atomTypes},(_,j)=>labelOf(j+1)),{totalStages:d.protocol.length}));
     const manifest=mcCatalog(p.mcSiteManifest,input,i,p.metadata,b);
     if(manifest.schema==='simsforge.adsorption-sites.v1'&&manifest.host_data_sha256){
       const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await p.data.arrayBuffer())),v=>v.toString(16).padStart(2,'0')).join('');
@@ -176,7 +178,7 @@ async function buildMC(p,d,b,dataText){
       if(labelOf(hostType))requireThat(labelOf(hostType)===manifest.element,label+'catalog host element and potential map differ.');
     }
     catalog=manifest;reservedInterstitial=s.interstitial_type;
-    Object.assign(spec,{interstitial_type:s.interstitial_type,mu_eV:s.mu_eV,site_manifest:'sims_file/mc_sites.json',site_catalog_schema:manifest.schema});
+    Object.assign(spec,{interstitial_type:s.interstitial_type,site_manifest:'sims_file/mc_sites.json',site_catalog_schema:manifest.schema});
     if(manifest.search?.ignore_pbc_gb===true)spec.ignore_pbc_gb=true;
     if(s.exclusion_A!=null)spec.exclusion_A=numeric(s.exclusion_A,label+'site exclusion distance');
    }
