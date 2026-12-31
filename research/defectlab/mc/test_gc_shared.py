@@ -5,6 +5,8 @@ import unittest
 from unittest.mock import patch
 from .gc_reference import (identity,digest,ensure_prepared,prepared_evidence,condition_report,verify_evidence,bulk_geometry)
 from .gc_condition_runner import tasks
+from .launcher import reference_command, driver_command
+import sys
 
 class SharedTests(unittest.TestCase):
     def setUp(self):
@@ -63,6 +65,15 @@ class SharedTests(unittest.TestCase):
         with patch('mc.gc_reference.resolve') as compute:
             with self.assertRaisesRegex(RuntimeError,'missing'):ensure_prepared(self.root,allow_create=False)
             compute.assert_not_called()
+    def test_hpc_reference_uses_production_launcher_with_one_rank(self):
+        config=json.loads((self.root/'config.json').read_text())
+        config['job'].update(environment='hpc',mc_mpi_launcher='mpirun --bind-to core -np {ranks}')
+        (self.root/'config.json').write_text(json.dumps(config))
+        self.assertEqual(reference_command(self.root),['mpirun','--bind-to','core','-np','1',sys.executable,'-m','mc.gc_reference'])
+        self.assertEqual(driver_command(self.root)[:5],['mpirun','--bind-to','core','-np','8'])
+        config['job'].update(mc_mpi_launcher='srun --mpi=pmix -n {ranks}')
+        (self.root/'config.json').write_text(json.dumps(config))
+        self.assertEqual(reference_command(self.root)[:4],['srun','--mpi=pmix','-n','1'])
     def test_task_count(self):
         m={'schema':'simsforge.gc-study.v1','replicas':5,'conditions':[{'id':f'C{i:03}','researchStudy':{'replicas':[{}]*5}} for i in range(1,5)]}
         self.assertEqual(len(list(tasks(m))),20)

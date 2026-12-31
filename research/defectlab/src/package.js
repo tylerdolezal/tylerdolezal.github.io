@@ -67,7 +67,7 @@ function schedulerScript(c,role='production',{energyArray=false,sharedRelax=fals
 
  }else{
   lines.push('if [[ ! -f .simsforge-runtime.env ]]; then echo "Runtime preparation did not complete. Run bash submit.sh from the package root." >&2; exit 2; fi','source ./.simsforge-runtime.env');
-  if(gcRef)lines.push('python3 -m mc.gc_reference');
+  if(gcRef)lines.push("python3 -c 'from mc.launcher import reference_cli; raise SystemExit(reference_cli())'");
   else if(aggregate)lines.push('python3 _execute_impl.py --aggregate');
   else lines.push('python3 execute.py'+(array?' '+(energyArray?'--case':'--replica')+' "'+(c.scheduler==='slurm'?'${SLURM_ARRAY_TASK_ID:?Missing array index}':'${PBS_ARRAY_INDEX:?Missing array index}')+'"':''));
  }

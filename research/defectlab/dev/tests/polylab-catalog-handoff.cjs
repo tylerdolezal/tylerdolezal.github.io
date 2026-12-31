@@ -77,6 +77,8 @@ test('GC sweep packages one shared reference with independent eight-rank product
  const b=Buffer.from(await blob.arrayBuffer()), entries={};let pos=0;
  while(b.readUInt32LE(pos)===0x04034b50){const len=b.readUInt16LE(pos+26),size=b.readUInt32LE(pos+18),name=b.toString('utf8',pos+30,pos+30+len);pos+=30+len+b.readUInt16LE(pos+28);entries[name]=b.toString('utf8',pos,pos+size);pos+=size;}
  assert.match(entries['gc/gc_reference.sh'],/#SBATCH --ntasks=1\n/);
+ assert.match(entries['gc/gc_reference.sh'],/mc.launcher import reference_cli/);
+ assert.doesNotMatch(entries['gc/gc_reference.sh'],/python3 -m mc.gc_reference/);
  assert.match(entries['gc/production.sh'],/#SBATCH --ntasks=8\n/);
  assert.match(entries['gc/production.sh'],/#SBATCH --array=1-20/);
  assert.match(entries['gc/submit.sh'],/afterok:"\$REF"/);
