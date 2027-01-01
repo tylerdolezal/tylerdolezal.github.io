@@ -208,7 +208,7 @@ async function readKnown(set,c){
  const counts=new Map();for(const r of rows.filter(r=>r.eligible)){const s=r.result.summary.seed;counts.set(s,(counts.get(s)??0)+1);}
  for(const r of rows.filter(r=>r.eligible))if(counts.get(r.result.summary.seed)>1){r.eligible=false;r.status='Duplicate seed';r.note='Not an independent replica.';}
  const valid=rows.filter(r=>r.eligible),s=valid[0]?.result.summary??rows.find(r=>r.result)?.result.summary;
- return {mode:'known',c,rows,valid,s,system,stage,base:c.base,study,initialization,initial_relaxation:valid[0]?.relaxation??null,discovery:c.discovery?.method==='dilute_energy_probe'?valid[0]?.discovery??null:c.discovery??null,metadata,study_intent};
+ return {mode:'known',c,rows,valid,s,system,stage,base:c.base,index,study,initialization,initial_relaxation:valid[0]?.relaxation??null,discovery:c.discovery?.method==='dilute_energy_probe'?valid[0]?.discovery??null:c.discovery??null,metadata,study_intent};
 }
 async function readCalibration(set,c){
  const {index}=set,base=c.calDir??c.base+'calibration/';
@@ -272,4 +272,5 @@ function summarize(d){
 const api={discover,read,parse,sampling,summarize,correlatedSummary,stats,label,conditionDiagnostics,validateInitialization,studyIntent,conditionHealth,intentLabel:I.intentLabel};
 root.SFSGCResults=api;if(typeof module!=='undefined')module.exports=api;
 })(globalThis);
+
 

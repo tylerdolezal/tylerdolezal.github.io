@@ -85,7 +85,7 @@ function knownPanel(d,into,context){
   popPlots.replaceChildren(...active.map(t=>overlay(r,(q,x)=>q.compAt(t,x),lab(t)+' composition','at.%',tag+'_composition_type_'+t,'Active-site fraction. Bold mean and shaded sample SD only within this condition.')));
  }
  scope.s.onchange=draw;win.onchange=draw;draw();
- csroPanel({g:{base:d.base,stage:d.stage,ctx:{study:d.study,meta:d.metadata}},system,rows:valid},valid,into);
+ csroPanel({g:{base:d.base,stage:d.stage,indexed:d.index,replicated:rows.length>1,ctx:{study:d.study,meta:d.metadata}},system,rows:valid},valid,into);
  into.append(make('p','All late averages use the final half of each completed replica. They are descriptive, not a certified equilibrium average. Replica standard deviation is not a confidence interval.','ra-footnote'));
 }
 function calibrationPanel(set,d,into,alive){
@@ -251,8 +251,9 @@ async function render(set,into,alive){
  archive.append(heading('Want it all?','Download analysis data for every condition, provenance, the current dashboard figures and any CSRO already calculated. The original atomic snapshots are not duplicated.'),download,exportStatus);
  await choose(0,first);
 }
-window.SFSGCView={render};
+window.SFSGCView={render,overlay};
 })();
+
 
 
 

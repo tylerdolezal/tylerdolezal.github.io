@@ -17,9 +17,10 @@ async function importFiles(files) {
     const comparison = await SFEnergyView.discover(files);
     if(request !== turn)return;
     if(comparison.length){SFEnergyView.display(comparison);$('status').textContent='Found '+comparison.length+' energy comparison result set(s).';return;}
-    const sgc = await SFSGCResults.discover(files);
+    const gc = await SFGCResults.discover(files);
+    const sgc = await SFSGCResults.discover(gc.remaining);
     const legacy = await SFCustomResults.discoverWithBatches(sgc.remaining);
-    const sets = [...sgc.sets, ...await SFReplicaResults.discover(sgc.remaining, legacy), ...await SFMDResults.discover(files)];
+    const sets = [...sgc.sets, ...gc.sets, ...await SFReplicaResults.discover(sgc.remaining, legacy), ...await SFMDResults.discover(files)];
     if (sets.length) {
       const metaFiles=new Map(files.filter(f=>f.name==='metadata.json').map(f=>[f.webkitRelativePath||f.resultsRelativePath||f.name,f]));
       for(const set of sets.filter(s=>s.kind==='neb'||s.kind==='neb-batch'||s.kind==='mc'||s.kind==='hybrid')){
@@ -163,6 +164,7 @@ drop.addEventListener('drop', async e => {
   }
 });
 for (const input of [$('folder'),$('resultFiles')]) input.addEventListener('change', e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) importFiles(files); });
+
 
 
 

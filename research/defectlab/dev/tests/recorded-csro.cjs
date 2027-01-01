@@ -24,3 +24,16 @@ test('CSRO view reads scalar file once and caches parsed observations',async()=>
  await pairCSRO(make('div'),{},[row]);await pairCSRO(make('div'),{},[row]);
  assert.equal(reads,1);assert.equal(charts,2);
 });
+
+test('same-stage csro.csv alias is validated and sibling files are never borrowed',async()=>{
+ class E{constructor(t,text){this.tag=t;this.textContent=text;this.children=[];this.isConnected=true;this.value='';}append(...a){this.children.push(...a);if(this.tag==='select'&&!this.value)this.value=a[0]?.value??'';}replaceChildren(...a){this.children=a;}}
+ const make=(...a)=>new E(...a);let plots=0,reads=0;
+ global.SFReplicaView={tools:{make,heading:make,button:make,save:()=>{},csvCell:x=>x,lineChart:()=>{plots++;return make('chart');}}};
+ const f={size:header.length+rows.length,text:async()=>{reads++;return header+rows;}};
+ const row={id:'R01',dir:'results/replicas/R01/mc_001/',source:new Map(),result:{summary:{id:'001',attempts:2,csro_recording:{...m,file:'csro_pairs.csv'}}}};
+ const g={indexed:new Map([['results/replicas/R02/mc_001/csro_pairs.csv',f],[row.dir+'csro.csv',f]])};
+ await pairCSRO(make('div'),g,[row]);assert.equal(plots,1);assert.equal(reads,1);
+ g.indexed.delete(row.dir+'csro.csv');await pairCSRO(make('div'),g,[row]);assert.equal(plots,1);assert.equal(reads,1);
+ row.source.set('csro.csv',{size:48,text:async()=> 'attempt,sweep,alpha,central_count,neighbor_fraction\n2,1,0,1,0.5'});
+ await pairCSRO(make('div'),g,[row]);assert.equal(plots,1);
+});

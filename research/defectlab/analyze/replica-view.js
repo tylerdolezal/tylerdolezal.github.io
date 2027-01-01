@@ -175,7 +175,7 @@ function csroPanel(data,selection,into){
  const verified=selection.filter(r=>r.eligible);
  const tileCSRO=tile('Chemical Short-Range Order','Warren–Cowley parameters · evolution and final states','◇','#527f9b');
  const panel=tileCSRO.body;panel.className='ra-csro';into.append(tileCSRO.d);
- if(verified.some(r=>r.result.summary?.csro_recording?.status==='recorded')||(g.ctx?.study?.objective?.id!=='csro'&&verified.some(r=>r.result.summary?.csro_recording))){
+ if(verified.some(r=>r.result.summary?.csro_recording?.status==='recorded')||(g.ctx?.study?.objective?.id!=='csro'&&verified.some(r=>r.result.summary?.csro_recording||r.result.summary?.interstitial_type!=null||r.source?.has('csro_pairs.csv')))){
   let loaded=false;
   tileCSRO.d.addEventListener('toggle',()=>{if(tileCSRO.d.open&&!loaded){loaded=true;window.SFStatisticsView.pairCSRO(panel,g,verified);}});
   return;
@@ -425,6 +425,7 @@ function captureExports(container,files){
 }
 window.SFReplicaView={clear,render,tools:{make,fmt,plus,button,table,heading,metric,lineChart,tile,select,csvCell,save,zipFiles,csroPanel,captureExports,palette}};
 })();
+
 
 
 

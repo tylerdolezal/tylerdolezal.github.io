@@ -197,7 +197,7 @@ async function csro(into,g,rows){
  for(const r of rows){
   const path=(r.dir??'').replace(/mc_\d+\/$/,'')+'csro.csv';
   // A shared root file is permissible only for a single nonreplicated job.
-  const exact=g.indexed?.get(path)??r.source?.get('csro.csv')??(!g.replicated?g.indexed?.get(g.base+'csro.csv'):null);
+  const exact=r.source?.get('csro.csv')??g.indexed?.get(path)??(!g.replicated?g.indexed?.get(g.base+'csro.csv'):null);
   if(!exact){host.append(make('p',r.id+': scalar record not imported.','ra-muted'));continue;}
   try{if(exact.size>32*1024*1024)throw Error('Scalar file exceeds browser limit.');good.push({id:r.id,seed:r.result.summary.seed,stage:r.result.summary.id,points:parseCSRO(await exact.text(),obj,r.result),n:r.result.summary.atom_count});}
   catch(e){host.append(make('p',r.id+': '+e.message,'ra-warning'));}
@@ -240,9 +240,13 @@ async function pairCSRO(into,g,rows){
  const good=[];
  for(const r of rows){
   const m=r.result.summary.csro_recording;
-  if(m?.status!=='recorded'){into.append(make('p',r.id+': '+(m?.reason??'No in-run pair record (legacy result).'),'ra-muted'));continue;}
-  const f=r.source?.get('csro_pairs.csv')??g.indexed?.get((r.dir??'')+'csro_pairs.csv');
-  if(!f){into.append(make('p',r.id+': csro_pairs.csv was not imported.','ra-warning'));continue;}
+  if(m?.status!=='recorded'){into.append(make('p',r.id+': '+(m?.reason??'No in-run pair-order metadata. This run may predate the recorder; scalar values cannot be reconstructed without suitable structures.'),'ra-muted'));continue;}
+  // Only use the same stage directory, never a sibling replica's record.
+  // csro.csv is an accepted filename alias ONLY when its header and counts
+  // validate against this stage's pair-order metadata.
+  const names=[...new Set([m.file,'csro_pairs.csv','csro.csv'].filter(n=>['csro_pairs.csv','csro.csv'].includes(n)))];
+  const f=names.map(n=>r.source?.get(n)??(r.dir!=null?g.indexed?.get(r.dir+n):null)).find(Boolean);
+  if(!f){into.append(make('p',r.id+': recorder reports '+m.rows+' rows, but '+(m.file??'csro_pairs.csv')+' was not imported. Import the complete mc_'+r.result.summary.id+' stage folder, including its scalar CSV.','ra-warning'));continue;}
   try{
    if(f.size>32*1024*1024)throw Error('Scalar file exceeds browser limit.');
    let cached=pairCache.get(f);
@@ -279,5 +283,6 @@ async function pairCSRO(into,g,rows){
 }
 root.SFStatisticsView={mc,mount,history,csro,parseCSRO,pairCSRO,parsePairCSRO,sweepBasis,sweepScale,lagLimits,displayPoints,cumulative};
 })(globalThis);
+
 
 
