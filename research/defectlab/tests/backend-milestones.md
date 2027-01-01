@@ -176,3 +176,11 @@ audits; hybrid had 10 accepted / 70 rejected trials and 71 energy audits.
 Both reported zero maximum rollback energy error at recorded precision.
 The final fingerprint-aware EMT comparison array also completed and
 aggregated successfully.
+Chromium additionally imported an actual emitted EMT static summary into the
+Analyze Results static view. The MIT suite ZIP passed CRC, structure/model
+identity and shell-syntax checks; a mock sbatch test confirmed preparation
+afterok, the 35-task array and afterany aggregation, including safe failure
+when case results are missing. No real scheduler was used.
+Final Chromium workspace rerun passed, including imported workspace restore,
+CrystalLab, SlabLab, PolyLab and DisloLab project inheritance and transfer.
+This supersedes the earlier timed-out workspace test result.
