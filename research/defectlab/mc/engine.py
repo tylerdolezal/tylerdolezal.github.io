@@ -1,7 +1,8 @@
-"""Metropolis sampling on a preinitialized serial or MPI LAMMPS system."""
+"""Metropolis sampling on an audited atomic state; native LAMMPS adapter retained."""
 import csv
 import gzip
 import time
+import tempfile
 import os
 from contextlib import contextmanager
 from contextlib import ExitStack
@@ -49,11 +50,27 @@ def integer(value, name, lo=1):
 
 
 def _write_json(path, data):
-    temp = path.with_suffix('.json.tmp')
-    with temp.open('x', encoding='utf-8') as handle:
-        json.dump(data, handle, indent=2, allow_nan=False)
-        handle.write('\n')
-    temp.replace(path)
+    def convert(value):
+        if isinstance(value, np.generic):
+            return value.item()
+        if isinstance(value, np.ndarray):
+            return value.tolist()
+        raise TypeError(f'Unsupported JSON value: {type(value).__name__}')
+    path = Path(path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
+                                         dir=path.parent, prefix='.'+path.name+'.',
+                                         delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(data, handle, indent=2, allow_nan=False, default=convert)
+            handle.write('\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def log_acceptance(delta_e, delta_n, mu, temperature):
@@ -81,23 +98,15 @@ class SharedRandom:
     def randrange(self,*args): return self.draw('randrange',*args)
     def choice(self,seq): return self.draw('choice',seq)
 
-class LammpsState:
-    def __init__(self, lmp, comm=None):
-        self.lmp = lmp
-        self.size=int(lmp.extract_setting('world_size'))
-        self.comm=comm if self.size>1 else None
-        require(self.size==1 or self.comm is not None,'MPI communicator unavailable')
-        self.rank=self.comm.Get_rank() if self.comm is not None else 0
+class AtomicState:
+    """Common MC state contract. Concrete adapters own mutations and evaluation.
+
+    Units: whole-cell eV, Cartesian Å, positive 1-based atom type IDs.
+    Arrays must be sorted by persistent atom ID. Frozen-coordinate methods
+    require an orthogonal, invariant box. Any failed mutation aborts the run.
+    """
+    def initialize_audit(self):
         self.score_seconds=0.; self.score_calls=0
-        units = lmp.extract_global('units')
-        if isinstance(units, bytes):
-            units = units.decode()
-        require(units == 'metal', 'Python MC requires LAMMPS units metal')
-        require(lmp.extract_setting('dimension') == 3 and lmp.extract_setting('molecule_flag') == 0,
-                'Python MC requires 3D non-molecular atoms')
-        self.ntypes = int(lmp.extract_setting('ntypes'))
-        require(self.ntypes > 0, 'Initialize LAMMPS atom types before running MC')
-        self.box = self.read_box()
         self.max_drift = 0.0
         self.audits = 0
         self.max_rollback = 0.0
@@ -110,6 +119,58 @@ class LammpsState:
         self.relaxation_calls = 0
         self.max_site_displacement = 0.0
 
+    def assert_box(self):
+        lo, hi, periodic = self.read_box()
+        base_lo, base_hi, base_periodic = self.box
+        require(np.array_equal(periodic, base_periodic) and
+                np.max(np.abs(lo - base_lo)) < BOX_TOL_A and np.max(np.abs(hi - base_hi)) < BOX_TOL_A,
+                'The box changed during frozen-coordinate MC; shrink-wrap is unsupported if it moves')
+
+    def check_positions(self, found, expected):
+        self.assert_box()
+        lo, hi, periodic = self.box
+        diff = found - expected
+        diff[:, periodic] -= (hi - lo)[periodic] * np.rint(diff[:, periodic] / (hi - lo)[periodic])
+        drift = float(np.max(np.abs(diff)))
+        self.max_drift = max(self.max_drift, drift)
+        require(drift < XYZ_TOL_A, f'Frozen positions moved by {drift:.4g} Å')
+
+    def rejected_trial(self, energy):
+        # The caller has restored the accepted atomic state.
+        self.rollback_count += 1
+        self.dirty_energy = True
+        if self.rollback_interval and self.rollback_count % self.rollback_interval == 0:
+            self.verify_accepted_energy(energy)
+
+    def verify_accepted_energy(self, energy):
+        restored = self.score()
+        self.check_rollback(restored, energy)
+        self.rollback_energy_audits += 1
+
+    def check_rollback(self, restored, energy):
+        error = abs(restored - energy)
+        self.max_rollback = max(self.max_rollback, error)
+        require(error < _energy_tol(energy), f'Rejected trial did not restore the prior energy (difference {error:.6g} eV)')
+
+
+class LammpsState(AtomicState):
+    def __init__(self, lmp, comm=None):
+        self.lmp = lmp
+        self.size=int(lmp.extract_setting('world_size'))
+        self.comm=comm if self.size>1 else None
+        require(self.size==1 or self.comm is not None,'MPI communicator unavailable')
+        self.rank=self.comm.Get_rank() if self.comm is not None else 0
+        units = lmp.extract_global('units')
+        if isinstance(units, bytes):
+            units = units.decode()
+        require(units == 'metal', 'Python MC requires LAMMPS units metal')
+        require(lmp.extract_setting('dimension') == 3 and lmp.extract_setting('molecule_flag') == 0,
+                'Python MC requires 3D non-molecular atoms')
+        self.ntypes = int(lmp.extract_setting('ntypes'))
+        require(self.ntypes > 0, 'Initialize LAMMPS atom types before running MC')
+        self.box = self.read_box()
+        self.initialize_audit()
+
     def read_box(self):
         lower, upper, xy, yz, xz, periodic, _ = self.lmp.extract_box()
         lower, upper = np.array(lower, dtype=float), np.array(upper, dtype=float)
@@ -118,13 +179,6 @@ class LammpsState:
                 all(float(q) == 0 for q in (xy, yz, xz)),
                 'Python MC requires a finite orthogonal box')
         return lower, upper, np.asarray(periodic, dtype=bool)
-
-    def assert_box(self):
-        lo, hi, periodic = self.read_box()
-        base_lo, base_hi, base_periodic = self.box
-        require(np.array_equal(periodic, base_periodic) and
-                np.max(np.abs(lo - base_lo)) < BOX_TOL_A and np.max(np.abs(hi - base_hi)) < BOX_TOL_A,
-                'The box changed during frozen-coordinate MC; shrink-wrap is unsupported if it moves')
 
     def arrays(self):
         local = int(self.lmp.extract_global('nlocal'))
@@ -154,15 +208,6 @@ class LammpsState:
         self.score_seconds+=time.perf_counter()-start; self.score_calls+=1
         self.dirty_energy = False
         return pe
-
-    def check_positions(self, found, expected):
-        self.assert_box()
-        lo, hi, periodic = self.box
-        diff = found - expected
-        diff[:, periodic] -= (hi - lo)[periodic] * np.rint(diff[:, periodic] / (hi - lo)[periodic])
-        drift = float(np.max(np.abs(diff)))
-        self.max_drift = max(self.max_drift, drift)
-        require(drift < XYZ_TOL_A, f'Frozen positions moved by {drift:.4g} Å')
 
     def swap(self, a, b):
         n = int(self.lmp.extract_global('nlocal'))
@@ -282,22 +327,26 @@ class LammpsState:
                     f'Relaxed rollback did not restore {k}')
 
 
-    def rejected_trial(self, energy):
-        # The caller has restored the accepted atomic state.
-        self.rollback_count += 1
-        self.dirty_energy = True
-        if self.rollback_interval and self.rollback_count % self.rollback_interval == 0:
-            self.verify_accepted_energy(energy)
+    def assign_types(self, ids, labels):
+        local=int(self.lmp.extract_global('nlocal'))
+        local_ids=self.lmp.numpy.extract_atom('id')[:local]
+        local_types=self.lmp.numpy.extract_atom('type')[:local]
+        local_types[:]=labels[np.searchsorted(ids,local_ids)]
 
-    def verify_accepted_energy(self, energy):
-        restored = self.score()
-        self.check_rollback(restored, energy)
-        self.rollback_energy_audits += 1
+    def move_atom(self, atom_id, position):
+        self.lmp.command('set atom %d x %.17g y %.17g z %.17g'%(atom_id,*position))
 
-    def check_rollback(self, restored, energy):
-        error = abs(restored - energy)
-        self.max_rollback = max(self.max_rollback, error)
-        require(error < _energy_tol(energy), f'Rejected trial did not restore the prior energy (difference {error:.6g} eV)')
+    def write_snapshot(self, path):
+        self.lmp.command(f'write_dump all custom {path} id type x y z modify sort id')
+
+    def validate_relaxation(self):
+        if self.comm is not None:
+            require(callable(getattr(self.lmp,'available_ids',None)), 'MPI relaxation requires LAMMPS group/fix introspection')
+            require({g for g in self.lmp.available_ids('group') if g is not None} <= {'all'} and not self.lmp.available_ids('fix'),
+                    'MPI relaxation-assisted GC requires no persistent groups or fixes')
+
+    def version_metadata(self):
+        return {'lammps_version': self.lmp.version()}
 
 
 
@@ -976,10 +1025,7 @@ def initialize_composition(state, spec, seed):
         random.Random(init_seed).shuffle(labels)
     if state.comm is not None:
         labels=state.comm.bcast(labels,root=0)
-    local=int(state.lmp.extract_global('nlocal'))
-    local_ids=state.lmp.numpy.extract_atom('id')[:local]
-    local_types=state.lmp.numpy.extract_atom('type')[:local]
-    local_types[:]=labels[np.searchsorted(ids,local_ids)]
+    state.assign_types(ids, labels)
     found,types,xyz=state.arrays()
     require(np.array_equal(found,ids) and np.array_equal(types,labels),
             'Composition initialization did not reach requested populations.')
@@ -988,12 +1034,25 @@ def initialize_composition(state, spec, seed):
 
 
 def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
-    """Run one audited MC stage; raises on failure and does not close LAMMPS.
+    """Legacy entry point: the native instance stays alive across stages."""
+    return _run_stage(lambda: LammpsState(lmp, comm), spec, output_dir, rotate_log)
 
-    A failed stage is not resumable in the same in-memory instance. Normal
-    Production audits stage boundaries; validation audits every trial. An unexpected LAMMPS exception
-    can leave an inconsistent engine, so the caller must abort the exported job.
+
+def run_state_stage(state, spec, output_dir):
+    """Run the same kernels on a supplied atomic-state adapter.
+
+    Experimental adapter API; not an endorsement of a calculator for MC.
+    Failed stages are not resumable in the same in-memory state.
     """
+    def prepare():
+        state.box = state.read_box()
+        state.initialize_audit()
+        return state
+    return _run_stage(prepare, spec, output_dir)
+
+
+def _run_stage(make_state, spec, output_dir, rotate_log=None):
+    """One audited stage; adapter exceptions abort, never silently continue."""
     require(isinstance(spec,dict),'MC stage specification must be an object')
     stage_id=spec.get('id')
     require(isinstance(stage_id,str) and stage_id.strip(),'MC stage requires an ID')
@@ -1015,7 +1074,7 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
     start=time.perf_counter()
     state=None
     try:
-        state=LammpsState(lmp,comm)
+        state=make_state()
         state.validation = spec.get('validation_mode', False)
         require(type(state.validation) is bool, 'validation_mode must be boolean')
         state.rollback_interval = 1 if state.validation else 0
@@ -1038,10 +1097,7 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
                     'Relaxation-assisted sampling requires a GC stage')
             # Full MPI rollback recreates atomic records. Persistent group masks
             # or fix-owned per-atom data cannot be reconstructed by that API.
-            if state.comm is not None:
-                require(callable(getattr(lmp,'available_ids',None)), 'MPI relaxation requires LAMMPS group/fix introspection')
-                require({g for g in lmp.available_ids('group') if g is not None} <= {'all'} and not lmp.available_ids('fix'),
-                        'MPI relaxation-assisted GC requires no persistent groups or fixes')
+            state.validate_relaxation()
             from .gc_reference import minimize,settings
             state.relaxation=settings(spec.get('gc_minimization'))
             initial_relaxation=minimize(state,state.relaxation)
@@ -1107,7 +1163,7 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
                 completed=attempt
                 if snapshot_every and attempt % snapshot_every == 0 and not (trace_format=='scientific' and attempt==attempts and spec.get('final_structure_only')):
                     if state.dirty_energy: state.verify_accepted_energy(energy)
-                    lmp.command(f'write_dump all custom {out}/snapshot_{attempt:09d}.dump id type x y z modify sort id')
+                    state.write_snapshot(out/f'snapshot_{attempt:09d}.dump')
                 if rotate_log is not None and attempt < attempts and attempt % 10000 == 0:
                     rotate_log(attempt)
             if observables is not None: observables.flush()
@@ -1116,7 +1172,7 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
         if trace is not None:
             trace.finish()
         summary={'schema':'simsforge.mc-stage-summary.v1','id':stage_id,'kind':kind,'attempts':attempts,
-                 'temperature_K':temperature,'seed':seed,'lammps_version':lmp.version(),
+                 'temperature_K':temperature,'seed':seed,**state.version_metadata(),
                  'initial_energy_eV':initial_energy,'final_energy_eV':energy,'state_audits':state.audits,
                  'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback,**extra,
                  'move_trace':move_name,'observables_every':observables_every}

@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 
 import numpy as np
 
@@ -103,6 +104,9 @@ def load_structure(path, type_mapping, boundary, frozen_ids=()):
             and len(frozen_ids) < len(atoms), 'Invalid fixed atom IDs')
     if frozen_ids:
         atoms.set_constraint(FixAtoms(mask=np.isin(ids, frozen_ids)))
+    from ase.neighborlist import neighbor_list
+    distances=neighbor_list('d',atoms,0.5)
+    require(len(distances)==0,'Overlapping atoms or periodic images within 0.5 Å')
     return atoms
 
 
@@ -172,11 +176,11 @@ def single_driver():
 def validate_spec(spec):
     require(isinstance(spec, dict) and spec.get('schema') == SCHEMA, 'Unknown ASE job schema')
     backend = spec.get('backend')
-    require(isinstance(backend, dict) and backend.get('schema') == BACKEND and backend.get('engine') == 'ase',
+    require(isinstance(backend, dict) and backend.get('schema') == BACKEND and backend.get('engine') in ('ase','lammps'),
             'Invalid ASE backend descriptor')
     potential, device = backend.get('potential'), backend.get('device')
-    require(potential in ('emt','mace','chgnet'), 'Calculator not enabled')
-    require(device in ('cpu','cuda') and (potential != 'emt' or device == 'cpu'), 'Unsupported calculator/device')
+    require(potential in ('emt','mace','chgnet') and (backend['engine']=='ase' or potential=='mace'), 'Calculator not enabled')
+    require(device in ('cpu','cuda') and (potential != 'emt' or device == 'cpu') and (backend['engine']=='ase' or device=='cpu'), 'Unsupported calculator/device')
     if potential == 'mace':
         require(backend.get('model_file') == 'potentials/mace.model' and
                 isinstance(backend.get('model_sha256'), str) and re.fullmatch(r'[0-9a-f]{64}', backend['model_sha256']),
@@ -190,7 +194,7 @@ def validate_spec(spec):
     method = spec.get('method')
     require(isinstance(method, dict) and method.get('kind') in ('energy', 'minimize'), 'Only energy/minimization are enabled')
     if method['kind'] == 'minimize':
-        require(method.get('algorithm') in ('BFGS','FIRE'), 'Unsupported optimizer')
+        require(method.get('algorithm') in (('CG','FIRE') if backend['engine']=='lammps' else ('BFGS','FIRE')), 'Unsupported optimizer')
         positive(method.get('fmax_eV_A'), 'Force tolerance')
         require(type(method.get('steps')) is int and 1 <= method['steps'] <= 100000, 'Invalid maximum optimizer steps')
 
@@ -206,18 +210,22 @@ def make_calculator(backend, root, threads):
     torch.set_num_threads(threads)
     provenance['torch_version'] = str(torch.__version__)
     if potential == 'mace':
-        from mace.calculators import MACECalculator
         model = root/backend['model_file']
         require(model.is_file(), 'Missing uploaded MACE checkpoint')
         fingerprint = sha256(model)
         require(fingerprint == backend['model_sha256'], 'MACE checkpoint fingerprint mismatch')
         # Trusted local model only; do not fetch remote checkpoints. MACE/torch
         # may deserialize Python objects. Never load a model from an unknown source.
+        # The source file was explicitly selected as trusted and hashed. PyTorch 2.6+
+        # defaults to weights_only; legacy MACE model objects need ordinary loading.
+        os.environ.setdefault('TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD','1')
+        from mace.calculators import MACECalculator
         options = {'model_paths': [str(model)], 'device': device}
         if backend.get('head'):
             options['head'] = backend['head']
         calc = MACECalculator(**options)
         resolved_head = getattr(calc, 'head', None)
+        require(len(getattr(calc,'available_heads',[]) or [])<=1 or backend.get('head'),'Multi-head checkpoint: explicitly select one model head')
         if backend.get('head'):
             require(resolved_head == backend['head'] and resolved_head in calc.available_heads, 'Requested MACE model head was not selected')
         provenance.update(mace_version=metadata.version('mace-torch'), model_sha256=fingerprint,
@@ -249,14 +257,43 @@ def setup(root, spec):
     path = root/'configuration/structure.data'
     require(path.is_file(), 'Missing configuration/structure.data')
     atoms = load_structure(path, spec.get('type_mapping'), spec.get('boundary'), spec.get('frozen_atom_ids', []))
-    calculator, provenance = make_calculator(spec['backend'], root, spec['threads'])
+    backend=spec['backend']
+    if backend['engine']=='lammps':
+        from native_mace import NativeMACE
+        converted=root/'potentials/converted/mace.model-lammps.pt'
+        receipt=json.loads((converted.parent/'model.json').read_text())
+        require(receipt['source_sha256']==backend['model_sha256']==sha256(root/backend['model_file'])
+                and receipt['requested_head']==backend.get('head') and receipt['converted_sha256']==sha256(converted)
+                and receipt['torch_version']==metadata.version('torch') and receipt['mace_version']==metadata.version('mace-torch'),
+                'Converted model does not match current source, head, or runtime')
+        provenance=dict(receipt,engine='lammps',potential='mace',device='cpu',structure_sha256=sha256(path))
+        return NativeMACE(atoms,root,spec,converted,provenance,require),provenance
+    calculator, provenance = make_calculator(backend, root, spec['threads'])
+    provenance['engine']='ase'
     return ASEAdapter(atoms, calculator), {**provenance, 'structure_sha256': sha256(path)}
 
 
 def write_json(path, data):
-    with Path(path).open('x', encoding='utf-8') as handle:
-        json.dump(data, handle, indent=2, allow_nan=False)
-        handle.write('\n')
+    def convert(value):
+        if isinstance(value, np.generic):
+            return value.item()
+        if isinstance(value, np.ndarray):
+            return value.tolist()
+        raise TypeError(f'Unsupported JSON value: {type(value).__name__}')
+    path = Path(path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                         prefix='.'+path.name+'.', delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(data, handle, indent=2, allow_nan=False, default=convert)
+            handle.write('\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def run(root, check=False):
@@ -265,6 +302,43 @@ def run(root, check=False):
     root = Path(root)
     spec = json.loads((root/'ase-job.json').read_text())
     adapter, provenance = setup(root, spec)
+    try:
+        return run_adapter(root,spec,adapter,provenance,check)
+    finally:
+        if hasattr(adapter,'close'): adapter.close()
+
+def write_final_data(path,atoms,spec,source):
+    # Preserve declared numeric types, including empty species, and original
+    # mass entries rather than relying on ASE's implicit chemical remapping.
+    masses={}
+    active=False
+    for raw in Path(source).read_text().splitlines():
+        line=raw.split('#')[0].strip()
+        if line=='Masses':
+            active=True
+            continue
+        if not active or not line:continue
+        fields=line.split()
+        if not fields[0].isdigit():break
+        require(len(fields)==2,'Invalid source mass')
+        masses[int(fields[0])]=float(fields[1])
+    mapping=spec['type_mapping']
+    require(set(masses)==set(range(1,len(mapping)+1)) and all(math.isfinite(v) and v>0 for v in masses.values()),'Missing source type masses')
+    lo=np.asarray(atoms.info['simsforge_origin_A'])
+    hi=lo+atoms.cell.lengths()
+    xyz=atoms.get_positions(wrap=True)+lo
+    with Path(path).open('x') as f:
+        f.write(f'simsForge final atomic configuration\n\n{len(atoms)} atoms\n{len(mapping)} atom types\n\n')
+        for axis,a,b in zip('xyz',lo,hi):f.write(f'{a:.16g} {b:.16g} {axis}lo {axis}hi\n')
+        f.write('\nMasses\n\n')
+        for i,element in enumerate(mapping,1):f.write(f'{i} {masses[i]:.16g} # {element}\n')
+        f.write('\nAtoms # atomic\n\n')
+        for i,t,x in zip(atoms.arrays['id'],atoms.arrays['type'],xyz):f.write(f'{i} {t} '+' '.join(f'{v:.16g}' for v in x)+'\n')
+
+
+def run_adapter(root,spec,adapter,provenance,check):
+    from ase.calculators.singlepoint import SinglePointCalculator
+    from ase.io import write
     energy, forces, stress = adapter.evaluate()
     print(json.dumps({'preflight': 'passed', 'backend': provenance, 'atom_count': len(adapter.atoms),
                       'initial_energy_eV': energy, 'stress_available': stress is not None}, allow_nan=False))
@@ -293,6 +367,14 @@ def run(root, check=False):
         properties['stress'] = stress
     final.calc = SinglePointCalculator(final, **properties)
     write(out/'final.extxyz', final, format='extxyz')
+    write_final_data(out/'final.data',final,spec,root/'configuration/structure.data')
+    mobile=np.ones(len(final),dtype=bool)
+    mobile[np.isin(final.arrays['id'],spec.get('frozen_atom_ids',[]))]=False
+    result.update(force_norm_eV_A=float(np.linalg.norm(forces[mobile])),
+                  max_force_eV_A=float(np.linalg.norm(forces[mobile],axis=1).max()),
+                  volume_A3=float(final.get_volume()),box_lengths_A=final.cell.lengths().tolist(),
+                  pressure_bar=None if stress is None else float(-np.trace(stress)/3*1602176.6208),
+                  final_data='final.data')
     with (out/'forces.csv').open('x', newline='', encoding='utf-8') as handle:
         writer = csv.writer(handle)
         writer.writerow(['atom_id','fx_eV_A','fy_eV_A','fz_eV_A'])
@@ -305,10 +387,19 @@ def run(root, check=False):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--convert', action='store_true', help='Convert the trusted native MACE model for LAMMPS')
     p.add_argument('--check', action='store_true', help='Evaluate real input on the requested calculator without creating results')
     args=p.parse_args()
     try:
-        return run(Path(__file__).resolve().parent, check=args.check)
+        root=Path(__file__).resolve().parent
+        if args.convert:
+            from native_mace import convert
+            spec=json.loads((root/'ase-job.json').read_text())
+            validate_spec(spec)
+            require(spec['backend']['engine']=='lammps','Conversion only applies to native MACE')
+            convert(root,spec['backend'],sha256,write_json,require)
+            return 0
+        return run(root, check=args.check)
     except Exception as exc:
         print('simsForge ASE: '+str(exc), file=sys.stderr)
         return 1

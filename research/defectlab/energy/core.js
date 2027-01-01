@@ -50,11 +50,12 @@ function reference(species,mass,n,box,bond){
  if(!element.test(species)||!Number.isFinite(mass)||mass<=0||![1,2].includes(n)||!Number.isFinite(box)||box<10||box>1000||n===2&&(!Number.isFinite(bond)||bond<.5||bond>=box/3))throw Error('Invalid isolated reference geometry.');
  return {b:Object.fromEntries(axes.map(k=>[k,[0,box]])),types:{1:{element:species,mass}},atoms:Array.from({length:n},(_,i)=>({id:i+1,type:1,p:[box/2+(n===2?(i-.5)*bond:0),box/2,box/2],image:[0,0,0]}))};
 }
-function compile(cases,file,potentialText,style,boundary,settings){
+function compile(cases,file,potentialText,style,boundary,settings,backend=null){
+ const mlip=['mace','chgnet','emt'].includes(style);
  if(cases.length<2||cases.length>80)throw Error('Provide 2–80 configurations.');
- if(!['pace','eam/alloy','eam/fs','adp'].includes(style))throw Error('Select a supported potential style.');
+ if(!mlip&&!['pace','eam/alloy','eam/fs','adp'].includes(style))throw Error('Select a supported potential style.');
  if(file?.size&&!/^[\w.+-]+$/.test(file.name))file=new File([file],file.name.replace(/[^\w.+-]/g,'_'),{type:file.type});
- if(!file?.size||!/^[\w.+-]+$/.test(file.name)||['.','..'].includes(file.name))throw Error('Upload one safely named potential file.');
+ if((!mlip||style==='mace')&&(!file?.size||!/^[\w.+-]+$/.test(file.name)||['.','..'].includes(file.name)))throw Error('Upload one safely named potential file.');
  if(boundary.length!==3||boundary.some(x=>!['p','f','s','m'].includes(x)))throw Error('Select valid boundary conditions.');
  const {relax,ftol,maxiter,maxeval,ptol}=settings;
  if(!['fixed','iso'].includes(relax)||!(Number.isFinite(ftol)&&ftol>0)||!Number.isSafeInteger(maxiter)||maxiter<1||!Number.isSafeInteger(maxeval)||maxeval<1||!(Number.isFinite(ptol)&&ptol>0))throw Error('Check minimization settings. Cell relaxation requires three periodic axes.');
@@ -62,14 +63,15 @@ function compile(cases,file,potentialText,style,boundary,settings){
  for(const c of cases)for(const [k,m] of Object.entries(c.structure.types)){if(masses[m.element]!=null&&Math.abs(masses[m.element]-m.mass)>.01)throw Error('Inconsistent mass for '+m.element);masses[m.element]=m.mass}
  const mapping=Object.keys(masses).sort(),idmap=Object.fromEntries(mapping.map((e,i)=>[e,i+1]));
  let coeff;
- if(style==='pace')coeff=root.SFACE.commands(file.name,potentialText,mapping);
+ if(mlip)coeff='';else if(style==='pace')coeff=root.SFACE.commands(file.name,potentialText,mapping);
  else {const h=potentialText.split(/\r?\n/)[3]?.trim().split(/\s+/)||[];if(+h[0]!==h.length-1||mapping.some(e=>!h.slice(1).includes(e)))throw Error('Setfl header does not contain every species: '+mapping.join(', '));coeff='pair_style '+style+'\npair_coeff * * '+file.name+' '+mapping.join(' ')+'\n'}
- coeff=coeff.replace('pair_coeff * * '+file.name,'pair_coeff * * potentials/'+file.name);
+ if(!mlip)coeff=coeff.replace('pair_coeff * * '+file.name,'pair_coeff * * potentials/'+file.name);
  const types=Object.fromEntries(mapping.map((e,i)=>[i+1,{element:e,mass:masses[e]}]));
  const files={'potential.mod':coeff,'postprocess.in':'# Energy comparison writes results independently for each configuration.\n'};
  const entries=cases.map((c,i)=>{
   const bc=c.boundary??boundary,mode=c.relax??relax,s=c.structure;
   if(bc.length!==3||bc.some(x=>!['p','f','s','m'].includes(x))||!['fixed','iso'].includes(mode)||mode==='iso'&&!bc.every(x=>x==='p'))throw Error('Check boundaries and relaxation mode for '+c.label);
+  if(mlip&&(mode!=='fixed'||bc.some(x=>!['p','f'].includes(x))||style==='chgnet'&&bc.some(x=>x!=='p')))throw Error('MLIP comparisons require fixed-cell relaxation and compatible periodic/fixed boundaries: '+c.label);
   const frozen=c.freeze===false?[]:(c.metadata?.frozen_atom_ids??[]);
   if(!Array.isArray(frozen)||frozen.some(x=>!Number.isSafeInteger(x)||x<1)||frozen.length>=s.atoms.length||mode==='iso'&&frozen.length)throw Error('Check frozen atoms and relaxation mode for '+c.label);
   const id='C'+String(i+1).padStart(3,'0'),counts=composition(s),data='simsForge energy comparison '+id+'\n\n'+s.atoms.length+' atoms\n'+mapping.length+' atom types\n\n'+axes.map(k=>s.b[k].join(' ')+' '+k+'lo '+k+'hi').join('\n')+'\n\nMasses\n\n'+mapping.map(e=>idmap[e]+' '+masses[e]+' # '+e).join('\n')+'\n\nAtoms # atomic\n\n'+s.atoms.map(a=>[a.id,idmap[s.types[a.type].element],...a.p,...a.image].join(' ')).join('\n')+'\n';
@@ -80,11 +82,11 @@ function compile(cases,file,potentialText,style,boundary,settings){
   const input=init+freeze+'min_style cg\n'+(mode==='iso'?'fix sfrelax all box/relax iso 0.0 vmax 0.001\n':'')+'minimize 0 '+ftol+' '+maxiter+' '+maxeval+'\n'+(mode==='iso'?'unfix sfrelax\n':'')+'run 0\nprint "energy_eV,atoms,force_norm_eV_A,max_force_eV_A,pressure_bar,volume_A3,lx_A,ly_A,lz_A" file '+rel+'/energy.csv screen no\nprint "$(pe:%.17g),$(atoms:%.0f),$(fnorm:%.17g),$(fmax:%.17g),$(press:%.17g),$(vol:%.17g),$(lx:%.17g),$(ly:%.17g),$(lz:%.17g)" append '+rel+'/energy.csv screen no\nwrite_data '+rel+'/final.data nocoeff\n';
   files['comparison_'+id+'.in']=input;
   if(i===0){files['main.in']=input;files['initialize.in']=init.replace('configuration/comparison/'+id+'.data','configuration/structure.data')}
-  return {id,label:c.label.trim()||id,counts,atom_count:s.atoms.length,boundary:bc,relax:mode,geometry:c.metadata?.geometry??null,parent:c.metadata?.parent??null,frozen_atom_count:frozen.length,initial_box_lengths_A:axes.map(k=>s.b[k][1]-s.b[k][0]),data:new File([data],id+'.data',{type:'text/plain'})}
+  return {id,label:c.label.trim()||id,counts,atom_count:s.atoms.length,boundary:bc,relax:mode,geometry:c.metadata?.geometry??null,parent:c.metadata?.parent??null,frozen_atom_count:frozen.length,...(mlip?{frozen_atom_ids:frozen}:{}),initial_box_lengths_A:axes.map(k=>s.b[k][1]-s.b[k][0]),data:new File([data],id+'.data',{type:'text/plain'})}
  });
  const manifest={schema:'simsforge.energy-comparison.v1',reference:'C001',settings:{...settings},boundary:[...entries[0].boundary],cases:entries.map(({data,...c})=>c)};
- const ref=entries[0],potential={manual:{pair_style:style,files:[file.name],atom_type_mapping:mapping,library_elements:[],meam_order_confirmed:false},commands:coeff};
- return {data:ref.data,potentialFiles:[file],design:{schema_version:1,structure:{filename:ref.data.name,atom_count:ref.atom_count,bounds_A:cases[0].structure.b,atom_types:types,counts:Object.fromEntries(mapping.map(e=>[idmap[e],ref.counts[e]||0])),boundary:ref.boundary,atom_style:'atomic'},potential,protocol:[{id:1,kind:'energy_comparison',...settings}],logicalWorkflow:[{kind:'energy_comparison',count:entries.length}]},compiled:{schema_version:5,files},energyComparison:{manifest,cases:entries}};
+ const ref=entries[0],potential={manual:{pair_style:style,files:file?[file.name]:[],atom_type_mapping:mapping,library_elements:[],meam_order_confirmed:false},commands:coeff};
+ return {data:ref.data,potentialFiles:file?[file]:[],design:{schema_version:1,structure:{filename:ref.data.name,atom_count:ref.atom_count,bounds_A:cases[0].structure.b,atom_types:types,counts:Object.fromEntries(mapping.map(e=>[idmap[e],ref.counts[e]||0])),boundary:ref.boundary,atom_style:'atomic'},potential,...(mlip?{backend}:{}),protocol:[{id:1,kind:'energy_comparison',...settings}],logicalWorkflow:[{kind:'energy_comparison',count:entries.length}]},compiled:mlip?null:{schema_version:5,files},energyComparison:{manifest,cases:entries}};
 }
 const api={parse,composition,duplicate,insert,idealSite,reference,compile};root.SFEnergy=api;if(typeof module!=='undefined')module.exports=api;
 })(globalThis);

@@ -83,3 +83,48 @@ available; neither specialized native interface nor GPU path is certified.
   velocities and site tracking), ASE MD/MC-MD, NEB, energy comparisons, ensembles,
   runtime resource policies, and Analyze Results integration separately.
 - PFP/Matlantis is deferred. No live deployment.
+
+## Integration candidate on current main (2027-01-01)
+
+The earlier milestone above is historical. The integration branch uses current
+production baseline 084b1216c040a1c71e5a1935fe739e6cf1ebaa2f. The production
+Monte Carlo driver now uses the common atomic-state interface; ASE implements
+the frozen-coordinate mutation, insertion, deletion and rollback contract.
+The production LAMMPS compiler remains byte-for-byte compatible for the five
+regression fixtures. The corrected stale test fixtures use valid production
+structure headers, metadata and expectations; no failures are suppressed.
+
+- Simulation Designer, Energy Comparison and Job Builder now share a CPU
+  static MLIP package route. MACE has an explicit ASE or native LAMMPS
+  selection. EMT and CHGNet remain ASE. Available methods are energy and
+  fixed-cell minimization; unsupported methods and replica policies fail closed.
+- Preflight sources the existing shared environment, verifies model checksums,
+  geometry, model heads and actual force/energy evaluation. Native MACE locates
+  lib and lib64, checks the matching Python wrapper and actual mapped shared
+  library, and converts a trusted checkpoint to LibTorch without forcing a
+  head on legacy checkpoints. CUDA-linked Torch and MKL discovery are included
+  even for CPU-only simulations. Build diagnosis and explicit opt-in build are
+  packaged; a fully clean-user managed environment bootstrap is still open.
+- User's archived native MACE validation used the same trusted model and
+  showed close ASE/LAMMPS parity; it does not validate this new exporter or
+  preflight on MIT. The checkpoint is not committed to this repository.
+- Real local ASE MACE 0.3.17 and CHGNet 0.4.2 bulk single-point/relaxation
+  tests passed on CPU (Torch 2.5.1+cpu). The exact MACE checkpoint SHA-256 was
+  2c21ddd6f6c7206f5578470ed913748cb998e99942ee47377b392d48499f20e5.
+- 61 Python MC tests passed, including real ASE EMT canonical, semi-grand
+  and grand canonical state tests; 14 non-browser production JS suites,
+  registry, native compiler regressions, ASE export and inherited MLIP
+  package tests passed. Actual Chromium verified Designer draft restore,
+  Job Builder export, Energy Comparison handoff, and project settings.
+  A generated EMT comparison ran preflight and converged on CPU.
+
+Release gates still open: real MIT scheduler execution of the exact new
+exported native MACE package; clean-user bootstrap; production ASE and native
+MACE MC routing and long-run statistics; MD including NVT/NPT/stress-strain,
+NEB and coupled MC/MD; potential-distributed array jobs; full result analyzer
+handoff and cross-platform regression. Do not advertise general ASE production
+execution or merge this incomplete integration as a finished release.
+The workspace browser suite transferred a 4000-atom configuration into the
+Designer, then timed out locating the existing Structures navigation button.
+That suite has not passed on this candidate; investigate against the latest
+production baseline before release.

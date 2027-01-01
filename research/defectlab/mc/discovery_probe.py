@@ -31,8 +31,7 @@ def probe_costs(state, ref, solute):
     sites = ids[np.unique(np.linspace(0, len(ids)-1, min(4,len(ids)), dtype=int))]
     result = {}
     for host, guest in [(ref,solute),(solute,ref)]:
-        n=int(state.lmp.extract_global('nlocal'))
-        state.lmp.numpy.extract_atom('type')[:n] = host
+        state.assign_types(ids, np.full_like(labels, host))
         base=state.score()
         samples=[]
         for atom in sites:
