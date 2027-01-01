@@ -24,10 +24,12 @@ class ReplicaTests(unittest.TestCase):
         self.assertEqual(len(set(seeds)), 6)
         self.assertEqual([r['seed'] for r in rows], [r['stageSeeds']['002'] for r in rows])
 
-    def test_unsupported_md_and_duplicate_seeds_are_rejected(self):
-        with self.assertRaisesRegex(RuntimeError, 'deterministic minimization'):
-            initial_status(STUDY, {**PLAN, 'stages': [*PLAN['stages'],
-                {'id': '004', 'kind': 'lammps_input', 'file': 'sims_file/004_langevin.in'}]})
+    def test_md_seed_is_distinct_and_duplicate_replica_seeds_are_rejected(self):
+        rows=initial_status(STUDY, {**PLAN, 'stages': [*PLAN['stages'],
+            {'id': '004', 'kind': 'lammps_input', 'file': 'sims_file/004_langevin.in'}]})['replicas']
+        native=[n for r in rows for n in r['nativeSeeds'].values()]
+        self.assertEqual(len(native),len(set(native)))
+        self.assertTrue(all(0<n<900000001 for n in native))
         with self.assertRaisesRegex(RuntimeError, 'distinct'):
             initial_status({**STUDY, 'replicas': [{'id':'R01','seed': 9},{'id': 'R02','seed': 9}]}, PLAN)
 
@@ -52,7 +54,8 @@ def cli():
             root = Path(temporary)
             for p in ('configuration','potentials','sims_file','mc'):
                 (root / p).mkdir()
-            (root / 'config.json').write_text('{}')
+            (root / 'config.json').write_text(json.dumps({'job': {'environment':'local','nodes':1,'mpi_processes_per_node':1}}))
+            (root / 'sims_file/001_minimize.in').write_text('# Deterministic minimization fixture\n')
             (root / 'configuration/research-study.json').write_text(json.dumps(STUDY))
             (root / 'configuration/structure.data').write_text('ORIGINAL')
             (root / 'sims_file/mc_plan.json').write_text(json.dumps(PLAN))

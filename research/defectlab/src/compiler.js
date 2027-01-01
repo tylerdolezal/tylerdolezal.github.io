@@ -188,7 +188,7 @@ async function buildMC(p,d,b,dataText){
  }
  return {specs,catalog};
 }
-async function compile(p,load){const d=p?.design;requireThat(d&&p.data,'No completed simulation design.');const files={};const render=async(name,values)=>substitute(await load(name+'_template.in'),values);const b=d.structure.boundary;requireThat(Array.isArray(b)&&b.length===3&&b.every(x=>['p','f','s','m'].includes(x)),'Unsupported boundary conditions');requireThat(d.structure.atom_style==='atomic','Only atomic atom style is supported');files['initialize.in']=await render('initialize',{BOUNDARY:b.join(' ')});
+async function compile(p,load){const d=p?.design;requireThat(d&&p.data,'No completed simulation design.');if(d.backend){const registry=root.SFBackend??(typeof module!=='undefined'?require('./backend-registry.js'):null);requireThat(registry,'Reload to load backend registry.');registry.legacySpec(d);}const files={};const render=async(name,values)=>substitute(await load(name+'_template.in'),values);const b=d.structure.boundary;requireThat(Array.isArray(b)&&b.length===3&&b.every(x=>['p','f','s','m'].includes(x)),'Unsupported boundary conditions');requireThat(d.structure.atom_style==='atomic','Only atomic atom style is supported');files['initialize.in']=await render('initialize',{BOUNDARY:b.join(' ')});
 const m=d.potential.manual, names=m.files, actual=p.potentialFiles||[];requireThat(Array.isArray(names)&&names.length&&new Set(names).size===names.length&&names.every(n=>/^[A-Za-z0-9_.+-]+$/.test(n)&&!['.','..'].includes(n)&&actual.some(f=>f.name===n&&f.size>0))&&actual.length===names.length,'Missing or unsafe potential files');requireThat(['eam','eam/alloy','eam/fs','adp','meam','pace'].includes(m.pair_style),'Unsupported pair style');const ace=root.SFACE??(typeof module==='object'&&module.exports?require('./ace.js'):null);
 const dataText=await p.data.text();
 await ace.verifyProjectMapping(p,dataText);
@@ -274,5 +274,5 @@ if(mc){
  if(mc.catalog)files['mc_sites.json']=JSON.stringify(mc.catalog,null,2)+'\n';
 }else files['main.in']=await render('main',{STAGE_INCLUDES:includes.join('\n')});
 return files;}
-root.DLCompiler={compile,substitute,nptSettings};if(typeof module!=='undefined')module.exports=root.DLCompiler;
+root.DLCompiler={compile,substitute,nptSettings,buildMC};if(typeof module!=='undefined')module.exports=root.DLCompiler;
 })(globalThis);

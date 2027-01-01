@@ -1,0 +1,14 @@
+const assert=require('node:assert/strict');
+const r=require('../src/backend-registry.js');
+const design={potential:{manual:{pair_style:'eam/alloy'}},protocol:[{kind:'minimization'},{kind:'canonical_swap'},{kind:'dynamics',ensemble:'NPT'}]};
+assert.deepEqual(r.legacySpec(design).requestedMethods,['minimize','mc','npt']);
+assert.equal(r.legacySpec(design,{environment:'hpc',scheduler:'slurm',nodes:2,mpi_processes_per_node:8}).mpiRanks,16);
+assert.equal(r.legacySpec({...design,backend:{schema:r.schema,engine:'lammps',potential:'eam/alloy'}}).ok,true);
+for(const b of [{schema:r.schema,engine:'ase',potential:'mace'},{schema:'bad',engine:'lammps',potential:'eam/alloy'},{schema:r.schema,engine:'lammps',potential:'pace'}])assert.throws(()=>r.legacySpec({...design,backend:b}));
+for(const potential of ['pfp','chgnet','toString','bad'])assert.equal(r.resolveBackend({potential}).ok,false);
+assert.equal(r.resolveBackend({engine:'lammps',potential:'mace',requestedMethods:['energy','minimize']}).ok,true);
+assert.equal(r.resolveBackend({engine:'lammps',potential:'mace',requestedMethods:['mc']}).ok,true);
+assert.equal(r.resolveBackend({engine:'ase',potential:'mace',mpiRanks:4,requestedMethods:['mc']}).ok,false);
+assert.equal(r.resolveBackend({potential:'eam',runtime:'invalid'}).ok,false);
+assert.equal(r.resolveBackend({potential:'eam',mpiRanks:0}).ok,false);
+console.log('Backend registry contract passed.');

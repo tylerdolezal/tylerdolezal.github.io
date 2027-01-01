@@ -61,6 +61,8 @@ class IdealLattice:
         self.positions=np.array([[0.,1.,2.],[3.,4.,5.]])
         self.audits=0
         self.rollbacks=0
+        self.rank=0
+        self.validation=True
 
     def arrays(self):
         return self.ids.copy(),self.types.copy(),self.positions.copy()
@@ -74,6 +76,9 @@ class IdealLattice:
     def check_rollback(self,restored,expected):
         if restored!=expected: raise AssertionError('Rollback changed the ideal energy.')
         self.rollbacks+=1
+
+    def rejected_trial(self,energy):
+        self.check_rollback(self.score(),energy)
 
     def transmute(self,atom_id,old,new):
         i=np.where(self.ids==atom_id)[0][0]

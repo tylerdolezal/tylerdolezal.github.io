@@ -74,7 +74,7 @@ function schedulerScript(c,role='production',{energyArray=false,sharedRelax=fals
  return lines.join('\n')+'\n';
 }
 function schedulerSubmit(c,energyArray,sharedGC=false){
- const common='#!/bin/bash\nset -eu\ncd "$(dirname "$0")"\nif [[ -n "${SLURM_JOB_ID:-}${PBS_JOBID:-}" ]]; then echo "Run bash submit.sh on the login node, not through sbatch or qsub." >&2; exit 2; fi\nif (( $# )); then echo "Usage: bash submit.sh" >&2; exit 2; fi\nmkdir -p logging\n';
+ const common='#!/bin/bash\nset -eu\ncd "$(dirname "$0")"\nif [[ -n "${SLURM_JOB_ID:-}${PBS_JOBID:-}" ]]; then echo "Run bash submit.sh on the login node, not through sbatch or qsub." >&2; exit 2; fi\nif [[ "${1:-}" == --dry-run && $# == 1 ]]; then echo "Preparation -> '+(sharedGC?'GC reference (afterok) -> ':'')+'production (afterok)'+(energyArray?' -> aggregation (afterany)':'')+'; inspect generated scheduler scripts."; exit 0; fi\nif (( $# )); then echo "Usage: bash submit.sh [--dry-run]" >&2; exit 2; fi\nmkdir -p logging\n';
  const guard=energyArray?'if [[ -d results/comparisons || -e results/energy-comparison.json ]]; then echo "Archive previous results before submitting." >&2; exit 2; fi\n':'';
  const client=c.scheduler==='slurm'?'sbatch':'qsub';
  const checks='command -v '+client+' >/dev/null || { echo "Scheduler command '+client+' is not available." >&2; exit 2; }\nfor script in prepare.sh production.sh'+(sharedGC?' gc_reference.sh':'')+(energyArray?' aggregate.sh':'')+'; do\n  [[ -r "$script" ]] || { echo "Missing $script." >&2; exit 2; }\ndone\n';
@@ -83,7 +83,7 @@ function schedulerSubmit(c,energyArray,sharedGC=false){
  return common+guard+checks+
   'submit_job() {\n  local id\n  id=$(qsub -j oe -o "$PWD/logging/" "$@") || return $?\n  [[ "$id" =~ ^[0-9]+(\\[\\])?([.][A-Za-z0-9_.-]+)?(@[A-Za-z0-9_.-]+)?$ ]] || { echo "Unexpected qsub job ID: $id" >&2; return 2; }\n  printf "%s\\n" "$id"\n}\nPREP=$(submit_job prepare.sh)\necho "Preparation job: $PREP"\n'+(sharedGC?'REF=$(submit_job -W "depend=afterok:$PREP" gc_reference.sh)\necho "GC reference job: $REF"\n':'')+'TASKS=$(submit_job -W "depend=afterok:$'+(sharedGC?'REF':'PREP')+'" production.sh)\necho "Production job: $TASKS"\n'+(energyArray?'AGG=$(submit_job -W "depend=afterok:$PREP,afterany:$TASKS" aggregate.sh)\necho "Aggregation job: $AGG"\n':'');
 }
-async function build(p,c,submit,execute,exportId,nebRunner,configureSource,bootstrapSource){if(!p?.data||!p.design||!p.compiled?.files?.['main.in']||!p.compiled?.files?.['postprocess.in']||p.compiled.schema_version!==5)throw Error('Return to Simulation Designer and regenerate inputs for this version.');const files=p.compiled.files, names=p.design.potential.manual.files, usesMC=typeof files['mc_plan.json']==='string'; if(!names.every(n=>p.potentialFiles.some(f=>f.name===n&&f.size)))throw Error('Missing potential files');const entries=[],add=(n,v)=>entries.push([c.job_name+'/'+n,v]),json=v=>JSON.stringify(v,null,2)+'\n';
+async function build(p,c,submit,execute,exportId,nebRunner,configureSource,bootstrapSource){if(!p?.data||!p.design||!p.compiled?.files?.['main.in']||!p.compiled?.files?.['postprocess.in']||p.compiled.schema_version!==5)throw Error('Return to Simulation Designer and regenerate inputs for this version.');if(p.design.backend){const registry=root.SFBackend??(typeof module!=='undefined'?require('./backend-registry.js'):null);if(!registry)throw Error('Backend registry missing.');registry.legacySpec(p.design,c);}const files=p.compiled.files, names=p.design.potential.manual.files, usesMC=typeof files['mc_plan.json']==='string'; if(!names.every(n=>p.potentialFiles.some(f=>f.name===n&&f.size)))throw Error('Missing potential files');const entries=[],add=(n,v)=>entries.push([c.job_name+'/'+n,v]),json=v=>JSON.stringify(v,null,2)+'\n';
  const mcPlan=usesMC?JSON.parse(files['mc_plan.json']):null,mcStages=mcPlan?.stages?.filter(s=>pythonKinds.has(s.kind))??[];
  if(usesMC&&(!mcStages.length||mcStages.some(s=>typeof s.checkpoint_end!=='boolean'||!['scientific','gzip','csv'].includes(s.trace_format))))throw Error('Return to Simulation Designer and recompile to apply Scientific data management.');
  const sharedGC=mcStages.some(s=>s.bulk_reference);
@@ -190,7 +190,7 @@ if __name__ == '__main__':
  if(!['slurm','pbs'].includes(c.scheduler))throw Error('Unsupported preparation scheduler.');
  if(typeof bootstrapSource!=='string'||!bootstrapSource.trim())throw Error('System bootstrap runtime missing');
  add('bootstrap.sh',bootstrapSource);
- add('site-setup.sh',c.system_profile?'source "$HOME/.simsforge/profiles/'+c.system_profile+'/environment.sh"\n':(c.environment_setup||'')+'\n');
+ add('site-setup.sh',c.system_profile?'source "$HOME/.simsforge/profiles/'+c.system_profile+'/environment.sh"\n':(c.environment_setup||'if [[ -r "$HOME/software/lammps-python-env.sh" ]]; then source "$HOME/software/lammps-python-env.sh"; fi')+'\n');
  const energyArray=!!p.energyComparison&&c.replica_execution==='array';
  const sharedRelax=!!matrix?.initial_relaxation_policy&&c.replica_execution==='array';
  add('logging/','');
@@ -280,5 +280,5 @@ Scientific output is written to \`results/\`. SLURM and PBS scheduler stdout and
 LAMMPS units metal are used. In atom-resolved output, c_dl_stress[1..6] denotes signed stress times volume in bar·Å³, with components xx, yy, zz, xy, xz, yz; kinetic and virial terms are included. Divide by an explicitly chosen atomic volume before interpreting local stress (and divide by 10000 to convert bar to GPa). Atomic volume is not uniquely defined. Global stress is normalized by the entire simulation box volume, which may include empty space for nonperiodic boundaries. Thermodynamic outputs are instantaneous, not time averages. To map atom types to elements, use configuration/metadata.json and config.json.
 
 Final outputs are generated only if all stages complete successfully. Use a fresh directory or archive the existing results before rerunning; result files with the same names will be overwritten.\n`);return zip(entries);}
-root.DLPackage={zip,build,newExportId,replicaEligible,studyError,schedulerScript,gcMatrix};if(typeof module!=='undefined')module.exports=root.DLPackage;
+root.DLPackage={zip,build,newExportId,replicaEligible,studyError,schedulerScript,schedulerSubmit,gcMatrix};if(typeof module!=='undefined')module.exports=root.DLPackage;
 })(globalThis);
