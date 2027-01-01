@@ -54,6 +54,16 @@ class SharedTests(unittest.TestCase):
             ensure_prepared(self.root,factory=lambda **kw:Runtime())
             compute.assert_not_called()
         self.assertEqual(prepared_evidence(self.root,self.stage,self.design),evidence)
+    def test_reference_tolerance_identity(self):
+        current=identity(self.stage,self.design,self.root)
+        old_stage={**self.stage,'gc_minimization':{'ftol_eV_A':1e-6}}
+        old=identity(old_stage,self.design,self.root)
+        self.assertEqual(current['minimization']['ftol_eV_A'],1e-2)
+        self.assertEqual(old['minimization']['ftol_eV_A'],1e-6)
+        self.assertNotEqual(digest(current),digest(old))
+        evidence=self.evidence(None,old_stage,self.design,self.root)
+        with self.assertRaises(RuntimeError):verify_evidence(evidence,current)
+
     def test_tamper_and_legacy_reference(self):
         i=identity(self.stage,self.design,self.root)
         v=self.evidence(None,self.stage,self.design,self.root)

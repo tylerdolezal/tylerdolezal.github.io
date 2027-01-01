@@ -11,7 +11,7 @@ import numpy as np
 
 from .engine import KB_EV_K, LammpsState, require
 
-DEFAULTS = dict(algorithm='cg', etol=0.0, ftol_eV_A=1e-6,
+DEFAULTS = dict(algorithm='cg', etol=0.0, ftol_eV_A=1e-2,
                 max_iterations=10000, max_evaluations=100000)
 PRESSURE_TOL_BAR = 100.0
 

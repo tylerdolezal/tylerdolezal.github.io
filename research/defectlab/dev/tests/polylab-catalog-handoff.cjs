@@ -55,7 +55,7 @@ test('GC preview compiles a concentration-derived Fe/O reservoir and shared CG s
  const files=await C.compile(p,load),spec=JSON.parse(files['mc_plan.json']).stages[0];
  assert.equal(spec.gc_sampling,'relaxation-assisted');assert.equal(spec.bulk_reference.parent_type,1);
  assert.equal(spec.bulk_reference.interstitial_element,'O');assert.equal(spec.bulk_reference.concentration,100);
- assert.equal(spec.gc_minimization.ftol_eV_A,1e-6);assert.equal(spec.mu_eV,undefined);
+ assert.equal(spec.gc_minimization.ftol_eV_A,1e-2);assert.equal(spec.mu_eV,undefined);
  assert.match(files['potential.mod'],/FeO.yace Fe Co O/);
  assert.throws(()=>MC.gcSettings(stage,{...data.metadata,parent_element:null},mapping),/native parent/);
  assert.throws(()=>MC.gcSettings(stage,data.metadata,mapping,{totalStages:2}),/standalone/);

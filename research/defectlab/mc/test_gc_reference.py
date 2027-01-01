@@ -68,6 +68,8 @@ class ReferenceTests(unittest.TestCase):
                 self.assertEqual(m,(3 if lattice=='BCC' else 1)*(2 if family=='tet' else 1))
     def test_settings(self):
         self.assertEqual(settings()['algorithm'],'cg')
+        self.assertEqual(settings()['ftol_eV_A'],1e-2)
+        self.assertEqual(settings({'ftol_eV_A':1e-6})['ftol_eV_A'],1e-6)
         for bad in ({'algorithm':'fire'},{'ftol_eV_A':0},{'max_iterations':2.5},{'etol':float('nan')}):
             with self.assertRaises(RuntimeError):settings(bad)
     def test_masses(self):

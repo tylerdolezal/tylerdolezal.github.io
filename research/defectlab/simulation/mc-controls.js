@@ -186,7 +186,7 @@ function rebaseSGC(stage,types,reference){
   }
   return {active_types:active,reference_type:next,delta_mu_eV:delta};
 }
-const gcMinDefaults=Object.freeze({algorithm:'cg',etol:0,ftol_eV_A:1e-6,max_iterations:10000,max_evaluations:100000});
+const gcMinDefaults=Object.freeze({algorithm:'cg',etol:0,ftol_eV_A:1e-2,max_iterations:10000,max_evaluations:100000});
 function gcSettings(s,metadata,mapping,context={}){
  const check=(ok,message)=>{if(!ok)throw Error(message)};
  const mode=s.gc_sampling??'static', reservoir=s.gc_reservoir??{mode:'manual'};
