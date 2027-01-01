@@ -74,7 +74,7 @@ function schedulerScript(c,role='production',{energyArray=false,sharedRelax=fals
  return lines.join('\n')+'\n';
 }
 function schedulerSubmit(c,energyArray,sharedGC=false){
- const common='#!/bin/bash\nset -eu\ncd "$(dirname "$0")"\nif [[ -n "${SLURM_JOB_ID:-}${PBS_JOBID:-}" ]]; then echo "Run bash submit.sh on the login node, not through sbatch or qsub." >&2; exit 2; fi\nif [[ "${1:-}" == --dry-run && $# == 1 ]]; then echo "Preparation -> production (afterok); inspect generated scheduler scripts."; exit 0; fi\nif (( $# )); then echo "Usage: bash submit.sh [--dry-run]" >&2; exit 2; fi\nmkdir -p logging\n';
+ const common='#!/bin/bash\nset -eu\ncd "$(dirname "$0")"\nif [[ -n "${SLURM_JOB_ID:-}${PBS_JOBID:-}" ]]; then echo "Run bash submit.sh on the login node, not through sbatch or qsub." >&2; exit 2; fi\nif [[ "${1:-}" == --dry-run && $# == 1 ]]; then echo "Preparation -> '+(sharedGC?'GC reference (afterok) -> ':'')+'production (afterok)'+(energyArray?' -> aggregation (afterany)':'')+'; inspect generated scheduler scripts."; exit 0; fi\nif (( $# )); then echo "Usage: bash submit.sh [--dry-run]" >&2; exit 2; fi\nmkdir -p logging\n';
  const guard=energyArray?'if [[ -d results/comparisons || -e results/energy-comparison.json ]]; then echo "Archive previous results before submitting." >&2; exit 2; fi\n':'';
  const client=c.scheduler==='slurm'?'sbatch':'qsub';
  const checks='command -v '+client+' >/dev/null || { echo "Scheduler command '+client+' is not available." >&2; exit 2; }\nfor script in prepare.sh production.sh'+(sharedGC?' gc_reference.sh':'')+(energyArray?' aggregate.sh':'')+'; do\n  [[ -r "$script" ]] || { echo "Missing $script." >&2; exit 2; }\ndone\n';

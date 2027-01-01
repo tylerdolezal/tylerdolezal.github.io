@@ -192,7 +192,18 @@ def validate_spec(spec):
         require(spec.get('boundary') == ['p','p','p'], 'CHGNet is limited to fully periodic cells pending mixed-boundary validation')
     require(type(spec.get('threads')) is int and 1 <= spec['threads'] <= 1024, 'Invalid CPU thread count')
     method = spec.get('method')
-    require(isinstance(method, dict) and method.get('kind') in ('energy', 'minimize'), 'Only energy/minimization are enabled')
+    require(isinstance(method, dict) and method.get('kind') in ('energy', 'minimize','mc'), 'Only energy, minimization and static MC are enabled')
+    if method['kind']=='mc':
+        stage=method.get('stage')
+        require(device=='cpu' and spec.get('boundary')==['p']*3
+                and not spec.get('frozen_atom_ids'), 'Static MC requires a fully periodic CPU cell without frozen groups')
+        require(isinstance(stage,dict) and stage.get('id')=='001'
+                and stage.get('kind') in ('canonical_swap','sgc_transmute','fixed_site_gcmc','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc','hybrid_c_sgc_gcmc')
+                and stage.get('gc_sampling','static')=='static'
+                and not any(stage.get(k) for k in ('site_canonical','bulk_reference','gc_minimization','composition_initialization','checkpoint_end','csro')),
+                'Unsupported static MC stage')
+        require(stage.get('kind') not in ('fixed_site_gcmc','hybrid_sgc_gcmc','hybrid_c_gcmc','hybrid_c_sgc_gcmc') or stage.get('site_manifest')=='sims_file/mc_sites.json','Invalid fixed-site manifest')
+        require(type(stage.get('attempts')) is int and 1<=stage['attempts']<=2000000,'Invalid MC attempts')
     if method['kind'] == 'minimize':
         require(method.get('algorithm') in (('CG','FIRE') if backend['engine']=='lammps' else ('BFGS','FIRE')), 'Unsupported optimizer')
         positive(method.get('fmax_eV_A'), 'Force tolerance')
@@ -299,7 +310,7 @@ def write_json(path, data):
 def run(root, check=False):
     from ase.calculators.singlepoint import SinglePointCalculator
     from ase.io import write
-    root = Path(root)
+    root = Path(root).resolve()
     spec = json.loads((root/'ase-job.json').read_text())
     adapter, provenance = setup(root, spec)
     try:
@@ -307,9 +318,7 @@ def run(root, check=False):
     finally:
         if hasattr(adapter,'close'): adapter.close()
 
-def write_final_data(path,atoms,spec,source):
-    # Preserve declared numeric types, including empty species, and original
-    # mass entries rather than relying on ASE's implicit chemical remapping.
+def source_masses(source, mapping):
     masses={}
     active=False
     for raw in Path(source).read_text().splitlines():
@@ -322,8 +331,13 @@ def write_final_data(path,atoms,spec,source):
         if not fields[0].isdigit():break
         require(len(fields)==2,'Invalid source mass')
         masses[int(fields[0])]=float(fields[1])
-    mapping=spec['type_mapping']
     require(set(masses)==set(range(1,len(mapping)+1)) and all(math.isfinite(v) and v>0 for v in masses.values()),'Missing source type masses')
+    return masses
+
+def write_final_data(path,atoms,spec,source):
+    # Preserve declared numeric types, including unoccupied species.
+    mapping=spec['type_mapping']
+    masses=source_masses(source,mapping)
     lo=np.asarray(atoms.info['simsforge_origin_A'])
     hi=lo+atoms.cell.lengths()
     xyz=atoms.get_positions(wrap=True)+lo
@@ -333,8 +347,62 @@ def write_final_data(path,atoms,spec,source):
         f.write('\nMasses\n\n')
         for i,element in enumerate(mapping,1):f.write(f'{i} {masses[i]:.16g} # {element}\n')
         f.write('\nAtoms # atomic\n\n')
-        for i,t,x in zip(atoms.arrays['id'],atoms.arrays['type'],xyz):f.write(f'{i} {t} '+' '.join(f'{v:.16g}' for v in x)+'\n')
+        order=np.argsort(atoms.arrays['id'])
+        for i,t,x in zip(atoms.arrays['id'][order],atoms.arrays['type'][order],xyz[order]):f.write(f'{i} {t} '+' '.join(f'{v:.16g}' for v in x)+'\n')
 
+
+def run_mc(root,spec,adapter,provenance,check):
+    from mc.ase_state import ASEState
+    from mc.engine import run_state_stage, LammpsState
+    stage=dict(spec['method']['stage'])
+    mapping=spec['type_mapping']
+    source=root/'configuration/structure.data'
+    masses=source_masses(source,mapping)
+    native=spec['backend']['engine']=='lammps'
+    state=LammpsState(adapter.lmp) if native else ASEState(adapter.atoms,mapping,[masses[i] for i in range(1,len(mapping)+1)])
+    prior=Path.cwd()
+    os.chdir(root)
+    try:
+        if check:
+            # Exercise the actual state mutation/rollback and evaluator, not
+            # only a run-zero. No production outputs are retained by preflight.
+            with tempfile.TemporaryDirectory(prefix='.simsforge-mc-check-',dir=root) as temp:
+                probe={**stage,'attempts':min(4,stage['attempts']),'snapshot_every':0,
+                       'observables_every':0,'trace_format':'scientific','validation_mode':True}
+                summary=run_state_stage(state,probe,Path(temp)/'probe')
+                print(json.dumps({'preflight':'passed','mc_attempts':summary['attempts'],'backend':provenance}))
+            return 0
+        out=root/'results'
+        out.mkdir(exist_ok=False)
+        stage['final_structure_only']=True
+        stage['trace_format']=stage.get('trace_format','scientific')
+        dest=out/'mc_001'
+        config_path=root/'config.json'
+        config=json.loads(config_path.read_text()) if config_path.is_file() else {}
+        meta_path=root/'configuration/metadata.json'
+        geometry=json.loads(meta_path.read_text()) if meta_path.is_file() else {}
+        write_json(out/'metadata.json',{'schema':'simsforge.results.v1','design':config.get('design',{}),
+                   'configuration':geometry,'replicas':1,
+                   'energy_model':{'pair_style':spec['backend']['potential'],'backend':provenance}})
+        summary=run_state_stage(state,stage,dest)
+        summary['calculator_provenance']=provenance
+        write_json(dest/'summary.json',summary)
+        if native:
+            from ase import Atoms
+            ids,types,xyz=state.arrays()
+            lo,hi,pbc=state.read_box()
+            final=Atoms([mapping[t-1] for t in types],positions=xyz-lo,cell=hi-lo,pbc=pbc)
+            final.set_array('id',ids)
+            final.set_array('type',types)
+            final.info['simsforge_origin_A']=lo.tolist()
+        else:
+            final=adapter.atoms
+        write_final_data(out/'final.data',final,spec,source)
+        print(json.dumps({'status':'complete','kind':stage['kind'],'attempts':summary['attempts'],
+                          'final_energy_eV':summary['final_energy_eV']}))
+        return 0
+    finally:
+        os.chdir(prior)
 
 def run_adapter(root,spec,adapter,provenance,check):
     from ase.calculators.singlepoint import SinglePointCalculator
@@ -342,6 +410,8 @@ def run_adapter(root,spec,adapter,provenance,check):
     energy, forces, stress = adapter.evaluate()
     print(json.dumps({'preflight': 'passed', 'backend': provenance, 'atom_count': len(adapter.atoms),
                       'initial_energy_eV': energy, 'stress_available': stress is not None}, allow_nan=False))
+    if spec['method']['kind']=='mc':
+        return run_mc(root,spec,adapter,provenance,check)
     if check:
         return 0
     out = root/'results'

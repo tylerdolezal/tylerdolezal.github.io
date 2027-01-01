@@ -7,7 +7,7 @@ const schema='simsforge.backend.v1';
 const legacyStyles=['eam','eam/alloy','eam/fs','adp','meam','pace'];
 const engines=Object.freeze({
  lammps:Object.freeze({status:'legacy',adapter:'lammps',parallelism:'native MPI',capabilities:['energy','forces','stress','mutation','rollback','md','neb']}),
- ase:Object.freeze({status:'experimental',adapter:'ase',parallelism:'calculator-specific; one driver per job',capabilities:['energy','forces','stress']})
+ ase:Object.freeze({status:'experimental',adapter:'ase',parallelism:'calculator-specific; one driver per job',capabilities:['energy','forces','stress','mutation','rollback']})
 });
 const potentials=Object.freeze(Object.fromEntries([
  ...legacyStyles.map(id=>[id,{engines:['lammps'],status:'legacy'}]),
@@ -39,7 +39,7 @@ function resolveBackend({engine='lammps',potential,runtime='local',requestedMeth
   for(const method of requestedMethods)for(const capability of methods[method].requires)
    if(!engines[engine].capabilities.includes(capability))errors.push(method+' requires '+capability+'.');
   if((engine==='ase'||potential==='mace')&&mpiRanks!==1)errors.push('This MLIP requires one driver process.');
-  if((engine==='ase'||potential==='mace')&&requestedMethods.some(x=>!['energy','minimize'].includes(x)))errors.push('CPU static preview: requested method is not yet validated.');
+  if((engine==='ase'||potential==='mace')&&requestedMethods.some(x=>!['energy','minimize','mc'].includes(x)))errors.push('CPU preview: requested method is not yet validated.');
  }
  return {ok:!errors.length,errors,schema,engine,potential,runtime,requestedMethods,mpiRanks};
 }

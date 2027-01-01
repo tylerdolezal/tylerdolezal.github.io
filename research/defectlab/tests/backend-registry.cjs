@@ -7,7 +7,7 @@ assert.equal(r.legacySpec({...design,backend:{schema:r.schema,engine:'lammps',po
 for(const b of [{schema:r.schema,engine:'ase',potential:'mace'},{schema:'bad',engine:'lammps',potential:'eam/alloy'},{schema:r.schema,engine:'lammps',potential:'pace'}])assert.throws(()=>r.legacySpec({...design,backend:b}));
 for(const potential of ['pfp','chgnet','toString','bad'])assert.equal(r.resolveBackend({potential}).ok,false);
 assert.equal(r.resolveBackend({engine:'lammps',potential:'mace',requestedMethods:['energy','minimize']}).ok,true);
-assert.equal(r.resolveBackend({engine:'lammps',potential:'mace',requestedMethods:['mc']}).ok,false);
+assert.equal(r.resolveBackend({engine:'lammps',potential:'mace',requestedMethods:['mc']}).ok,true);
 assert.equal(r.resolveBackend({engine:'ase',potential:'mace',mpiRanks:4,requestedMethods:['mc']}).ok,false);
 assert.equal(r.resolveBackend({potential:'eam',runtime:'invalid'}).ok,false);
 assert.equal(r.resolveBackend({potential:'eam',mpiRanks:0}).ok,false);

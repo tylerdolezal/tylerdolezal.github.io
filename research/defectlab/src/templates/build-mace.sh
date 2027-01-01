@@ -6,8 +6,10 @@ cd "$(dirname "$0")"
 mode="${1:---check}"
 [[ "$mode" == --check || "$mode" == --build ]] || { echo 'Usage: bash build-mace.sh [--check|--build]' >&2; exit 2; }
 activation="${SIMSFORGE_ENV_FILE:-$HOME/software/lammps-python-env.sh}"
-[[ ! -r "$activation" ]] || source "$activation"
-[[ ! -r ./site-setup.sh ]] || source ./site-setup.sh
+if [[ "${SF_MLIP_ACTIVE:-0}" != 1 ]]; then
+ [[ ! -r "$activation" ]] || source "$activation"
+ [[ ! -r ./site-setup.sh ]] || source ./site-setup.sh
+fi
 if ! type module >/dev/null 2>&1; then
  for init in /etc/profile.d/modules.sh /etc/profile.d/lmod.sh /usr/share/lmod/lmod/init/bash /usr/share/Modules/init/bash; do
    [[ ! -r "$init" ]] || source "$init"

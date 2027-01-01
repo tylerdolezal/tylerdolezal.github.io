@@ -274,5 +274,5 @@ if(mc){
  if(mc.catalog)files['mc_sites.json']=JSON.stringify(mc.catalog,null,2)+'\n';
 }else files['main.in']=await render('main',{STAGE_INCLUDES:includes.join('\n')});
 return files;}
-root.DLCompiler={compile,substitute,nptSettings};if(typeof module!=='undefined')module.exports=root.DLCompiler;
+root.DLCompiler={compile,substitute,nptSettings,buildMC};if(typeof module!=='undefined')module.exports=root.DLCompiler;
 })(globalThis);

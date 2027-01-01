@@ -2,7 +2,7 @@
 # Source in preparation AND production. One shared user activation, no global
 # package changes, no implicit environment substitution.
 sf_mlip_environment() {
-    local engine="$1"
+    local engine="$1" potential="${2:-mace}" phase="${3:-prepare}"
     local activation="${SIMSFORGE_ENV_FILE:-$HOME/software/lammps-python-env.sh}"
     if [[ -r "$activation" ]]; then
         source "$activation" || return 2
@@ -14,6 +14,8 @@ sf_mlip_environment() {
     export CUDA_VISIBLE_DEVICES=""
     export OMP_NUM_THREADS="${SF_THREADS:-1}" MKL_NUM_THREADS="${SF_THREADS:-1}" OPENBLAS_NUM_THREADS="${SF_THREADS:-1}"
     command -v python3 >/dev/null || { echo 'No Python in the shared environment.' >&2; return 2; }
+    source ./mlip-python-setup.sh || return 2
+    sf_mlip_python "$engine" "$potential" "$phase" || return 2
     if [[ "$engine" != lammps ]]; then return 0; fi
 
     local prefix="${MACE_LAMMPS_PREFIX:-$HOME/software/lammps-mace-cpu}"
@@ -51,9 +53,18 @@ sf_mlip_environment() {
             if [[ -r "$d/$libname" ]]; then libdir="$d"; break; fi
         done
     fi
-    [[ -r "$pyroot/lammps/__init__.py" && -n "$libdir" && -r "$libdir/$libname" ]] || {
-        echo 'Native ML-MACE requires a matching wrapper and shared library. Searched lib, lib64 and build directory. Run bash build-mace.sh --check; if it passes, build in an allocation with bash build-mace.sh --build.' >&2; return 2;
-    }
+    if [[ ! -r "$pyroot/lammps/__init__.py" || -z "$libdir" || ! -r "$libdir/$libname" ]]; then
+        if [[ "$phase" == prepare && "${SIMSFORGE_ALLOW_NATIVE_BUILD:-0}" == 1 && -z "${MACE_LAMMPS_LIBDIR:-}" && -z "$suffix" ]]; then
+            echo 'simsForge: native build explicitly enabled; running toolchain probe and pinned build.'
+            SF_MLIP_ACTIVE=1 bash build-mace.sh --build || return 2
+            for d in "$prefix/lib" "$prefix/lib64" "${MACE_LAMMPS_BUILD:-$HOME/software/lammps-mace-build}"; do
+                if [[ -r "$d/$libname" ]]; then libdir="$d"; break; fi
+            done
+        fi
+        [[ -r "$pyroot/lammps/__init__.py" && -n "$libdir" && -r "$libdir/$libname" ]] || {
+            echo 'Native ML-MACE requires a matching wrapper and shared library. Searched lib, lib64 and build directory. Run bash build-mace.sh --check; if it passes, build in an allocation with bash build-mace.sh --build (or explicitly permit automatic build in site-setup.sh via SIMSFORGE_ALLOW_NATIVE_BUILD=1).' >&2; return 2;
+        }
+    fi
     local torchlib="${MACE_LIBTORCH_LIBDIR:-}"
     if [[ -z "$torchlib" ]]; then
         torchlib=$(python3 -c 'import pathlib,torch; print(pathlib.Path(torch.__file__).parent/"lib")') || return 2

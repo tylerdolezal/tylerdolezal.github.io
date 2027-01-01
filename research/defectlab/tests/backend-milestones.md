@@ -128,3 +128,51 @@ The workspace browser suite transferred a 4000-atom configuration into the
 Designer, then timed out locating the existing Structures navigation button.
 That suite has not passed on this candidate; investigate against the latest
 production baseline before release.
+
+## Follow-on validation (2027-01-01)
+
+The integration branch now routes static canonical, SGC, fixed-site GC and
+hybrid MC through the same compiled scientific plan and MC driver for ASE
+and native MACE. Native MACE MC is an integration-candidate feature, requiring
+actual MIT execution before release. MLIP outputs use standard compact MC
+history, summaries, explicit final atom mappings and runtime provenance.
+A short actual-mutation preflight runs the same kernel in a temporary folder.
+No MC-specific acceptance rules were added to either calculator adapter.
+
+Nine exported standalone 10-attempt jobs completed using real EMT,
+MACE 0.3.17 with the validated checkpoint, and CHGNet 0.4.2, covering canonical,
+SGC and fixed-site GC. The new MACE GC 80-attempt validation with per-rejection
+auditing also completed. These are smoke tests, not statistical convergence.
+Two independent EMT comparison cases executed concurrently and aggregated
+successfully. The local scheduler-array workers were invoked directly;
+no real SLURM queue was accessed. The browser Designer, Job Builder and Energy
+Comparison handoff passed again.
+
+A single shared activation is sourced before any private managed Python
+bootstrap. The preflight may install missing Python dependencies in an
+isolated reusable overlay, never in the user's site or base environment.
+The production receipt binds Python/calculator runtime identity. Native
+build remains opt-in, probes actual Torch C++ compile/link and MKL/CUDA
+requirements, and does not substitute an incompatible Torch distribution.
+Fresh-user network installation and native build are not certified locally.
+
+The developer-only generator in tests/generate-mace-integration.py and its
+.cjs companion produce a standalone 35-pair MIT suite using the previous
+validation archive (not committed). The suite exercises the actual generated
+adapter/code, CPU model conversion, runtime preflight, static energy/forces/
+stress, fixed-cell relaxation and seeded Ni-Cr-B MC histories. No model files
+are stored in the repository. The suite must be executed on MIT before
+claiming native MC or new native package certification.
+
+Still gated: MD and NPT, loading, NEB, serial/coupled protocols, multi-replica
+MLIP MC, SGC/GC calibration and potential-distributed execution. Static
+Energy Comparison supports concurrent *configurations* in SLURM, not
+different potentials in a single submission. Static results are displayed
+in Analyze Results, and MC reuses existing history import. Workspaces remain
+a separate validation gate. Main remains unchanged.
+The exact 80-attempt Ni-B GC and Ni-Cr-B hybrid SGC/GC ASE MACE tests both
+completed: GC had 61 accepted / 19 rejected trials and 20 energy rollback
+audits; hybrid had 10 accepted / 70 rejected trials and 71 energy audits.
+Both reported zero maximum rollback energy error at recorded precision.
+The final fingerprint-aware EMT comparison array also completed and
+aggregated successfully.

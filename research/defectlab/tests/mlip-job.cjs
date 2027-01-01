@@ -10,7 +10,7 @@ const design={backend:b,potential:{manual:{pair_style:'emt',files:[],atom_type_m
  const p={data,design,potentialFiles:[]};p.compiled={schema_version:6,files:await J.compile(p)};
  const spec=JSON.parse(p.compiled.files['ase-job.json']);assert.equal(spec.backend.engine,'ase');assert.equal(spec.method.algorithm,'FIRE');
  assert.equal(J.resources({...c,gpus_per_node:1},design).length,1);
- await assert.rejects(()=>J.compile({...p,design:{...design,protocol:[{kind:'canonical_swap'}]}}),/not yet validated/);
+ await assert.rejects(()=>J.compile({...p,design:{...design,protocol:[{kind:'dynamics',ensemble:'NVT'}]}}),/not yet validated/);
  const zip=await J.build(p,c,read);assert.ok(zip.size>10000);
  const bytes=Buffer.from(await zip.arrayBuffer());assert.ok(bytes.includes(Buffer.from('source ./mlip-environment.sh')));
  assert.ok(bytes.includes(Buffer.from('--dry-run')));
@@ -20,6 +20,8 @@ const design={backend:b,potential:{manual:{pair_style:'emt',files:[],atom_type_m
  energy.compiled={schema_version:6,files:await J.compile(energy)};
  const doc=JSON.parse(energy.compiled.files['mlip-comparison.json']);assert.equal(doc.cases.length,2);assert.equal(doc.cases[1].id,'C002');
  const z2=await J.build(energy,{...c,job_name:'mlip-comparison',replica_count:2},read);
- if(process.argv[2]){fs.mkdirSync(process.argv[2],{recursive:true});fs.writeFileSync(path.join(process.argv[2],'mlip-emt.zip'),bytes);fs.writeFileSync(path.join(process.argv[2],'mlip-comparison.zip'),Buffer.from(await z2.arrayBuffer()));}
+ const z3=await J.build(energy,{...c,job_name:'mlip-array',replica_count:2,replica_execution:'array',energy_concurrency:2},read);
+ assert.ok(Buffer.from(await z3.arrayBuffer()).includes(Buffer.from('#SBATCH --array=1-2%2')));
+ if(process.argv[2]){fs.mkdirSync(process.argv[2],{recursive:true});fs.writeFileSync(path.join(process.argv[2],'mlip-emt.zip'),bytes);fs.writeFileSync(path.join(process.argv[2],'mlip-comparison.zip'),Buffer.from(await z2.arrayBuffer()));fs.writeFileSync(path.join(process.argv[2],'mlip-array.zip'),Buffer.from(await z3.arrayBuffer()));}
  console.log('Inherited MLIP design, package and energy comparison tests passed.');
 })().catch(e=>{console.error(e);process.exitCode=1;});
