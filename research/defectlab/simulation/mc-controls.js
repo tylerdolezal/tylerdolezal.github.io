@@ -36,7 +36,13 @@ function permissions(s,structure,metadata,reserved=[]){
  if(valid){for(const f of ['oct','tet'])initial[f]=Object.values(info.sublattices[f]?.species_type_ids??{});}
  if(hasC(s.kind)&&!hasSGC(s.kind)&&!valid)initial.host=(s.swap_types??[]).filter(t=>initial.host.includes(t));
  if(hasSGC(s.kind))initial.host=(s.active_types??initial.host).filter(t=>!reserved.includes(t));
- if(hasGC(s.kind)&&s.interstitial_type)initial.oct=[s.interstitial_type];
+ // A geometric GC catalog is not a crystallographic octahedral sublattice.
+ // Its permission follows the reserved insertion type, never stale C permissions.
+ if(hasGC(s.kind)){
+  const type=s.interstitial_type;
+  return {host:hasC(s.kind)||hasSGC(s.kind)?initial.host:[],oct:[],tet:[],
+   catalog:ids.includes(type)&&!structure.counts[type]?[type]:[]};
+ }
  return s.site_permissions??initial;
 }
 function siteEnabled(s,metadata){return s.kind==='canonical_swap'&&!!s.site_permissions;}
@@ -115,6 +121,14 @@ function catalogErrors(catalog,structure,metadata){
 }
 // A new geometry owns its catalog. An explicitly cleared draft is not a
 // request to revive a previous catalog. Older records may store only one field.
+// UI description only: the actual catalog and compiler validation remain authoritative.
+function catalogPermissionInfo(catalog,structure,metadata){
+ const valid=!!structure&&!!catalog&&!catalogErrors(catalog,structure,metadata).length;
+ const surface=catalog?.schema==='simsforge.adsorption-sites.v1';
+ return {valid,count:valid?catalog.sites.length:0,
+  label:surface?'Adsorption catalog':'Interstitial catalog',
+  scope:valid&&catalog.search?.ignore_pbc_gb===true?'Central grain boundary only':null};
+}
 function restoredCatalog(project,structure,metadata){
  const draft=project?.draftDesign;
  const source=project?.geometryChanged&&Object.hasOwn(project,'mcSiteManifest')?project:
@@ -274,7 +288,7 @@ function stageErrors(s,{structure,boundary,catalog,index,totalGCMC,totalStages,g
   }
   return messages;
 }
-const api=Object.freeze({names,limits,defaults,isMC,hasC,hasSGC,hasGC,kindForMoves,movesOf,populatedSGC,catalogErrors,restoredCatalog,stageErrors,rebaseSGC,permissions,siteEnabled,siteErrors,equivalentSweeps,sweepEstimate,speciesRebinding,gcSettings,gcMinDefaults});
+const api=Object.freeze({names,limits,defaults,isMC,hasC,hasSGC,hasGC,kindForMoves,movesOf,populatedSGC,catalogErrors,catalogPermissionInfo,restoredCatalog,stageErrors,rebaseSGC,permissions,siteEnabled,siteErrors,equivalentSweeps,sweepEstimate,speciesRebinding,gcSettings,gcMinDefaults});
 root.SimsForgeMCControls=api;
 if(typeof module==='object'&&module.exports)module.exports=api;
 })(globalThis);

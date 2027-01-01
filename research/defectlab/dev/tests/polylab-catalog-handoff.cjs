@@ -119,3 +119,47 @@ test('standalone and MC/MD share all seven ensemble combinations and GC referenc
   }
  }
 });
+test('GC permissions use a dedicated catalog across standalone and hybrid combinations',()=>{
+ const sparse={...structure,counts:{1:structure.counts[1],2:structure.counts[2]}};
+ const stale={host:[1,2],oct:[1],tet:[2]};
+ for(const kind of ['fixed_site_gcmc','hybrid_c_gcmc','hybrid_sgc_gcmc','hybrid_c_sgc_gcmc']){
+  const stage={kind,interstitial_type:3,swap_types:[1,2],active_types:[1,2],site_permissions:stale};
+  for(const paired of [false,true]){
+   const s=paired?{...stage,pairRole:'mc',cycles:1}:stage;
+   assert.deepEqual(MC.permissions(s,sparse,data.metadata,[3]),{host:kind==='fixed_site_gcmc'?[]:[1,2],oct:[],tet:[],catalog:[3]});
+   assert.deepEqual(MC.permissions({...s,interstitial_type:1},sparse,data.metadata,[1]).catalog,[]);
+   assert.deepEqual(MC.permissions({...s,interstitial_type:null},sparse,data.metadata,[]).catalog,[]);
+  }
+ }
+ const summary=MC.catalogPermissionInfo(manifest,sparse,data.metadata);
+ assert.deepEqual(summary,{valid:true,count:manifest.sites.length,label:'Interstitial catalog',scope:'Central grain boundary only'});
+ assert.equal(MC.catalogPermissionInfo(null,sparse,data.metadata).valid,false);
+ assert.equal(MC.catalogPermissionInfo({...manifest,host_atom_count:1},sparse,data.metadata).count,0);
+ assert.deepEqual(MC.permissions({kind:'canonical_swap',swap_types:[1,2]},sparse,data.metadata,[]),{host:[1,2],oct:[],tet:[]});
+});
+test('actual permission renderer shows the transferred catalog and refreshes after clearing it',()=>{
+ const vm=require('node:vm');
+ const html=fs.readFileSync(path.join(__dirname,'../../simulation/index.html'),'utf8');
+ const script=html.slice(html.indexOf('function setGCInsertionType('),html.indexOf('function renderMCFields('));
+ const sparse={...structure,counts:{1:structure.counts[1],2:structure.counts[2]}};
+ function node(tag,text,parent){const n={tag,text,children:[],attrs:{},dataset:{},setAttribute(k,v){this.attrs[k]=v}};if(parent)parent.children.push(n);return n;}
+ const ctx={MC,structure:sparse,meta:data.metadata,mcSiteManifest:manifest,mcSiteReading:false,mcSiteError:'',node,
+  reservedFor:s=>[s.interstitial_type],reservedElements:ids=>ids,typeName:id=>['','Fe','Co','O'][id],
+  renderProtocol:()=>{},stages:[]};
+ vm.createContext(ctx);vm.runInContext(script,ctx);
+ const walk=n=>[n,...n.children.flatMap(walk)];
+ for(const pairRole of [undefined,'mc']){
+  const s={kind:'fixed_site_gcmc',pairRole,cycles:1,interstitial_type:3};
+  const parent=node('div','',null);ctx.renderSitePermissions(parent,s);
+  const elements=walk(parent);assert.deepEqual(elements.filter(n=>n.tag==='th').map(n=>n.text),['Species','Substitutional','Catalog sites ('+manifest.sites.length.toLocaleString()+')']);
+  const oxygen=elements.find(n=>n.attrs['aria-label']==='O catalog permission');
+  assert.equal(oxygen.attrs['aria-pressed'],'true');assert.equal(oxygen.disabled,false);
+  assert.equal(elements.find(n=>n.attrs['aria-label']==='Fe catalog permission').disabled,true);
+  assert.match(elements.find(n=>Object.hasOwn(n.dataset,'catalogPermissions')).text,/Central grain boundary only/);
+  assert.ok(elements.some(n=>n.text.includes('fixed-site insertion / deletion')&&n.text.includes('catalog sites')));
+ }
+ ctx.mcSiteManifest=null;
+ const parent=node('div','',null);ctx.renderSitePermissions(parent,{kind:'fixed_site_gcmc',interstitial_type:3});
+ assert.ok(walk(parent).some(n=>n.text.includes('catalog required')));
+ assert.ok(walk(parent).some(n=>n.text==='Catalog sites'));
+});
