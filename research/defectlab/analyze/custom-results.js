@@ -437,7 +437,7 @@ async function read(dataset){
  }
  const raw=await fileText(f.get('moves.csv'),'moves.csv');
  const r=meta?.kind==='hybrid_sgc_gcmc'||raw.slice(0,1000).split(/\r?\n/,1)[0].split(',').includes('move_family')?hybrid(raw,meta):mc(raw,meta);
- return {...r,gcSampling:meta.gc_sampling,gcReference:meta.reservoir_reference};
+ return {...r,csroSummary:meta,gcSampling:meta.gc_sampling,gcReference:meta.reservoir_reference};
 }
 const api={mc,hybrid,compositionPoints,calibration,neb,discover,discoverWithBatches,readBatchPath,read};root.SFCustomResults=api;
 if(typeof module!=='undefined')module.exports=api;

@@ -141,7 +141,7 @@ function renderCalibration(r,into){
   p.select.onchange=draw;draw();into.append(p.controls,plot);
  }
 }
-function renderMC(r,into){
+function renderMC(r,into,dataset){
  const headline=make('p',r.statusSummary||'Loaded the available MC samples.');headline.className=r.confirmed?'result-pass':'';
  const metrics=[['Last attempted move',fmt(r.attempts,14)],['Accepted in imported trace',fmt(r.accepted,14)],
   ['Last '+r.symbol,fmt(r.points.at(-1).y,9)+' eV']];
@@ -161,6 +161,11 @@ function renderMC(r,into){
  if(r.composition)renderComposition(r,into);
  if(r.occupancy)into.append(make('h3','Interstitial occupancy'),chart({type:'occupancy',
   yLabel:r.interstitial+' occupancy (atoms)',symbol:'N',unit:'atoms',step:true,points:r.occupancy}));
+ const summary=r.exactHistory?.summary??r.csroSummary;
+ if(r.confirmed&&summary?.csro_recording){
+  const row={id:'Run',eligible:true,result:{summary},source:dataset.g};
+  window.SFReplicaView.tools.csroPanel({g:{stage:summary.id},system:{},rows:[row]},[row],into);
+ }
 }
 function download(file){
  const url=URL.createObjectURL(file),a=make('a');a.href=url;a.download=file.name;document.body.append(a);a.click();a.remove();
@@ -264,7 +269,7 @@ async function select(){
   const r=await SFCustomResults.read(d);
   if(u!==version)return;
   const overview=make('div');overview.append(make('h3',r.label));target.replaceChildren(overview);
-  if(r.type==='neb'){renderNEB(r,d,overview);window.SFKnowledge?.saveQuiet(window.SFKnowledge.neb(r,d.knowledgeMetadata));}else if(r.type==='calibration')renderCalibration(r,overview);else {renderMC(r,overview);if(r.gcReference&&window.SFKnowledge?.gcReference)window.SFKnowledge.saveQuiet(window.SFKnowledge.gcReference(r,d.knowledgeMetadata,d.folder));}
+  if(r.type==='neb'){renderNEB(r,d,overview);window.SFKnowledge?.saveQuiet(window.SFKnowledge.neb(r,d.knowledgeMetadata));}else if(r.type==='calibration')renderCalibration(r,overview);else {renderMC(r,overview,d);if(r.gcReference&&window.SFKnowledge?.gcReference)window.SFKnowledge.saveQuiet(window.SFKnowledge.gcReference(r,d.knowledgeMetadata,d.folder));}
  }catch(error){
   if(u!==version)return;
   const n=make('p',error.message);n.className='error';target.replaceChildren(n);

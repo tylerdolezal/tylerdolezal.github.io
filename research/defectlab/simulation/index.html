@@ -658,7 +658,7 @@ function renderAutomaticOutputs(editor,s){
   const retention=node('label','Output retention',p),sel=node('select','',retention);
   for(const [value,label] of [['scientific','Scientific · essential state history and audits'],['gzip','Full audit · compressed proposals and diagnostics'],['csv','Debug · uncompressed proposals and diagnostics']]){const o=node('option',label,sel);o.value=value;}
   sel.value=s.trace_format??'scientific';sel.onchange=()=>{s.trace_format=sel.value;renderProtocol()};
-  const ol=node('label','Observable capture interval (attempts; 0 disables interval CSV)',p),oe=node('input','',ol);oe.type='number';oe.min=0;oe.step=1;oe.value=s.observables_every??100;oe.oninput=()=>{s.observables_every=oe.valueAsNumber;updateProtocol()};
+  const ol=node('label','Observable capture interval (attempts; includes fixed-geometry CSRO; 0 disables interval CSV)',p),oe=node('input','',ol);oe.type='number';oe.min=0;oe.step=1;oe.value=s.observables_every??100;oe.oninput=()=>{s.observables_every=oe.valueAsNumber;updateProtocol()};
   const l=node('label','Structure snapshot interval (attempts; 0 keeps final structure only)',p),e=node('input','',l);e.type='number';e.min=0;e.step=1;e.value=s.snapshot_every??0;e.oninput=()=>{s.snapshot_every=e.valueAsNumber;updateProtocol()};
   const cl=node('label','Save optional binary restart at end',p),cb=node('input','',cl);cb.type='checkbox';cb.style.width='auto';cb.checked=s.checkpoint_end??(sel.value!=='scientific');cb.onchange=()=>{s.checkpoint_end=cb.checked;renderProtocol()};
  }

@@ -173,10 +173,15 @@ function tile(title,subtitle,icon,color){
 function csroPanel(data,selection,into){
  const {g,system}=data;
  const verified=selection.filter(r=>r.eligible);
- const byRow=verified.map(r=>({row:r,frames:R.structureFiles(r)}));
- const available=byRow.filter(r=>r.frames.length);
  const tileCSRO=tile('Chemical Short-Range Order','Warren–Cowley parameters · evolution and final states','◇','#527f9b');
  const panel=tileCSRO.body;panel.className='ra-csro';into.append(tileCSRO.d);
+ if(verified.some(r=>r.result.summary?.csro_recording?.status==='recorded')||(g.ctx?.study?.objective?.id!=='csro'&&verified.some(r=>r.result.summary?.csro_recording))){
+  let loaded=false;
+  tileCSRO.d.addEventListener('toggle',()=>{if(tileCSRO.d.open&&!loaded){loaded=true;window.SFStatisticsView.pairCSRO(panel,g,verified);}});
+  return;
+ }
+ const byRow=verified.map(r=>({row:r,frames:R.structureFiles(r)}));
+ const available=byRow.filter(r=>r.frames.length);
  panel.append(make('p','Negative unlike-pair α indicates preferential unlike neighbors; zero is the random-mixing reference.'));
  window.SFStatisticsView.csro(panel,g,verified);
  const info=g.ctx?.meta?.configuration?.interstitials??null;

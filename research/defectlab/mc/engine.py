@@ -1055,6 +1055,22 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
             require(kind=='canonical_swap','CSRO can only sample canonical swaps.')
             from .csro import Trace
             trace=Trace(handler,spec['csro'])
+        pairs=None
+        pair_meta=None
+        if state.rank==0 and 'csro_geometry' in spec:
+            reason=None
+            if not observables_every:
+                reason='MC interval observables disabled.'
+            elif gc_mode!='static':
+                reason='Fixed-geometry pair order is not supported for relaxation-assisted moves.'
+            else:
+                from .csro_pairs import PairTrace
+                try:
+                    pairs=PairTrace(handler,spec,out,observables_every,attempts)
+                except (ValueError,RuntimeError,MemoryError) as exc:
+                    reason=str(exc)
+            if reason is not None:
+                pair_meta={'schema':'simsforge.mc-pair-order.v1','status':'unavailable','reason':reason}
         move_name = {'scientific':'history.csv.gz','gzip':'moves.csv.gz','csv':'moves.csv'}[trace_format]
         counts = None
         if observables_every:
@@ -1071,6 +1087,9 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
                 observables=BlockObservables(obs,handler.header,counts,spec.get('interstitial_type'),observables_every,potentials)
             if trace is not None:
                 trace.attach(stack)
+            if pairs is not None:
+                pairs.attach(stack)
+                pairs.sample(0)
             history = ScientificHistory(f,handler.header) if trace_format=='scientific' else None
             w = None if history else csv.writer(f)
             if w is not None: w.writerow(handler.header)
@@ -1083,6 +1102,8 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
                 if observables is not None: observables.record(row)
                 if trace is not None:
                     trace.sample(attempt,handler.labels)
+                if pairs is not None:
+                    pairs.sample(attempt)
                 completed=attempt
                 if snapshot_every and attempt % snapshot_every == 0 and not (trace_format=='scientific' and attempt==attempts and spec.get('final_structure_only')):
                     if state.dirty_energy: state.verify_accepted_energy(energy)
@@ -1099,6 +1120,10 @@ def run_stage(lmp, spec, output_dir, comm=None, rotate_log=None):
                  'initial_energy_eV':initial_energy,'final_energy_eV':energy,'state_audits':state.audits,
                  'max_position_drift_A':state.max_drift,'max_rollback_error_eV':state.max_rollback,**extra,
                  'move_trace':move_name,'observables_every':observables_every}
+        if pairs is not None:
+            pair_meta=pairs.finish()
+        if pair_meta is not None:
+            summary['csro_recording']=pair_meta
         if spec.get('interstitial_type') is not None:
             summary['gc_sampling']=gc_mode
             if spec.get('reservoir_reference'):

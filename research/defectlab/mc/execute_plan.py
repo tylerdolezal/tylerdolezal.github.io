@@ -73,6 +73,10 @@ def main():
     study_file = Path('configuration/research-study.json')
     study = json.loads(study_file.read_text(encoding='utf-8')) if study_file.is_file() else {}
     objective = study.get('objective') or {}
+    geometry_file = Path('configuration/metadata.json')
+    geometry = json.loads(geometry_file.read_text(encoding='utf-8')) if geometry_file.is_file() else {}
+    mapping = (((config.get('design') or {}).get('potential') or {}).get('manual') or {}).get('atom_type_mapping')
+    csro_elements = dict(enumerate(mapping,1)) if isinstance(mapping,list) else {}
     if objective.get('id') == 'csro':
         if (study.get('schema') != 'simsforge.research-study.v1'
                 or stages[-1].get('id') != objective.get('stageId')
@@ -150,7 +154,7 @@ def main():
                     raise RuntimeError('The hybrid job needs distinct potential element names for the substitutional pool and GC interstitial.')
                 if stage.get('element_by_type') and stage['element_by_type'] != element_data.get('element_by_type'):
                     raise RuntimeError('Compiled MC species disagree with the configured atom-type mapping. Recompile the simulation.')
-                spec = {**spec, **element_data}
+                spec = {**spec, **element_data, 'csro_geometry':geometry, 'csro_elements':csro_elements}
                 if objective.get('id') == 'csro' and objective.get('stageId') == id_:
                     system=study.get('system') or {}
                     spec={**spec,'csro':{**objective,'parent':system.get('parent'),

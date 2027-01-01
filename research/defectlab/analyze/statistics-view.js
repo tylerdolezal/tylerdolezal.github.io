@@ -211,7 +211,73 @@ async function csro(into,g,rows){
  const stride=obj.sampleEveryAttempts??good[0].n*obj.sampleEverySweeps;
  mount(host,[['csro','Warren–Cowley α']],(_,cut)=>good.map(r=>{const p=r.points.slice(Math.floor(r.points.length*cut/100));return {id:r.id,seed:r.seed,stage:r.stage,first:p[0]?.x,stride,sweep:{count:r.n,label:'fixed total atoms (nominal sweep)'},values:Float64Array.from(p,x=>x.y)};}),{unit:'attempts',method:'mc',cut:0});
 }
-root.SFStatisticsView={mc,mount,history,csro,parseCSRO,sweepBasis,sweepScale,lagLimits,displayPoints,cumulative};
+// Fixed-geometry scalar records. Recompute alpha from auditable counts.
+function parsePairCSRO(text,m,attempts){
+ const lines=text.trimEnd().split(/\r?\n/),header=lines.shift();
+ if(header!=='attempt,family,central_type,neighbor_type,central_count,neighbor_bonds,matching_bonds,reference_count,reference_population,alpha')throw Error('Unexpected pair-order header.');
+ if(m.schema!=='simsforge.mc-pair-order.v1'||!Number.isSafeInteger(m.sample_every)||m.sample_every<1||!Number.isSafeInteger(m.host_count)||m.host_count<1||!Number.isSafeInteger(m.catalog_count)||m.catalog_count<0||!(m.cutoff_A>0)||!Array.isArray(m.pairs)||!m.pairs.length)throw Error('Invalid pair-order metadata.');
+ const key=p=>p.join(':');
+ const pairs=new Map(m.pairs.map(p=>[key(p),[]]));
+ if(pairs.size!==m.pairs.length||m.pairs.some(p=>!Array.isArray(p)||p.length!==3||!['host-host','interstitial-host','interstitial-interstitial'].includes(p[0])||!p.slice(1).every(t=>Number.isSafeInteger(t)&&t>0)))throw Error('Invalid pair identities.');
+ const expected=(Math.floor(attempts/m.sample_every)+1)*pairs.size;
+ if(lines.length!==expected||m.rows!==expected)throw Error('Pair-order record length differs from cadence.');
+ for(const line of lines){
+  const v=line.split(','),[step,family,i,j,c,b,k,r,n,a]=v;
+  const nums=[step,i,j,c,b,k,r,n].map(Number),[x,I,J,C,B,K,R,N]=nums;
+  const arr=pairs.get(key([family,I,J]));
+  const pop=family==='interstitial-interstitial'?m.catalog_count:m.host_count,centers=family==='host-host'?m.host_count:m.catalog_count;
+  if(v.length!==10||v.slice(0,9).some(z=>!z.trim())||!nums.every(z=>Number.isSafeInteger(z)&&z>=0)||!arr||x!==arr.length*m.sample_every||C>centers||K>B||R>N||N!==pop||(!C&&B))throw Error('Invalid recorded pair counts or sampling cadence.');
+  const y=B&&R&&N?1-(K/B)/(R/N):null;
+  if(y===null?a!=='' : (!a.trim()||!Number.isFinite(Number(a))||Math.abs(Number(a)-y)>1e-10*Math.max(1,Math.abs(y))))throw Error('Recorded alpha disagrees with its underlying counts.');
+  arr.push({x,y,counts:[C,B,K,R,N]});
+ }
+ return pairs;
+}
+const pairCache=new WeakMap();
+async function pairCSRO(into,g,rows){
+ const {make,heading,lineChart,button,save,csvCell}=T();
+ into.append(heading('Recorded chemical short-range order','Fixed geometry · scalar observations of accepted MC states · no saved structures required.'));
+ const good=[];
+ for(const r of rows){
+  const m=r.result.summary.csro_recording;
+  if(m?.status!=='recorded'){into.append(make('p',r.id+': '+(m?.reason??'No in-run pair record (legacy result).'),'ra-muted'));continue;}
+  const f=r.source?.get('csro_pairs.csv')??g.indexed?.get((r.dir??'')+'csro_pairs.csv');
+  if(!f){into.append(make('p',r.id+': csro_pairs.csv was not imported.','ra-warning'));continue;}
+  try{
+   if(f.size>32*1024*1024)throw Error('Scalar file exceeds browser limit.');
+   let cached=pairCache.get(f);
+   const identity=JSON.stringify([m,r.result.summary.attempts]);
+   if(cached?.identity!==identity){cached={identity,pairs:parsePairCSRO(await f.text(),m,r.result.summary.attempts)};pairCache.set(f,cached);}
+   good.push({id:r.id,m,pairs:cached.pairs});
+  }catch(e){into.append(make('p',r.id+': '+e.message,'ra-warning'));}
+ }
+ if(!into.isConnected||!good.length)return;
+ const scopes=[...new Set(good.map(r=>r.m.scope).filter(Boolean))];
+ if(scopes.length)into.append(make('p',scopes.join(' · '),'ra-muted'));
+ const groups=new Map();
+ for(const r of good)for(const [key,points] of r.pairs){
+  const [family,i,j]=key.split(':'),name=t=>r.m.element_by_type?.[t]??'Type '+t;
+  const label=name(i)+' → '+name(j);
+  const groupKey=JSON.stringify([family,label,r.m.parent,r.m.cutoff_A]);
+  if(!groups.has(groupKey))groups.set(groupKey,{family,label,meta:r.m,series:[]});
+  groups.get(groupKey).series.push({label:r.id,points});
+ }
+ const controls=make('div',null,'ra-controls'),choice=make('select'),chart=make('div'),field=make('label','Pair / reference geometry','ra-field');
+ for(const [key,g] of groups){const o=make('option',g.label+' · '+g.family+' · '+g.meta.cutoff_A.toFixed(3)+' Å');o.value=key;choice.append(o);}
+ field.append(choice);controls.append(field);into.append(controls,chart);
+ into.append(make('p','α = 1 − P(neighbor | center)/reference fraction. Host neighbors use instantaneous host composition; interstitial neighbors use occupied / total candidate sites. Directed geometric bonds, not crystallographic shell assignments in defects. Negative α indicates enrichment of the selected neighbor. Undefined values (no eligible bonds or zero reference fraction) are not treated as zero.','ra-muted'));
+ const display=points=>{const out=[],stride=Math.max(1,Math.ceil(points.length/1000));for(let i=0;i<points.length;i+=stride){const raw=points.slice(i,i+stride),b=raw.filter(p=>p.y!==null);if(!b.length){out.push(raw[0]);continue;}let lo=b[0],hi=lo;for(const p of b){if(p.y<lo.y)lo=p;if(p.y>hi.y)hi=p;}out.push(...[...new Set([b[0],lo,hi,b[b.length-1],raw.find(p=>p.y===null)].filter(Boolean))].sort((a,b)=>a.x-b.x));}return out;};
+ function draw(){
+  const g=groups.get(choice.value);if(!g)return;
+  chart.replaceChildren(make('p','Cutoff '+g.meta.cutoff_A.toFixed(3)+' Å · '+g.meta.parent+' · '+g.series.length+' replica(s). Recorded cadence: '+[...new Set(good.filter(r=>g.series.some(s=>s.label===r.id)).map(r=>r.m.sample_every))].join(', ')+' attempts.','ra-muted'));
+  const valid=g.series.map(r=>({label:r.label,points:display(r.points)})).filter(r=>r.points.some(p=>p.y!==null));
+  if(valid.length)chart.append(lineChart(g.label,'α',valid,[],{zero:true,breakMissing:true,replicaLegend:true,exportName:'recorded_pair_csro',note:'Undefined samples omitted; CSV retains all observations and their raw counts.'}));
+  else chart.append(make('p','All samples are undefined for this pair.','ra-muted'));
+ }
+ choice.onchange=draw;draw();
+ into.append(button('Export recorded CSRO CSV',()=>save('recorded_pair_csro.csv',['replica,attempt,family,central_type,neighbor_type,central_count,neighbor_bonds,matching_bonds,reference_count,reference_population,alpha,cutoff_A',...good.flatMap(r=>[...r.pairs].flatMap(([key,pts])=>pts.map(p=>[r.id,p.x,...key.split(':'),...p.counts,p.y??'',r.m.cutoff_A].map(csvCell).join(','))))].join('\n')+'\n')));
+}
+root.SFStatisticsView={mc,mount,history,csro,parseCSRO,pairCSRO,parsePairCSRO,sweepBasis,sweepScale,lagLimits,displayPoints,cumulative};
 })(globalThis);
 
 
