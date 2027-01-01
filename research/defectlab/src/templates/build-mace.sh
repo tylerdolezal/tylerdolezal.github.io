@@ -24,6 +24,15 @@ fi
 for tool in python3 cmake git mpicc mpicxx mpirun; do
  command -v "$tool" >/dev/null || { echo "Missing $tool: load site module or configure environment." >&2; exit 2; }
 done
+# Capture the active MPI toolchain before loading CUDA/MKL SDK modules.
+mpi_cc=$(command -v mpicc)
+mpi_cxx=$(command -v mpicxx)
+mpi_launcher=${MACE_MPI_LAUNCHER:-$(command -v mpirun)}
+[[ "$(dirname "$mpi_cc")" == "$(dirname "$mpi_cxx")" && "$(dirname "$mpi_cc")" == "$(dirname "$mpi_launcher")" ]] || { echo 'MPI compiler and launcher directories do not match.' >&2; exit 2; }
+mpi_info="$(dirname "$mpi_launcher")/ompi_info"
+mpi_compiler_before=$("$mpi_cxx" --version)
+mpi_command_before=$("$mpi_cxx" --showme:command)
+[[ -x "$mpi_info" ]] && [[ "$("$mpi_launcher" --version)" == *"Open MPI"* ]] || { echo 'Native CPU build currently certifies Open MPI; select a matching shared activation.' >&2; exit 2; }
 export CUDA_VISIBLE_DEVICES=""
 export OMP_NUM_THREADS=1
 torch_prefix=$(python3 -c 'import torch; print(torch.utils.cmake_prefix_path)')
@@ -60,6 +69,13 @@ if [[ -r "${MKLROOT:-/nonexistent}/include/mkl.h" ]]; then
  args+=("-DMKL_INCLUDE_DIR=$MKLROOT/include" "-DMKL_ROOT=$MKLROOT")
  echo "MKLROOT=$MKLROOT"
 fi
+# Restore the original wrapper/launcher search path after SDK module loads.
+# This avoids Intel's MPI wrappers shadowing the compiler selected above.
+export PATH="$(dirname "$mpi_launcher"):$PATH"
+[[ "$("$mpi_cxx" --version)" == "$mpi_compiler_before" && "$("$mpi_cxx" --showme:command)" == "$mpi_command_before" ]] || { echo "MPI compiler changed after SDK module load; restore matching GCC/MPI modules." >&2; exit 2; }
+mpi_libdir=$("$mpi_info" --path libdir --parsable | awk -F: '$1=="path" && $2=="libdir" {sub(/^path:libdir:/,""); print; exit}')
+[[ -d "$mpi_libdir" ]] || { echo 'Cannot resolve MPI library directory.' >&2; exit 2; }
+export LD_LIBRARY_PATH="$mpi_libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 # Reproduce the real CMake imported-target generation, not just a header check.
 mkdir -p logging
 probe=$(mktemp -d)
@@ -75,7 +91,7 @@ cat > "$probe/main.cpp" <<'CPP'
 #include <torch/torch.h>
 int main(){return torch::ones({2}).sum().item<int>()==2 ? 0 : 1;}
 CPP
-cmake -S "$probe" -B "$probe/build" "-DCMAKE_PREFIX_PATH=$torch_prefix" "-DCMAKE_CXX_COMPILER=$(command -v mpicxx)" -DCMAKE_CXX_STANDARD=20 "${args[@]}" > logging/mace-toolchain.log 2>&1 || {
+cmake -S "$probe" -B "$probe/build" "-DCMAKE_PREFIX_PATH=$torch_prefix" "-DCMAKE_CXX_COMPILER=$mpi_cxx" -DCMAKE_CXX_STANDARD=20 "${args[@]}" > logging/mace-toolchain.log 2>&1 || {
  echo 'Torch CMake generate failed. Inspect logging/mace-toolchain.log (MKL_INCLUDE_DIR-NOTFOUND means the MKL SDK headers are missing).' >&2; exit 2;
 }
 cmake --build "$probe/build" --parallel 1 >> logging/mace-toolchain.log 2>&1 || { echo 'Torch C++ ABI/link probe failed. See logging/mace-toolchain.log.' >&2; exit 2; }
@@ -99,7 +115,7 @@ fi
 [[ ! -e "$prefix/lib/liblammps.so" && ! -e "$prefix/lib64/liblammps.so" ]] || { echo 'Existing native library found; do not overwrite. Select a new prefix.' >&2; exit 2; }
 # Reuse failed build directories only if CMake confirms this configuration.
 cmake -S "$src/cmake" -B "$build" -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$prefix" "-DCMAKE_PREFIX_PATH=$torch_prefix" \
- "-DCMAKE_C_COMPILER=$(command -v mpicc)" "-DCMAKE_CXX_COMPILER=$(command -v mpicxx)" -DCMAKE_CXX_STANDARD=20 \
+ "-DCMAKE_C_COMPILER=$mpi_cc" "-DCMAKE_CXX_COMPILER=$mpi_cxx" -DCMAKE_CXX_STANDARD=20 \
  -DBUILD_MPI=ON -DBUILD_SHARED_LIBS=ON -DPKG_ML-MACE=ON -DPKG_MANYBODY=ON "${args[@]}" > logging/mace-build.log 2>&1
 cmake --build "$build" --parallel "${SLURM_CPUS_PER_TASK:-2}" >> logging/mace-build.log 2>&1
 cmake --install "$build" >> logging/mace-build.log 2>&1

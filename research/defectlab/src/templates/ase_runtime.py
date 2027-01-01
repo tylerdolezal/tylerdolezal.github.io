@@ -192,7 +192,10 @@ def validate_spec(spec):
         require(spec.get('boundary') == ['p','p','p'], 'CHGNet is limited to fully periodic cells pending mixed-boundary validation')
     require(type(spec.get('threads')) is int and 1 <= spec['threads'] <= 1024, 'Invalid CPU thread count')
     method = spec.get('method')
-    require(isinstance(method, dict) and method.get('kind') in ('energy', 'minimize','mc'), 'Only energy, minimization and static MC are enabled')
+    require(isinstance(method, dict) and method.get('kind') in ('energy', 'minimize','mc','workflow'), 'Unknown MLIP method')
+    if method['kind']=='workflow':
+        from mlip_workflow import validate_method
+        validate_method(spec)
     if method['kind']=='mc':
         stage=method.get('stage')
         require(device=='cpu' and spec.get('boundary')==['p']*3
@@ -410,6 +413,9 @@ def run_adapter(root,spec,adapter,provenance,check):
     energy, forces, stress = adapter.evaluate()
     print(json.dumps({'preflight': 'passed', 'backend': provenance, 'atom_count': len(adapter.atoms),
                       'initial_energy_eV': energy, 'stress_available': stress is not None}, allow_nan=False))
+    if spec['method']['kind']=='workflow':
+        from mlip_workflow import run_workflow
+        return run_workflow(root,spec,adapter,provenance,check,{'load_structure':load_structure,'source_masses':source_masses,'write_json':write_json,'write_final_data':write_final_data})
     if spec['method']['kind']=='mc':
         return run_mc(root,spec,adapter,provenance,check)
     if check:

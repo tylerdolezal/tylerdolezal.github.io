@@ -92,7 +92,7 @@ function schedulerScript(c,d,role){
  return prefix+'\nset -eo pipefail\ncd "'+(c.scheduler==='slurm'?'${SLURM_SUBMIT_DIR:?Submit from package root}':'${PBS_O_WORKDIR:?Submit from package root}')+'"\n'+'bash '+(role==='prepare'?'preflight.sh':role==='aggregate'?'run.sh --aggregate':array?'run.sh --case "${SLURM_ARRAY_TASK_ID:?Missing array index}"':'run.sh')+'\n';
 }
 function scripts(c,d){
- const native=d.backend.engine==='lammps',comparison=d.protocol?.[0]?.kind==='energy_comparison', cmd=comparison?'python3 mlip_comparison.py':(native?'mpirun -np 1 ':'')+'python3 execute.py';
+ const native=d.backend.engine==='lammps',comparison=d.protocol?.[0]?.kind==='energy_comparison', cmd=comparison?'python3 mlip_comparison.py':(native?'"${MACE_MPI_LAUNCHER:?MPI launcher not configured}" -np 1 ':'')+'python3 execute.py';
  const pre='#!/bin/bash\nset -eo pipefail\ncd "$(dirname "$0")"\nsource ./mlip-environment.sh\nexport SF_THREADS='+c.threads_per_process+'\nsf_mlip_environment '+d.backend.engine+' '+d.backend.potential+' ';
  const probe=pre+'prepare\n'+(native&&!comparison?'python3 execute.py --convert\n':'')+cmd+' --check\n';
  const run=pre+'production\n'+cmd+(comparison?' "$@"':'')+'\n';
@@ -115,8 +115,8 @@ async function build(p,c,load){
   for(const [n,v] of Object.entries(pure))if(/^(?:__init__|engine|ase_state|retention|site_canonical|gc_reference|csro|csro_pairs)\.py$/.test(n))add('mc/'+n,v);
   if(files['mc_sites.json'])add('sims_file/mc_sites.json',files['mc_sites.json']);
  }
- add('execute.py',await load('ase_runtime.py'));add('mlip-environment.sh',await load('mlip-environment.sh'));add('mlip-python-setup.sh',await load('mlip-python-setup.sh'));
- if(spec.backend.engine==='lammps'){add('native_mace.py',await load('native_mace.py'));add('build-mace.sh',await load('build-mace.sh'));}
+ add('execute.py',await load('ase_runtime.py'));add('mlip_workflow.py',await load('mlip_workflow.py'));add('mlip-environment.sh',await load('mlip-environment.sh'));add('mlip-python-setup.sh',await load('mlip-python-setup.sh'));
+ if(spec.backend.engine==='lammps'){add('native_mace.py',await load('native_mace.py'));add('native-mpi-runtime.sh',await load('native-mpi-runtime.sh'));add('build-mace.sh',await load('build-mace.sh'));}
  if(spec.backend.potential==='mace')add('potentials/mace.model',p.potentialFiles[0]);
  const shell=scripts(c,p.design);
  add('site-setup.sh',c.system_profile?'source "$HOME/.simsforge/profiles/'+c.system_profile+'/environment.sh"\n':(c.environment_setup||'')+'\n');

@@ -1,6 +1,7 @@
 """Independent static MLIP configurations; per-case atomic receipts, shared model."""
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -42,7 +43,7 @@ def run_case(root,manifest,cases,backend,i,check=False):
         try:
             if native and check and i==1:
                 subprocess.run([sys.executable,'execute.py','--convert'],cwd=task,check=True)
-            command=(['mpirun','-np','1'] if native else [])+[sys.executable,'execute.py']+(['--check'] if check else [])
+            command=([os.environ['MACE_MPI_LAUNCHER'],'-np','1'] if native else [])+[sys.executable,'execute.py']+(['--check'] if check else [])
             code=subprocess.run(command,cwd=task).returncode
             if check:
                 require(code==0,f'{cid}: exact-configuration preflight failed')

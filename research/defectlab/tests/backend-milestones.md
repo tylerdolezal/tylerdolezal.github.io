@@ -184,3 +184,45 @@ when case results are missing. No real scheduler was used.
 Final Chromium workspace rerun passed, including imported workspace restore,
 CrystalLab, SlabLab, PolyLab and DisloLab project inheritance and transfer.
 This supersedes the earlier timed-out workspace test result.
+
+## MIT 35-pair result and workflow validation round (2027-01-01)
+
+Returned archive: all 35 pairs and 70 individual exit codes passed. Verified
+source and converted SHA-256, same heads, ID/type/frozen/PBC metadata, 24
+shared-geometry energy/force/stress pairs, and identical 320 MC decisions and
+final coordinates/types. Maximum absolute E difference 3.64e-11 eV,
+force component 2.13e-14 eV/Å, stress component 4.11e-9 eV/Å³. All seven
+independent minimization pairs converged at 0.07 eV/Å; the GB endpoints
+differed 0.497 eV and 0.116 Å RMS, hence the targeted tighter relaxation.
+This is a short deterministic integration result, not statistical sampling
+validation. User's previous native preflight needed manually pinned MPI and
+lib64 paths. No release to main.
+
+Harden native preparation and production: capture absolute launcher before
+loading CUDA/MKL tools, avoid loading Intel SDK merely for runtime headers,
+discover matching lib/lib64 and Open MPI libdir, fail on unresolved or mixed
+libraries, fingerprint launcher/native library/wrapper/dependencies, check
+the actual mapped MPI and LAMMPS libraries when initializing. Native builds
+pin the matching compiler wrappers before loading SDKs. This path currently
+certifies Open MPI only. Runtime receipt checks and mock missing/mismatched
+MPI cases passed locally; actual MIT job verification pending.
+
+Developer-only workflow candidate uses ASE's common numerical orchestration
+for both engines with native LAMMPS ML-MACE as the force/energy/virial
+evaluator on LAMMPS-selected jobs (not ASE MACE). Static legacy compiler/UI
+gating unchanged. Exact package code supports common NVE, NHC-NVT,
+isotropic MTK-NPT, constrained Langevin NVT, homogeneous tensile strain,
+serial minimization/dynamics, coupled fixed-count canonical/SGC MC and
+NEB/CI-NEB. MC velocities are reinitialized after composition mutation.
+NEB uses common serial shared calculator, relaxed endpoints, same IDs.
+The generator consumes the passed archive, creates 13 paired CPU MACE
+groups and two ASE-only CHGNet groups with one stored trusted checkpoint,
+atomic JSON results, shared model conversion, a dry-run master submit and
+an afterany aggregator. No checkpoint or actual simulation data committed.
+
+Existing static routes remain unchanged and these new methods are explicitly
+validation-only pending real MIT runs. No clean-user bootstrap or native
+rebuild is requested in this round. GC-MD, mechanical grip/shear loading,
+general UI routing, long-run statistical equivalence and clean-user
+certification remain unvalidated. Main and workspace redesign on hold by
+user direction.

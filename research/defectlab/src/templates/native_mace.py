@@ -77,7 +77,12 @@ class NativeMACE:
         paths={Path(line.split(maxsplit=5)[-1].strip()).resolve() for line in Path('/proc/self/maps').read_text().splitlines()
                if '/liblammps' in line and '.so' in line}
         require(paths=={expected},f'Loaded different LAMMPS library: {paths}')
-        self.provenance.update(lammps_version=lmp.version(),library=str(expected),
+        mpi_paths={Path(line.split(maxsplit=5)[-1].strip()).resolve() for line in Path('/proc/self/maps').read_text().splitlines()
+                   if '/libmpi.so' in line}
+        expected_mpi=Path(os.environ['MACE_EXPECTED_MPI_LIB']).resolve()
+        require(mpi_paths=={expected_mpi},f'Loaded mismatched MPI library: {mpi_paths}')
+        self.provenance.update(mpi_launcher=os.environ['MACE_MPI_LAUNCHER'],mpi_library=str(expected_mpi),
+                               lammps_version=lmp.version(),library=str(expected),
                             source_checkout_commit=os.environ.get('MACE_LAMMPS_SOURCE_COMMIT'),
                             pair_style='mace no_domain_decomposition')
         require('"' not in str(root) and '"' not in str(model),'Unsafe path')
@@ -92,6 +97,36 @@ class NativeMACE:
         pbc=self.atoms.pbc
         delta[:,pbc]-=self.atoms.cell.lengths()[pbc]*np.rint(delta[:,pbc]/self.atoms.cell.lengths()[pbc])
         require(np.max(np.abs(delta))<1e-7,'Native coordinates differ from source')
+
+    def set_geometry(self, atoms):
+        """Update one native evaluator for common MD, strain, MC and NEB.
+        Single rank, fixed atom count/IDs; species changes are explicit.
+        """
+        require=self.require
+        n=len(atoms)
+        require(n==len(self.atoms) and np.array_equal(atoms.arrays['id'],self.atoms.arrays['id'])
+                and np.array_equal(atoms.pbc,self.atoms.pbc),'Workflow native geometry identity changed')
+        lengths=atoms.cell.lengths()
+        require(np.allclose(atoms.cell.array,np.diag(lengths),rtol=0,atol=1e-10) and np.all(lengths>0),
+                'Native workflow requires an orthogonal box')
+        lo,hi,*_=self.lmp.extract_box()
+        lo=np.asarray(lo)
+        if not np.allclose(np.asarray(hi)-lo,lengths,rtol=0,atol=1e-10):
+            require(np.all(atoms.pbc),'Variable-cell native workflow requires full periodicity')
+            limits=' '.join(f'{axis} final {a:.17g} {a+b:.17g}' for axis,a,b in zip('xyz',lo,lengths))
+            self.lmp.command('change_box all '+limits+' remap units box')
+        xyz=atoms.get_positions(wrap=True)+lo
+        require(np.isfinite(xyz).all(),'Nonfinite native workflow positions')
+        local=int(self.lmp.extract_global('nlocal'))
+        require(local==n,'Native workflow lost atoms')
+        order=np.argsort(self.lmp.numpy.extract_atom('id')[:n])
+        require(np.array_equal(self.lmp.numpy.extract_atom('id')[:n][order],atoms.arrays['id']),'Native workflow ID order mismatch')
+        self.lmp.numpy.extract_atom('x')[:n][order]=xyz
+        self.lmp.numpy.extract_atom('type')[:n][order]=atoms.arrays['type']
+        self.atoms.set_cell(atoms.cell)
+        self.atoms.numbers[:]=atoms.numbers
+        self.atoms.arrays['type'][:]=atoms.arrays['type']
+        self.atoms.positions[:]=xyz-lo
 
     def close(self):
         self.lmp.close()

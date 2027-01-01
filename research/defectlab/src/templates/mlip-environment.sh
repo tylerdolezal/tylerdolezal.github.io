@@ -18,6 +18,13 @@ sf_mlip_environment() {
     sf_mlip_python "$engine" "$potential" "$phase" || return 2
     if [[ "$engine" != lammps ]]; then return 0; fi
 
+    # Capture the launcher BEFORE loading any native dependencies; an Intel
+    # toolchain module can put Hydra/mpiexec ahead of Open MPI on PATH.
+    local launcher="${MACE_MPI_LAUNCHER:-$(command -v mpirun || true)}"
+    [[ -n "$launcher" && -x "$launcher" && "$launcher" == /* ]] || {
+        echo 'Native MACE needs an absolute MPI launcher from the shared activation.' >&2; return 2;
+    }
+    export MACE_MPI_LAUNCHER="$launcher"
     local prefix="${MACE_LAMMPS_PREFIX:-$HOME/software/lammps-mace-cpu}"
     local src="${MACE_LAMMPS_SRC:-$HOME/software/lammps-mace-src}"
     local pyroot="${MACE_LAMMPS_PYTHONPATH:-$src/python}"
@@ -36,18 +43,9 @@ sf_mlip_environment() {
             if [[ -n "$cuda_module" ]]; then module load "$cuda_module" || return 2; fi
         fi
     fi
-    # MKL can be exposed by Intel HPC, not a module literally called mkl.
+    # MKL headers belong to build-mace.sh, not runtime setup. In particular
+    # do not load an Intel HPC developer stack merely because mkl.h is absent.
     if [[ -n "${MACE_MKL_ROOT:-}" ]]; then export MKLROOT="$MACE_MKL_ROOT"; fi
-    if [[ ! -r "${MKLROOT:-/nonexistent}/include/mkl.h" ]] && type module >/dev/null 2>&1; then
-        local m
-        while IFS= read -r m; do
-            [[ -n "$m" ]] || continue
-            if (module load "$m" >/dev/null 2>&1 && [[ -r "${MKLROOT:-/nonexistent}/include/mkl.h" ]]); then
-                module load "$m" || return 2
-                break
-            fi
-        done < <((module -t avail 2>&1 || true) | awk '$1 ~ /^(intel-hpc|intel|mkl|oneapi)\/[A-Za-z0-9_.+-]+$/ {print $1}')
-    fi
     if [[ -z "$libdir" ]]; then
         for d in "$prefix/lib" "$prefix/lib64" "${MACE_LAMMPS_BUILD:-$HOME/software/lammps-mace-build}"; do
             if [[ -r "$d/$libname" ]]; then libdir="$d"; break; fi
@@ -71,13 +69,36 @@ sf_mlip_environment() {
     fi
     [[ -d "$torchlib" ]] || return 2
     export PYTHONPATH="$pyroot${PYTHONPATH:+:$PYTHONPATH}"
+    local cuda_root="${CUDA_HOME:-${CUDA_ROOT:-}}"
+    if [[ -z "$cuda_root" ]] && command -v nvcc >/dev/null 2>&1; then
+        cuda_root=$(dirname "$(dirname "$(command -v nvcc)")")
+    fi
+    if [[ -n "$cuda_ver" && -d "$cuda_root/lib64" ]]; then
+        export LD_LIBRARY_PATH="$cuda_root/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    fi
     export LD_LIBRARY_PATH="$libdir:$torchlib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     for d in "${MKLROOT:-/nonexistent}/lib" "${MKLROOT:-/nonexistent}/lib/intel64"; do
         [[ ! -d "$d" ]] || export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$d"
     done
+    # If a real MKL runtime dependency is unresolved, discover its library
+    # root in a subshell, never import the Intel MPI module environment.
+    if ldd "$libdir/$libname" 2>/dev/null | grep -E 'libmkl[^ ]* => not found' >/dev/null && type module >/dev/null 2>&1; then
+        local m candidate
+        while IFS= read -r m; do
+            candidate=$( (module load "$m" >/dev/null 2>&1 && printf '%s' "${MKLROOT:-}") ) || continue
+            if [[ -n "$candidate" && -d "$candidate" ]]; then
+                for d in "$candidate/lib" "$candidate/lib/intel64"; do
+                    [[ ! -d "$d" ]] || export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$d"
+                done
+                break
+            fi
+        done < <((module -t avail 2>&1 || true) | awk '$1 ~ /^(intel-hpc|intel|mkl|oneapi)\/[A-Za-z0-9_.+-]+$/ {print $1}')
+    fi
     export MACE_EXPECTED_LIBRARY="$(realpath "$libdir/$libname")"
     export MACE_EXPECTED_PYROOT="$(realpath "$pyroot")" MACE_LAMMPS_NAME="$suffix"
     export MACE_LAMMPS_SOURCE_COMMIT="$(git -C "$src" rev-parse HEAD 2>/dev/null || echo unknown)"
-    command -v mpirun >/dev/null || { echo 'MPI launcher unavailable.' >&2; return 2; }
+    # Runtime identity is rechecked after every module and path change.
+    source ./native-mpi-runtime.sh || return 2
+    sf_native_mpi_runtime "$phase" "$prefix" || return 2
     echo "simsForge: native library $MACE_EXPECTED_LIBRARY; wrapper $MACE_EXPECTED_PYROOT"
 }
